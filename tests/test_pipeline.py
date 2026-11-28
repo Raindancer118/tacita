@@ -1,0 +1,124 @@
+import csv
+from pathlib import Path
+
+import pymupdf
+import pytest
+
+from conftest import ARZTBRIEF, BLEIBT, GEHEIM, RECHNUNG, make_digital, make_photo, make_scan
+from tarnkappe.ocr import ocr_pixmap
+from tarnkappe.pipeline import run
+
+
+def visible_text(pdf: Path) -> str:
+    """Was ein Mensch bzw. eine KI im Ausgabe-PDF sehen kann: Textebene plus OCR der Seitenbilder."""
+    doc = pymupdf.open(pdf)
+    parts = [str(doc.metadata)]
+    for page in doc:
+        parts.append(page.get_text())
+        words = ocr_pixmap(page.get_pixmap(dpi=300), "deu+eng", 300)
+        parts.append(" ".join(w.text for w in words))
+    return "\n".join(parts)
+
+
+def contains_fuzzy(text: str, word: str) -> bool:
+    """OCR darf einzelne Zeichen verfälschen ("Oberéarztin"), der Inhalt muss aber da sein."""
+    from rapidfuzz.distance import Levenshtein
+    return word in text or any(Levenshtein.distance(word, t.strip(".,:;")) <= 2 for t in text.split())
+
+
+def assert_clean(text: str, label: str):
+    leaks = [g for g in GEHEIM if g.lower() in text.lower()]
+    assert not leaks, f"{label}: nicht geschwärzt: {leaks}"
+
+
+@pytest.fixture
+def corpus(workspace: Path) -> Path:
+    eingang = workspace / "Eingang"
+    make_digital(eingang / "arztbrief_digital.pdf", ARZTBRIEF)
+    (eingang / "Rechnungen").mkdir()
+    make_digital(eingang / "Rechnungen" / "rechnung.pdf", RECHNUNG)
+    make_scan(eingang / "arztbrief_scan.pdf", ARZTBRIEF)
+    make_scan(eingang / "arztbrief_halbe_ocr.pdf", ARZTBRIEF, partial_ocr_lines=4)
+    make_photo(eingang / "rechnung_foto.jpg", RECHNUNG)
+    make_scan(eingang / "arztbrief_quer.pdf", ARZTBRIEF, rotate=90)
+    return workspace
+
+
+def test_whole_corpus_is_redacted_but_medical_content_stays(corpus: Path):
+    result = run(corpus)
+    out = corpus / "Ausgang"
+    expected = {
+        "arztbrief_digital", "Rechnungen/rechnung", "arztbrief_scan", "arztbrief_halbe_ocr",
+        "rechnung_foto", "arztbrief_quer",
+    }
+    assert {d.out_relpath for d in result.documents} == expected
+    assert all(d.status != "FEHLER" for d in result.documents), [(d.relpath, d.reasons) for d in result.documents]
+    for rel in expected:
+        pdf, txt = out / f"{rel}.pdf", out / f"{rel}.txt"
+        assert pdf.exists() and txt.exists(), rel
+        text_out = txt.read_text(encoding="utf-8")
+        assert_clean(text_out, f"{rel}.txt")
+        assert_clean(visible_text(pdf), f"{rel}.pdf")
+        source = RECHNUNG if "rechnung" in rel else ARZTBRIEF
+        for word in BLEIBT:
+            if word in source:
+                assert contains_fuzzy(text_out, word), f"{rel}.txt: medizinischer Inhalt fehlt: {word}"
+
+
+def test_placeholders_are_consistent_across_documents(corpus: Path):
+    run(corpus)
+    brief = (corpus / "Ausgang" / "arztbrief_digital.txt").read_text(encoding="utf-8")
+    rechnung = (corpus / "Ausgang" / "Rechnungen" / "rechnung.txt").read_text(encoding="utf-8")
+    assert "[PATIENT]" in brief and "[PATIENT]" in rechnung
+    assert "[EHEFRAU]" in brief
+    assert "[PATIENT_GEBURTSDATUM]" in brief
+    hoffmann_brief = brief.split("Mit freundlichen Grüßen")[1].split()[2]
+    assert hoffmann_brief.startswith("[PERSON_")
+    assert hoffmann_brief.rstrip(",") in rechnung, "Dr. Hoffmann muss in beiden Dokumenten denselben Platzhalter haben"
+
+
+def test_report_and_suggestions_are_written(corpus: Path):
+    result = run(corpus)
+    rows = list(csv.DictReader((corpus / "bericht.csv").open(encoding="utf-8")))
+    assert len(rows) == len(result.documents)
+    assert all(r["status"] in {"OK", "PRÜFEN"} for r in rows), rows
+    assert (corpus / "bericht.html").exists()
+    learned = {s.text for s in result.suggestions if s.status == "automatisch"}
+    assert any("Hoffmann" in t for t in learned)
+    assert (corpus / "vorschlaege.csv").exists()
+    # Im Ausgang liegen nur die Ergebnisse, kein Bericht und keine Zuordnungstabelle
+    assert {p.suffix for p in (corpus / "Ausgang").rglob("*") if p.is_file()} == {".pdf", ".txt"}
+
+
+def test_file_names_with_personal_data_are_renamed(workspace: Path):
+    make_digital(workspace / "Eingang" / "Arztbrief_Behrendt_K482910375.pdf", ARZTBRIEF)
+    result = run(workspace)
+    assert result.documents[0].out_relpath == "Arztbrief_PATIENT_PATIENT_KENNUMMER"
+    names = [p.name for p in (workspace / "Ausgang").rglob("*")]
+    assert names and not any("Behrendt" in n or "K48" in n for n in names)
+
+
+def test_rerun_uses_cache_and_picks_up_new_terms(corpus: Path):
+    run(corpus)
+    txt = corpus / "Ausgang" / "arztbrief_digital.txt"
+    assert "Kardiologie" in txt.read_text(encoding="utf-8")
+    with (corpus / "begriffe.txt").open("a", encoding="utf-8") as f:
+        f.write("Kardiologie\n")
+    result = run(corpus)
+    assert result.ocr_cache_hits > 0
+    assert "Kardiologie" not in txt.read_text(encoding="utf-8")
+
+
+def test_unreadable_page_is_flagged_for_review(workspace: Path):
+    import random
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 1200, 1600), False)
+    rnd = random.Random(1)
+    pix.clear_with(255)
+    for _ in range(4000):
+        x, y = rnd.randrange(1190), rnd.randrange(1590)
+        pix.set_rect(pymupdf.IRect(x, y, x + rnd.randrange(2, 10), y + rnd.randrange(2, 10)), (0, 0, 0))
+    pix.save(workspace / "Eingang" / "gekritzel.png")
+    result = run(workspace)
+    doc = result.documents[0]
+    assert doc.status == "PRÜFEN"
+    assert doc.reasons

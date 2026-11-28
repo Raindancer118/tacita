@@ -1,0 +1,230 @@
+"""Arbeitsordner, Einstellungen, Profil und Begriffslisten."""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from importlib import resources
+from pathlib import Path
+
+import yaml
+
+from .terms import Term
+from .textnorm import plain
+
+EINGANG, AUSGANG, INTERN = "Eingang", "Ausgang", ".tarnkappe"
+
+KATEGORIEN = {"PERSON", "ORGANISATION", "ADRESSE", "ORT", "KENNUMMER", "TELEFON", "EMAIL", "BEGRIFF", "DATUM"}
+
+VORLAGE_EINSTELLUNGEN = """\
+# Tarnkappe – Einstellungen
+#
+# Personen, deren Daten in JEDEM Dokument geschwärzt werden, auch mit Tipp- und OCR-Fehlern.
+# Die Rolle wird zum Platzhalter: aus "Hans Muster" wird [PATIENT], aus seiner Adresse [PATIENT_ADRESSE].
+personen:
+  - rolle: PATIENT
+    name: Vorname Nachname
+    weitere_namen: []          # Geburtsname, Spitzname, andere Schreibweisen
+    geburtsdatum: 01.01.1950
+    adressen: ["Musterstraße 1, 12345 Musterstadt"]
+    telefon: []
+    email: []
+    kennnummern: []            # Versichertennummer, IBAN, Steuer-ID, Patientennummern ...
+#  - rolle: EHEFRAU
+#    name: Vorname Nachname
+
+optionen:
+  ocr: auto                    # auto: Seiten mit Bildanteil werden immer selbst erkannt | immer
+  ocr_sprache: deu+eng
+  tesseract_pfad: ""           # leer = automatisch suchen
+  ki_erkennung: true           # lokales KI-Modell (GLiNER) findet Namen, Praxen, Adressen
+  ki_modell: urchade/gliner_multi_pii-v1
+  ki_schwelle: 0.5             # ab dieser Sicherheit wird automatisch geschwärzt
+  ki_vorschlag_schwelle: 0.3   # darunter ignorieren, dazwischen nur vorschlagen
+  sprachmodell:                # optional: lokales Sprachmodell (z. B. Ollama) als zweite Meinung
+    aktiv: false
+    adresse: http://127.0.0.1:11434
+    modell: qwen3:8b
+  datumsangaben: behalten      # behalten | schwaerzen (Geburtsdaten werden immer geschwärzt)
+  organisationen: schwaerzen   # Kliniken, Praxen, Labore: schwaerzen | behalten
+  pruefung: voll               # voll: Ergebnis wird per OCR gegengeprüft und nachgeschwärzt | aus
+  prozesse: 0                  # 0 = alle Kerne bis auf einen
+"""
+
+VORLAGE_BEGRIFFE = """\
+# Begriffe, die immer geschwärzt werden (eine Zeile pro Begriff). Tippfehler und OCR-Fehler werden mitgefunden.
+# Optional mit Kategorie davor, die bestimmt den Platzhalter:
+#   Person: Dr. Erika Beispiel
+#   Organisation: Praxis am Markt
+#   Ort: Musterstadt
+"""
+
+VORLAGE_AUSNAHMEN = """\
+# Wörter, die nie automatisch geschwärzt werden (z. B. falsch erkannte Fachbegriffe).
+# Profil und begriffe.txt haben Vorrang.
+"""
+
+
+@dataclass
+class Person:
+    rolle: str
+    name: str
+    weitere_namen: list[str] = field(default_factory=list)
+    geburtsdatum: str = ""
+    adressen: list[str] = field(default_factory=list)
+    telefon: list[str] = field(default_factory=list)
+    email: list[str] = field(default_factory=list)
+    kennnummern: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Settings:
+    workspace: Path
+    persons: list[Person]
+    options: dict
+    user_terms: list[Term]
+    exceptions: frozenset[str]
+
+    def opt(self, key, default=None):
+        v = self.options.get(key, default)
+        return default if v in (None, "") else v
+
+    @property
+    def eingang(self) -> Path:
+        return self.workspace / EINGANG
+
+    @property
+    def ausgang(self) -> Path:
+        return self.workspace / AUSGANG
+
+    @property
+    def intern(self) -> Path:
+        return self.workspace / INTERN
+
+
+DEFAULTS = {
+    "ocr": "auto", "ocr_sprache": "deu+eng", "ocr_dpi": 300, "ausgabe_dpi": 200, "tesseract_pfad": "",
+    "ki_erkennung": True, "ki_modell": "urchade/gliner_multi_pii-v1", "ki_schwelle": 0.5,
+    "ki_vorschlag_schwelle": 0.3, "sprachmodell": {"aktiv": False}, "datumsangaben": "behalten",
+    "organisationen": "schwaerzen", "pruefung": "voll", "prozesse": 0,
+}
+
+
+def init_workspace(ws: Path) -> Path:
+    ws.mkdir(parents=True, exist_ok=True)
+    for d in (EINGANG, AUSGANG, INTERN):
+        (ws / d).mkdir(exist_ok=True)
+    for name, text in (("einstellungen.yaml", VORLAGE_EINSTELLUNGEN), ("begriffe.txt", VORLAGE_BEGRIFFE),
+                       ("ausnahmen.txt", VORLAGE_AUSNAHMEN)):
+        if not (ws / name).exists():
+            (ws / name).write_text(text, encoding="utf-8")
+    return ws
+
+
+def _lines(path: Path) -> list[str]:
+    if not path.exists():
+        return []
+    return [ln.strip() for ln in path.read_text(encoding="utf-8-sig").splitlines()
+            if ln.strip() and not ln.strip().startswith("#")]
+
+
+def parse_term_line(line: str) -> Term:
+    head, sep, rest = line.partition(":")
+    cat = head.strip().upper().replace("E-MAIL", "EMAIL").replace("KENNNUMMER", "KENNUMMER")
+    if sep and cat in KATEGORIEN and rest.strip():
+        return Term(rest.strip(), cat, "begriff", entity=f"begriff:{plain(rest)}")
+    return Term(line, "BEGRIFF", "begriff", entity=f"begriff:{plain(line)}")
+
+
+def builtin_exceptions() -> list[str]:
+    text = resources.files("tarnkappe").joinpath("data/medizin_ausnahmen.txt").read_text(encoding="utf-8")
+    return [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.startswith("#")]
+
+
+def load_settings(ws: Path) -> Settings:
+    raw = yaml.safe_load((ws / "einstellungen.yaml").read_text(encoding="utf-8-sig")) or {}
+    persons = []
+    for p in raw.get("personen") or []:
+        if not p or not p.get("name") or p.get("name") == "Vorname Nachname":
+            continue
+        persons.append(Person(
+            rolle=re.sub(r"\W+", "_", str(p.get("rolle") or "PERSON").strip().upper()),
+            name=str(p["name"]).strip(),
+            weitere_namen=[str(x) for x in p.get("weitere_namen") or []],
+            geburtsdatum=str(p.get("geburtsdatum") or "").strip(),
+            adressen=[str(x) for x in p.get("adressen") or []],
+            telefon=[str(x) for x in p.get("telefon") or []],
+            email=[str(x) for x in p.get("email") or []],
+            kennnummern=[str(x) for x in p.get("kennnummern") or []],
+        ))
+    options = dict(DEFAULTS)
+    options.update(raw.get("optionen") or {})
+    user_terms = [parse_term_line(ln) for ln in _lines(ws / "begriffe.txt")]
+    exceptions = frozenset(plain(x) for x in _lines(ws / "ausnahmen.txt") + builtin_exceptions())
+    return Settings(ws, persons, options, user_terms, exceptions)
+
+
+_MONATE = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober",
+           "November", "Dezember"]
+
+
+def date_variants(value: str) -> list[str]:
+    m = re.fullmatch(r"\s*(\d{1,2})\.(\d{1,2})\.(\d{2,4})\s*", value) or None
+    if not m:
+        iso = re.fullmatch(r"\s*(\d{4})-(\d{2})-(\d{2})\s*", value)
+        if not iso:
+            return [value]
+        y, mo, d = iso.groups()
+    else:
+        d, mo, y = m.groups()
+    d, mo = int(d), int(mo)
+    yyyy = y if len(y) == 4 else ("19" + y if int(y) > 30 else "20" + y)
+    yy = yyyy[2:]
+    out = {f"{d:02d}.{mo:02d}.{yyyy}", f"{d}.{mo}.{yyyy}", f"{d:02d}.{mo:02d}.{yy}", f"{d}.{mo}.{yy}",
+           f"{yyyy}-{mo:02d}-{d:02d}", f"{d:02d}/{mo:02d}/{yyyy}", f"{d}. {_MONATE[mo - 1]} {yyyy}",
+           f"{d:02d}. {_MONATE[mo - 1]} {yyyy}", f"{d}. {_MONATE[mo - 1][:3]}. {yyyy}"}
+    return sorted(out)
+
+
+def _name_variants(name: str) -> list[str]:
+    parts = name.split()
+    if len(parts) < 2:
+        return [name]
+    first, last = " ".join(parts[:-1]), parts[-1]
+    initials = "-".join(p[0] + "." for p in parts[0].split("-"))
+    out = [name, f"{last}, {first}", f"{initials} {last}", f"{parts[0][0]}. {last}", last]
+    if len(plain(first)) >= 4:
+        out.append(first)
+    return out
+
+
+def profile_terms(settings: Settings) -> list[Term]:
+    terms: list[Term] = []
+    for p in settings.persons:
+        ent = f"profil:{p.rolle}"
+        for n in [p.name, *p.weitere_namen]:
+            for v in _name_variants(n):
+                terms.append(Term(v, "PERSON", "profil", ent, p.rolle))
+        if p.geburtsdatum:
+            for v in date_variants(p.geburtsdatum):
+                terms.append(Term(v, "GEBURTSDATUM", "profil", f"{ent}:geb", f"{p.rolle}_GEBURTSDATUM"))
+        for a in p.adressen:
+            for i, part in enumerate(x.strip() for x in a.split(",")):
+                if not part:
+                    continue
+                terms.append(Term(part, "ADRESSE", "profil", f"{ent}:adr", f"{p.rolle}_ADRESSE"))
+                street = re.sub(r"\s*\d+\s*[a-zA-Z]?$", "", part)
+                if street != part and len(plain(street)) >= 5:
+                    terms.append(Term(street, "ADRESSE", "profil", f"{ent}:adr", f"{p.rolle}_ADRESSE"))
+                plz = re.match(r"(\d{5})\b", part)
+                if plz:
+                    terms.append(Term(plz.group(1), "ADRESSE", "profil", f"{ent}:adr", f"{p.rolle}_ADRESSE"))
+        for t in p.telefon:
+            terms.append(Term(t, "TELEFON", "profil", f"{ent}:tel", f"{p.rolle}_TELEFON"))
+            digits = re.sub(r"\D", "", t)
+            if digits.startswith("0") and not digits.startswith("00"):
+                terms.append(Term("49" + digits[1:], "TELEFON", "profil", f"{ent}:tel", f"{p.rolle}_TELEFON"))
+        for e in p.email:
+            terms.append(Term(e, "EMAIL", "profil", f"{ent}:mail", f"{p.rolle}_EMAIL"))
+        for k in p.kennnummern:
+            terms.append(Term(k, "KENNUMMER", "profil", f"{ent}:id", f"{p.rolle}_KENNUMMER"))
+    return terms

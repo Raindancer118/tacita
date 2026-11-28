@@ -1,0 +1,101 @@
+"""Unscharfe Suche nach bekannten Begriffen in Tokenfolgen (Tippfehler, OCR-Fehler, zerrissene oder verklebte Wörter)."""
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass
+
+from rapidfuzz.distance import Levenshtein
+
+from .textnorm import allowed_edits, common_words, fold, is_numeric, plain, subtokens
+
+
+@dataclass(frozen=True)
+class Term:
+    text: str
+    category: str
+    source: str = "begriff"
+    entity: str = ""  # gleiche Entität -> gleicher Platzhalter, auch bei verschiedenen Schreibweisen
+    label: str = ""  # fester Platzhalter, z. B. PATIENT
+    capital_only: bool = False  # nur großgeschriebene Fundstellen (Nachnamen, die auch Wörter sind)
+
+
+@dataclass(frozen=True)
+class TermMatch:
+    start: int  # Token-Index, inklusiv
+    end: int  # Token-Index, exklusiv
+    term: Term
+    distance: int
+
+
+@dataclass(frozen=True)
+class _Prepared:
+    term: Term
+    key: str
+    numeric: bool
+    allowed: int
+    digits: str  # Ziffern in Text-Begriffen ("Lindenallee 7") müssen exakt stimmen
+
+
+class TermMatcher:
+    def __init__(self, terms):
+        self._by_len: dict[int, list[_Prepared]] = defaultdict(list)
+        self._max_len = 0
+        seen = set()
+        for t in terms:
+            numeric = is_numeric(t.text)
+            key = fold(t.text, numeric)
+            if len(key) < 2 or (key, numeric) in seen:
+                continue
+            seen.add((key, numeric))
+            digits = "" if numeric else "".join(c for c in plain(t.text) if c.isdigit())
+            p = _Prepared(t, key, numeric, allowed_edits(len(key), numeric), digits)
+            self._by_len[len(key)].append(p)
+            self._max_len = max(self._max_len, len(key) + p.allowed)
+
+    def __bool__(self):
+        return bool(self._by_len)
+
+    def find(self, tokens: list[str]) -> list[TermMatch]:
+        if not self._by_len:
+            return []
+        subs: list[tuple[str, int]] = [(s, i) for i, tok in enumerate(tokens) for s in subtokens(tok)]
+        alpha = [fold(s, False) for s, _ in subs]
+        digit = [fold(s, True) for s, _ in subs]
+        raw_digits = ["".join(c for c in plain(s) if c.isdigit()) for s, _ in subs]
+        common = common_words()
+        candidates: list[TermMatch] = []
+        for a in range(len(subs)):
+            for numeric, folded in ((False, alpha), (True, digit)):
+                joined = ""
+                for b in range(a, len(subs)):
+                    joined += folded[b]
+                    if len(joined) > self._max_len:
+                        break
+                    for length in range(max(1, len(joined) - 3), len(joined) + 4):
+                        for p in self._by_len.get(length, ()):
+                            if p.numeric != numeric or abs(length - len(joined)) > p.allowed:
+                                continue
+                            d = Levenshtein.distance(joined, p.key, score_cutoff=p.allowed)
+                            if d > p.allowed:
+                                continue
+                            if d and a == b and subs[a][0].lower() in common:
+                                continue
+                            if p.term.capital_only and not subs[a][0][:1].isupper():
+                                continue
+                            if p.digits and "".join(raw_digits[a:b + 1]) != p.digits:
+                                continue
+                            candidates.append(TermMatch(subs[a][1], subs[b][1] + 1, p.term, d))
+        return _select(candidates)
+
+
+def _select(candidates: list[TermMatch]) -> list[TermMatch]:
+    candidates.sort(key=lambda m: (-len(fold(m.term.text, False)), m.distance, m.end - m.start, m.start))
+    taken: set[int] = set()
+    chosen = []
+    for m in candidates:
+        span = range(m.start, m.end)
+        if any(i in taken for i in span):
+            continue
+        taken.update(span)
+        chosen.append(m)
+    return sorted(chosen, key=lambda m: m.start)

@@ -1,0 +1,481 @@
+"""Ablauf für einen ganzen Bestand.
+
+1. Lesen + OCR (parallel, zwischengespeichert)  2. KI und Sprachmodell (zwischengespeichert)
+3. Lernen: sicher erkannte Namen werden im ganzen Bestand gesucht  4. Funde je Dokument (parallel)
+5. Platzhalter vergeben  6. Schwärzen, Gegenprüfen, Text schreiben (parallel, nur bei Änderungen)  7. Bericht
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+from collections import Counter, defaultdict
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Callable
+
+from . import netguard
+from .config import Settings, load_settings, profile_terms
+from .detect import (SOURCE_PRIORITY, Finding, cue_findings, entity_key, pattern_findings, stream_text,
+                     term_findings)
+from .document import ANALYSE_VERSION, SUPPORTED, PageData, analyse
+from .output import boxes_for, heal_text, render_pdf, render_text
+from .placeholders import Registry
+from .terms import Term, TermMatcher
+from .textnorm import common_words, fold, plain
+
+AUTO_SOURCES = {"hinweiswort", "sprachmodell", "ki"}
+
+
+@dataclass
+class DocResult:
+    relpath: str
+    out_relpath: str = ""
+    status: str = "OK"
+    reasons: list[str] = field(default_factory=list)
+    hints: list[str] = field(default_factory=list)
+    pages: int = 0
+    ocr_pages: int = 0
+    findings: int = 0
+    healed: int = 0
+
+
+@dataclass
+class Suggestion:
+    nr: int
+    status: str  # automatisch | vorschlag
+    category: str
+    text: str
+    docs: int
+    sources: str
+    confidence: float
+
+
+@dataclass
+class RunResult:
+    documents: list[DocResult]
+    suggestions: list[Suggestion]
+    ocr_cache_hits: int = 0
+    rendered: int = 0
+
+
+# ---------------------------------------------------------------- Worker-Zustand
+
+_W: dict = {}
+
+
+def _init_worker(settings: Settings, terms: list[Term]):
+    netguard.install()
+    _W["settings"] = settings
+    _W["matcher"] = TermMatcher(terms)
+    _W["terms"] = terms
+
+
+def _cache_path(settings: Settings, kind: str, key: str) -> Path:
+    return settings.intern / kind / f"{key}.json"
+
+
+def _ocr_key(settings: Settings) -> str:
+    o = settings.options
+    return f"v{ANALYSE_VERSION}-{o['ocr']}-{o['ocr_sprache']}-{o['ocr_dpi']}"
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def load_pages(settings: Settings, sha: str) -> list[PageData]:
+    data = json.loads(_cache_path(settings, "analyse", sha).read_text(encoding="utf-8"))
+    return [PageData.from_json(p) for p in data["pages"]]
+
+
+def _analyse_job(path: Path) -> dict:
+    s: Settings = _W["settings"]
+    rel = path.relative_to(s.eingang).as_posix()
+    try:
+        sha = _sha256(path)
+        cache = _cache_path(s, "analyse", sha)
+        hit = False
+        if cache.exists() and json.loads(cache.read_text(encoding="utf-8")).get("key") == _ocr_key(s):
+            pages = load_pages(s, sha)
+            hit = True
+        else:
+            pages = analyse(path, s.opt("ocr_sprache"), s.opt("ocr"), int(s.opt("ocr_dpi")),
+                            s.opt("tesseract_pfad"))
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            tmp = cache.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"key": _ocr_key(s), "pages": [p.to_json() for p in pages]},
+                                      ensure_ascii=False), encoding="utf-8")
+            tmp.replace(cache)
+        keep_orgs = s.opt("organisationen") == "behalten"
+        cues = [f.to_list() for p in pages for st, words in p.streams.items()
+                for f in cue_findings(p.index, st, words, s.exceptions, keep_orgs)]
+        return {"rel": rel, "sha": sha, "hit": hit, "cues": cues, "pages": len(pages)}
+    except Exception as e:  # ein kaputtes Dokument darf den Lauf nicht stoppen
+        return {"rel": rel, "error": f"{type(e).__name__}: {e}"}
+
+
+def _doc_findings(sha: str) -> list[Finding]:
+    s: Settings = _W["settings"]
+    matcher: TermMatcher = _W["matcher"]
+    pages = load_pages(s, sha)
+    keep_orgs = s.opt("organisationen") == "behalten"
+    redact_dates = s.opt("datumsangaben") == "schwaerzen"
+    found: list[Finding] = []
+    for p in pages:
+        for st, words in p.streams.items():
+            to = stream_text(words)
+            found += term_findings(p.index, st, words, matcher)
+            found += pattern_findings(p.index, st, words, to)
+            found += cue_findings(p.index, st, words, s.exceptions, keep_orgs, to)
+    for kind in ("ki", "sprachmodell"):
+        cache = _cache_path(s, kind, f"{sha}-{_model_key(s, kind)}")
+        if cache.exists():
+            found += [Finding.from_list(v) for v in json.loads(cache.read_text(encoding="utf-8"))]
+    threshold = float(s.opt("ki_schwelle"))
+    kept = []
+    for f in found:
+        if f.category == "DATUM" and not redact_dates:
+            continue
+        if f.source not in ("profil", "begriff"):
+            if keep_orgs and f.category == "ORGANISATION":
+                continue
+            if f.source == "ki" and f.confidence < threshold:
+                continue
+            if plain(f.text) in s.exceptions:
+                continue
+        kept.append(f)
+    kept.sort(key=lambda f: (SOURCE_PRIORITY.get(f.source, 9), -len(f.words), f.page, f.stream, f.words))
+    covered: set[tuple[int, str, int]] = set()
+    result = []
+    for f in kept:
+        keys = {(f.page, f.stream, w) for w in f.words}
+        if keys <= covered:
+            continue
+        covered |= keys
+        result.append(f)
+    result.sort(key=lambda f: (f.page, f.stream, f.words))
+    return result
+
+
+def _findings_job(item: tuple[str, str]) -> tuple[str, list[list]]:
+    rel, sha = item
+    try:
+        return rel, [f.to_list() for f in _doc_findings(sha)]
+    except Exception as e:
+        return rel, [["ERROR", f"{type(e).__name__}: {e}"]]
+
+
+def _render_job(job: dict) -> dict:
+    s: Settings = _W["settings"]
+    res = DocResult(job["rel"], job["out_rel"])
+    try:
+        pages = load_pages(s, job["sha"])
+        findings = [Finding.from_list(v) for v in job["findings"]]
+        labels = dict(enumerate(job["labels"]))
+        res.pages = len(pages)
+        res.ocr_pages = sum(1 for p in pages if "ocr" in p.streams)
+        res.findings = len(findings)
+        redact_dates = s.opt("datumsangaben") == "schwaerzen"
+        # Prüf-Matcher: alle bekannten Begriffe plus alles, was in diesem Dokument geschwärzt wurde
+        doc_terms = [Term(f.text, f.category, "nachpruefung") for f in findings
+                     if f.category != "DATUM" and len(fold(f.text, False)) >= 3]
+        verify_matcher = TermMatcher(_W["terms"] + doc_terms)
+        boxes = boxes_for(pages, findings, labels)
+        out_pdf = s.ausgang / f"{job['out_rel']}.pdf"
+        rendered, extra = render_pdf(
+            s.eingang / job["rel"], out_pdf, boxes, int(s.opt("ausgabe_dpi")), s.opt("pruefung") != "aus",
+            s.opt("ocr_sprache"), verify_matcher, redact_dates, s.opt("tesseract_pfad"),
+            {p.index: p.ocr_rotation for p in pages})
+        text = render_text(pages, findings, labels, boxes + extra)
+        text, healed_text = heal_text(text, verify_matcher, redact_dates)
+        (s.ausgang / f"{job['out_rel']}.txt").write_text(text, encoding="utf-8")
+        res.healed = rendered.healed + healed_text
+        res.reasons += rendered.leaks_left
+        if healed_text:
+            res.reasons.append(f"Textausgabe: {healed_text} Reste nachträglich ersetzt")
+        res.reasons += risk_reasons(pages)
+        if s.persons and not any(f.source == "profil" and f.category == "PERSON" for f in findings):
+            res.hints.append("Kein Name aus dem Profil gefunden")
+        if rendered.healed:
+            res.hints.append(f"{rendered.healed} Stellen bei der Gegenprüfung nachgeschwärzt")
+        res.status = "PRÜFEN" if res.reasons else "OK"
+    except Exception as e:
+        res.status = "FEHLER"
+        res.reasons.append(f"{type(e).__name__}: {e}")
+    return asdict(res)
+
+
+def risk_reasons(pages: list[PageData]) -> list[str]:
+    reasons = []
+    for p in pages:
+        if p.blank or "ocr" not in p.streams:
+            continue
+        n = p.index + 1
+        real = [w for w in p.ocr_words if any(c.isalnum() for c in w.text)]
+        layer = [w for w in p.streams.get("layer", []) if w.text.strip()]
+        if len(real) < 15 and len(layer) < 15:
+            reasons.append(f"Seite {n}: kaum lesbarer Text (Foto, Handschrift oder schlechter Scan)")
+            continue
+        if not real or p.text_stream() == "layer":
+            continue
+        avg = sum(w.conf for w in real) / len(real)
+        unsure = sum(1 for w in real if w.conf < 50) / len(real)
+        if avg < 65:
+            reasons.append(f"Seite {n}: schlecht lesbar (OCR-Sicherheit {avg:.0f} %)")
+        elif unsure > 0.3:
+            reasons.append(f"Seite {n}: viele unsichere Wörter ({unsure:.0%}), evtl. Handschrift")
+    return reasons
+
+
+# ---------------------------------------------------------------- Hauptablauf
+
+def _model_key(s: Settings, kind: str) -> str:
+    if kind == "ki":
+        name = str(s.opt("ki_modell"))
+    else:
+        llm = s.opt("sprachmodell") or {}
+        name = f"{llm.get('modell')}-{llm.get('adresse')}"
+    return hashlib.sha256(f"{name}-{ANALYSE_VERSION}".encode()).hexdigest()[:12]
+
+
+def _map(fn, items, settings, terms, workers):
+    if workers <= 1 or len(items) <= 1:
+        _init_worker(settings, terms)
+        yield from map(fn, items)
+        return
+    with ProcessPoolExecutor(max_workers=workers, initializer=_init_worker, initargs=(settings, terms)) as ex:
+        yield from ex.map(fn, items, chunksize=1)
+
+
+def run(ws: Path, progress: Callable[[str], None] | None = None) -> RunResult:
+    say = progress or (lambda _m: None)
+    netguard.install()
+    s = load_settings(ws)
+    for d in (s.eingang, s.ausgang, s.intern):
+        d.mkdir(parents=True, exist_ok=True)
+    workers = int(s.opt("prozesse")) or max(1, (os.cpu_count() or 2) - 1)
+    files = sorted((p for p in s.eingang.rglob("*") if p.is_file() and p.suffix.lower() in SUPPORTED),
+                   key=lambda p: p.relative_to(s.eingang).as_posix())
+    skipped = sorted(p.relative_to(s.eingang).as_posix() for p in s.eingang.rglob("*")
+                     if p.is_file() and p.suffix.lower() not in SUPPORTED and not p.name.startswith("."))
+    base_terms = profile_terms(s) + s.user_terms
+
+    # 1. Lesen + OCR
+    analysed, errors, hits = [], {}, 0
+    for i, r in enumerate(_map(_analyse_job, files, s, base_terms, workers), 1):
+        if "error" in r:
+            errors[r["rel"]] = r["error"]
+        else:
+            analysed.append(r)
+            hits += r["hit"]
+        say(f"[{i}/{len(files)}] gelesen: {r['rel']}")
+
+    # 2. KI und Sprachmodell
+    extra = _run_models(s, analysed, base_terms, say)
+
+    # 3. Lernen
+    suggestions, learned = _learn(s, analysed, extra, base_terms)
+    all_terms = base_terms + learned
+
+    # 4. Funde je Dokument
+    by_rel = {a["rel"]: a for a in analysed}
+    findings: dict[str, list[list]] = {}
+    for rel, flist in _map(_findings_job, [(a["rel"], a["sha"]) for a in analysed], s, all_terms, workers):
+        if flist and flist[0][0] == "ERROR":
+            errors[rel] = flist[0][1]
+        else:
+            findings[rel] = flist
+
+    # 5. Platzhalter und sichere Ausgabenamen
+    registry = Registry(s.intern / "zuordnung.json")
+    name_matcher = TermMatcher(all_terms)
+    status_path = s.intern / "status.json"
+    status = json.loads(status_path.read_text(encoding="utf-8")) if status_path.exists() else {}
+    used_names: set[str] = set()
+    jobs, results = [], {}
+    for rel in sorted(findings):
+        flist = [Finding.from_list(v) for v in findings[rel]]
+        labels = [registry.label(f.category, f.entity, f.label) for f in flist]
+        out_rel = _unique(safe_relpath(rel, name_matcher), used_names)
+        job = {"rel": rel, "sha": by_rel[rel]["sha"], "out_rel": out_rel, "findings": findings[rel],
+               "labels": labels}
+        fp = hashlib.sha256(json.dumps([job, _render_options(s), ANALYSE_VERSION], ensure_ascii=False,
+                                       sort_keys=True).encode()).hexdigest()
+        prev = status.get(rel)
+        outputs_exist = all((s.ausgang / f"{out_rel}{ext}").exists() for ext in (".pdf", ".txt"))
+        if prev and prev.get("fp") == fp and outputs_exist and prev["result"]["status"] != "FEHLER":
+            results[rel] = DocResult(**prev["result"])
+        else:
+            job["fp"] = fp
+            jobs.append(job)
+    registry.save()
+
+    # 6. Schwärzen + Gegenprüfung
+    current_outputs = {r.out_relpath for r in results.values()} | {j["out_rel"] for j in jobs}
+    for prev_rel, prev in status.items():
+        old = prev.get("result", {}).get("out_relpath")
+        if old and old not in current_outputs:
+            for ext in (".pdf", ".txt"):
+                (s.ausgang / f"{old}{ext}").unlink(missing_ok=True)
+    fps = {j["rel"]: j["fp"] for j in jobs}
+    for i, r in enumerate(_map(_render_job, jobs, s, all_terms, workers), 1):
+        res = DocResult(**r)
+        results[res.relpath] = res
+        if res.status != "FEHLER":
+            status[res.relpath] = {"fp": fps[res.relpath], "result": r}
+        say(f"[{i}/{len(jobs)}] {res.status}: {res.relpath}" + (f" ({'; '.join(res.reasons)})" if res.reasons else ""))
+    for rel, err in errors.items():
+        results[rel] = DocResult(rel, status="FEHLER", reasons=[err])
+    status = {k: v for k, v in status.items() if k in results}
+    status_path.write_text(json.dumps(status, ensure_ascii=False), encoding="utf-8")
+
+    docs = [results[k] for k in sorted(results)]
+    from .report import write_report, write_suggestions
+    write_report(s, docs, skipped)
+    write_suggestions(s, suggestions)
+    say(f"Fertig: {sum(d.status == 'OK' for d in docs)} OK, {sum(d.status == 'PRÜFEN' for d in docs)} prüfen, "
+        f"{sum(d.status == 'FEHLER' for d in docs)} Fehler. Bericht: {ws / 'bericht.html'}")
+    return RunResult(docs, suggestions, hits, len(jobs))
+
+
+def _render_options(s: Settings) -> list:
+    return [s.opt(k) for k in ("ausgabe_dpi", "pruefung", "ocr_sprache", "datumsangaben")]
+
+
+def _unique(rel: str, used: set[str]) -> str:
+    cand, n = rel, 2
+    while cand.lower() in used:
+        cand = f"{rel}_{n}"
+        n += 1
+    used.add(cand.lower())
+    return cand
+
+
+_NAME_SPLIT = re.compile(r"([_\-\s.,()]+)")
+
+
+def safe_relpath(rel: str, matcher: TermMatcher) -> str:
+    """Datei- und Ordnernamen ohne personenbezogene Daten; Endung wird entfernt."""
+    parts = rel.split("/")
+    parts[-1] = parts[-1].rsplit(".", 1)[0]
+    out = []
+    for part in parts:
+        pieces = _NAME_SPLIT.split(part)
+        tokens = [(i, p) for i, p in enumerate(pieces) if p and not _NAME_SPLIT.fullmatch(p)]
+        for m in matcher.find([p for _, p in tokens]):
+            label = m.term.label or m.term.category
+            for k in range(m.start, m.end):
+                pieces[tokens[k][0]] = label if k == m.start else ""
+        # Nummern, die wie IDs aussehen, ebenfalls entfernen
+        cleaned = "".join(pieces)
+        cleaned = re.sub(r"\b[A-Z]?\d{8,}\b", "NUMMER", cleaned)
+        out.append(re.sub(r"[_\-\s]{2,}", "_", cleaned).strip("_- ") or "Dokument")
+    return "/".join(out)
+
+
+def _run_models(s: Settings, analysed: list[dict], base_terms: list[Term], say) -> dict[str, list[Finding]]:
+    """KI und Sprachmodell laufen im Hauptprozess (ein Modell im Speicher), Ergebnisse werden zwischengespeichert."""
+    extra: dict[str, list[Finding]] = defaultdict(list)
+    llm_cfg = s.opt("sprachmodell") or {}
+    kinds = [k for k, on in (("ki", bool(s.opt("ki_erkennung"))), ("sprachmodell", bool(llm_cfg.get("aktiv"))))
+             if on]
+    for kind in kinds:
+        model = None
+        for i, a in enumerate(analysed, 1):
+            cache = _cache_path(s, kind, f"{a['sha']}-{_model_key(s, kind)}")
+            if cache.exists():
+                extra[a["rel"]] += [Finding.from_list(v) for v in json.loads(cache.read_text(encoding="utf-8"))]
+                continue
+            if model is None:
+                model = _load_model(s, kind)
+            found = []
+            for p in load_pages(s, a["sha"]):
+                st = p.text_stream()
+                words = p.streams.get(st, [])
+                if not words:
+                    continue
+                text, offsets = stream_text(words)
+                if kind == "ki":
+                    from .ner import ner_findings
+                    found += ner_findings(model, p.index, st, text, offsets, float(s.opt("ki_vorschlag_schwelle")),
+                                          s.exceptions)
+                else:
+                    from .llm import ask
+                    hits = ask(llm_cfg.get("adresse", "http://127.0.0.1:11434"), llm_cfg.get("modell"), text)
+                    terms = [Term(t, c, "sprachmodell") for t, c in hits if plain(t) not in s.exceptions]
+                    for stn, ws_ in p.streams.items():
+                        found += [Finding(f.page, f.stream, f.words, f.category, entity_key(f.category, f.text),
+                                          "sprachmodell", 0.8, f.text)
+                                  for f in term_findings(p.index, stn, ws_, TermMatcher(terms))]
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            cache.write_text(json.dumps([f.to_list() for f in found], ensure_ascii=False), encoding="utf-8")
+            extra[a["rel"]] += found
+            say(f"[{i}/{len(analysed)}] {'KI' if kind == 'ki' else 'Sprachmodell'}: {a['rel']}")
+    return extra
+
+
+def _load_model(s: Settings, kind: str):
+    if kind == "ki":
+        from .ner import NerModel
+        return NerModel(str(s.opt("ki_modell")))
+    from .llm import check_endpoint
+    check_endpoint((s.opt("sprachmodell") or {}).get("adresse", "http://127.0.0.1:11434"))
+    return True
+
+
+def _learn(s: Settings, analysed: list[dict], extra: dict[str, list[Finding]], base_terms: list[Term]):
+    """Sicher erkannte Personen und Organisationen werden zu Begriffen für den ganzen Bestand."""
+    known = TermMatcher(base_terms)
+    auto_thr, sugg_thr = float(s.opt("ki_schwelle")), float(s.opt("ki_vorschlag_schwelle"))
+    groups: dict[tuple[str, str], dict] = {}
+    for a in analysed:
+        cands = [Finding.from_list(v) for v in a["cues"]] + extra.get(a["rel"], [])
+        for f in cands:
+            if f.category not in ("PERSON", "ORGANISATION") or f.source not in AUTO_SOURCES:
+                continue
+            text = re.sub(r"\s+", " ", f.text).strip(" ,.;:")
+            if len(plain(text)) < 3 or plain(text) in s.exceptions:
+                continue
+            if known.find(text.split()):
+                continue
+            auto = f.source != "ki" or f.confidence >= auto_thr
+            if not auto and f.confidence < sugg_thr:
+                continue
+            g = groups.setdefault((f.category, fold(text, False)), {"texts": Counter(), "docs": set(),
+                                                                     "sources": set(), "conf": 0.0,
+                                                                     "auto": False})
+            g["texts"][text] += 1
+            g["docs"].add(a["rel"])
+            g["sources"].add(f.source)
+            g["conf"] = max(g["conf"], f.confidence)
+            g["auto"] |= auto
+    rejected = {plain(x) for x in s.exceptions}
+    suggestions, learned = [], []
+    multi_by_surname: dict[str, list[str]] = defaultdict(list)
+    for (cat, key), g in groups.items():
+        text = g["texts"].most_common(1)[0][0]
+        if cat == "PERSON" and len(text.split()) > 1 and g["auto"]:
+            multi_by_surname[fold(text.split()[-1].strip(","), False)].append(key)
+    for (cat, key), g in sorted(groups.items(), key=lambda kv: (not kv[1]["auto"], -len(kv[1]["docs"]), kv[0])):
+        text = g["texts"].most_common(1)[0][0]
+        suggestions.append(Suggestion(len(suggestions) + 1, "automatisch" if g["auto"] else "vorschlag", cat, text,
+                                      len(g["docs"]), ",".join(sorted(g["sources"])), round(g["conf"], 2)))
+        if not g["auto"] or plain(text) in rejected:
+            continue
+        entity = f"{cat}:{key}"
+        if cat == "PERSON" and len(text.split()) == 1 and len(multi_by_surname.get(key, [])) == 1:
+            entity = f"PERSON:{multi_by_surname[key][0]}"
+        learned.append(Term(text, cat, "gelernt", entity))
+        if cat == "PERSON" and len(text.split()) > 1:
+            surname = text.split()[-1].strip(",")
+            if len(fold(surname, False)) >= 4 and plain(surname) not in s.exceptions and not known.find([surname]):
+                learned.append(Term(surname, cat, "gelernt", entity,
+                                    capital_only=surname.lower() in common_words()))
+    return suggestions, learned

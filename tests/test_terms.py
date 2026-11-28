@@ -1,0 +1,64 @@
+import pytest
+
+from tarnkappe.terms import Term, TermMatcher
+
+
+def hits(matcher, text):
+    tokens = text.split()
+    return [" ".join(tokens[m.start:m.end]) for m in matcher.find(tokens)]
+
+
+@pytest.fixture
+def mueller():
+    return TermMatcher([Term("Müller", "PERSON")])
+
+
+@pytest.mark.parametrize("variant", [
+    "Müller", "MÜLLER", "Mueller", "Muller", "Mülller", "Mül1er", "Müiler", "Müller,", "(Müller)",
+])
+def test_fuzzy_variants_of_a_name_match(mueller, variant):
+    assert hits(mueller, f"Sehr geehrter Herr {variant} wir berichten") == [variant]
+
+
+def test_split_token_is_matched(mueller):
+    assert hits(mueller, "Herrn Mül ler wohnhaft") == ["Mül ler"]
+
+
+def test_glued_token_is_matched(mueller):
+    assert hits(mueller, "Patient HansMüller geb.") == ["HansMüller"]
+
+
+def test_common_words_are_not_fuzzy_matched():
+    m = TermMatcher([Term("Koch", "PERSON"), Term("Mohr", "PERSON")])
+    assert hits(m, "Er war noch nie mehr dort") == []
+    assert hits(m, "Herr Koch und Frau Mohr") == ["Koch", "Mohr"]
+
+
+def test_short_terms_need_exact_match():
+    m = TermMatcher([Term("Ott", "PERSON")])
+    assert hits(m, "Herr Ott kam mit Otto") == ["Ott"]
+
+
+def test_multi_word_term_with_ocr_errors():
+    m = TermMatcher([Term("Kreiskrankenhaus Ammerland", "ORGANISATION")])
+    assert hits(m, "im Kreiskrankenhaus Amerland behandelt") == ["Kreiskrankenhaus Amerland"]
+    assert hits(m, "im Kreiskranken haus Ammerland behandelt") == ["Kreiskranken haus Ammerland"]
+
+
+def test_number_term_tolerates_spacing_and_lookalikes():
+    m = TermMatcher([Term("A123456789", "VERSICHERTENNUMMER")])
+    assert hits(m, "Vers.-Nr. A 123 456 789 gültig") == ["A 123 456 789"]
+    assert hits(m, "Vers.-Nr. A12345G789 gültig") == ["A12345G789"]
+
+
+def test_longest_match_wins_and_matches_do_not_overlap():
+    m = TermMatcher([Term("Hans", "PERSON"), Term("Hans Müller", "PERSON")])
+    found = m.find("Herr Hans Müller kam".split())
+    assert [(f.start, f.end, f.term.text) for f in found] == [(1, 3, "Hans Müller")]
+
+
+def test_digits_inside_text_terms_must_match_exactly():
+    m = TermMatcher([Term("Lindenallee 7", "ADRESSE"), Term("26131 Oldenburg", "ADRESSE")])
+    assert hits(m, "wohnhaft Lindenalee 7 in") == ["Lindenalee 7"]
+    assert hits(m, "wohnhaft Lindenallee 9 in") == []
+    assert hits(m, "Praxis 26122 Oldenburg") == []
