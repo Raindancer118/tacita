@@ -133,6 +133,30 @@ def init_workspace(ws: Path, windows: bool | None = None) -> Path:
     return ws
 
 
+def append_line(path: Path, line: str) -> bool:
+    """Hängt eine Zeile an begriffe.txt/ausnahmen.txt an, wenn sie (normalisiert) noch fehlt."""
+    line = line.strip()
+    if not line:
+        return False
+    existing = path.read_text(encoding="utf-8-sig") if path.exists() else ""
+    if plain(line) in {plain(x) for x in existing.splitlines() if not x.startswith("#")}:
+        return False
+    with path.open("a", encoding="utf-8") as f:
+        f.write(("" if existing.endswith("\n") or not existing else "\n") + line + "\n")
+    return True
+
+
+def remove_line(path: Path, text: str, term: bool = False) -> bool:
+    if not path.exists():
+        return False
+    key = plain(text)
+    lines = path.read_text(encoding="utf-8-sig").splitlines()
+    keep = [ln for ln in lines if ln.startswith("#") or not ln.strip()
+            or plain(parse_term_line(ln.strip()).text if term else ln) != key]
+    path.write_text("\n".join(keep) + "\n", encoding="utf-8")
+    return len(keep) != len(lines)
+
+
 def _lines(path: Path) -> list[str]:
     if not path.exists():
         return []

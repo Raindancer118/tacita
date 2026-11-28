@@ -69,9 +69,9 @@ Originaldateinamen und bleibt auf diesem Rechner.</p>
 def write_suggestions(s: Settings, suggestions):
     with (s.workspace / "vorschlaege.csv").open("w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["nr", "status", "kategorie", "text", "dokumente", "quelle", "sicherheit"])
+        w.writerow(["nr", "status", "kategorie", "text", "dokumente", "quelle", "sicherheit", "dokument", "kontext"])
         for g in suggestions:
-            w.writerow([g.nr, g.status, g.category, g.text, g.docs, g.sources, g.confidence])
+            w.writerow([g.nr, g.status, g.category, g.text, g.docs, g.sources, g.confidence, g.doc, g.context])
 
 
 def read_suggestions(ws: Path) -> list[dict]:

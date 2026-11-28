@@ -1,0 +1,102 @@
+"""Die Engine ist die Schnittstelle für den Rust-Client: JSON-Zeilen über stdin/stdout, kein Netzwerk."""
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from conftest import ARZTBRIEF, RECHNUNG, make_digital, make_scan
+
+
+class Engine:
+    def __init__(self, ws: Path):
+        self.p = subprocess.Popen([sys.executable, "-m", "tarnkappe.engine", str(ws)], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
+        self.events: list[dict] = []
+
+    def send(self, **cmd):
+        self.p.stdin.write(json.dumps(cmd) + "\n")
+        self.p.stdin.flush()
+
+    def until(self, name: str, timeout: float = 600) -> dict:
+        end = time.time() + timeout
+        while time.time() < end:
+            line = self.p.stdout.readline()
+            if not line:
+                raise AssertionError(f"Engine beendet: {self.p.stderr.read()[-2000:]}")
+            ev = json.loads(line)  # jede Zeile auf stdout muss gültiges JSON sein
+            self.events.append(ev)
+            if ev["event"] == name:
+                return ev
+            if ev["event"] == "error":
+                raise AssertionError(ev)
+        raise AssertionError(f"kein {name}")
+
+    def close(self):
+        self.send(cmd="quit")
+        self.p.wait(timeout=30)
+
+
+def test_engine_run_with_live_preview_and_questions(workspace):
+    make_digital(workspace / "Eingang" / "brief.pdf", ARZTBRIEF)
+    make_scan(workspace / "Eingang" / "rechnung.pdf", RECHNUNG)
+    e = Engine(workspace)
+    try:
+        ready = e.until("ready")
+        assert ready["version"]
+        e.send(cmd="start")
+        done = e.until("done")
+        names = [ev["event"] for ev in e.events]
+        assert "phase" in names and "progress" in names
+        previews = [ev for ev in e.events if ev["event"] == "preview"]
+        assert {p["doc"] for p in previews} == {"brief.pdf", "rechnung.pdf"}
+        for p in previews:
+            assert Path(p["image"]).exists()
+            assert p["boxes"] and all(0 <= b[0] < b[2] <= 1 and 0 <= b[1] < b[3] <= 1 for b in p["boxes"])
+        docs = {ev["doc"]: ev for ev in e.events if ev["event"] == "doc_done"}
+        assert set(docs) == {"brief.pdf", "rechnung.pdf"}
+        assert done["summary"]["ok"] + done["summary"]["pruefen"] == 2
+
+        e.send(cmd="state")
+        state = e.until("state")
+        assert "Kreiskrankenhaus Ammerland" in [t["text"] for t in state["terms"]]
+        assert state["documents"] and state["questions"] is not None
+    finally:
+        e.close()
+
+
+def test_terms_and_answers_change_the_result(workspace):
+    make_digital(workspace / "Eingang" / "brief.pdf", ARZTBRIEF)
+    e = Engine(workspace)
+    try:
+        e.until("ready")
+        e.send(cmd="add_term", text="Kardiologie", category="")
+        e.until("state")
+        e.send(cmd="start")
+        e.until("done")
+        assert "Kardiologie" not in (workspace / "Ausgang" / "brief.txt").read_text(encoding="utf-8")
+
+        e.send(cmd="state")
+        state = e.until("state")
+        q = next(q for q in state["suggestions"] if "Weserland" in q["text"])
+        e.send(cmd="answer", text=q["text"], category=q["category"], decision="behalten")
+        e.until("state")
+        e.send(cmd="start")
+        e.until("done")
+        assert "Weserland" in (workspace / "Ausgang" / "brief.txt").read_text(encoding="utf-8")
+    finally:
+        e.close()
+
+
+def test_stray_prints_do_not_break_the_protocol(workspace):
+    e = Engine(workspace)
+    try:
+        e.until("ready")
+        e.send(cmd="debug_print")  # simuliert eine Bibliothek, die auf stdout schreibt
+        e.send(cmd="state")
+        e.until("state")
+        e.send(cmd="unbekannt")
+        ev = json.loads(e.p.stdout.readline())
+        assert ev["event"] == "error"
+    finally:
+        e.close()

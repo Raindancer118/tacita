@@ -28,6 +28,7 @@ class Box:
 class RenderResult:
     healed: int = 0
     leaks_left: list[str] = field(default_factory=list)
+    previews: list[dict] = field(default_factory=list)
 
 
 def boxes_for(pages: list[PageData], findings: list[Finding], labels: dict[int, str]) -> list[Box]:
@@ -66,7 +67,8 @@ def leak_check(words: list[Word], matcher: TermMatcher, dates_redacted: bool) ->
 
 def render_pdf(src: Path, dst: Path, boxes: list[Box], dpi: int, verify: bool, lang: str,
                matcher: TermMatcher, dates_redacted: bool, tesseract: str | None,
-               rotations: dict[int, int] | None = None) -> tuple[RenderResult, list[Box]]:
+               rotations: dict[int, int] | None = None,
+               preview_dir: Path | None = None) -> tuple[RenderResult, list[Box]]:
     """Jede Seite wird zum Bild, Schwärzungen werden in die Pixel gebrannt. Keine Textebene, keine Metadaten,
     keine versteckten Inhalte bleiben übrig. Mit verify wird das Bild erneut gelesen und Reste nachgeschwärzt."""
     result = RenderResult()
@@ -104,6 +106,8 @@ def render_pdf(src: Path, dst: Path, boxes: list[Box], dpi: int, verify: bool, l
                 result.healed += len(new)
             if verify and leaks:
                 result.leaks_left.append(f"Seite {page.number + 1}: Reste nach Nachschwärzen")
+            if preview_dir is not None:
+                result.previews.append(_preview(page, mat, shift, pix, page_boxes, preview_dir))
             w_pt, h_pt = pix.width / scale, pix.height / scale
             target = out.new_page(width=w_pt, height=h_pt)
             target.insert_image(target.rect, stream=pix.tobytes("jpg", jpg_quality=82))
@@ -113,6 +117,24 @@ def render_pdf(src: Path, dst: Path, boxes: list[Box], dpi: int, verify: bool, l
     out.save(dst, garbage=4, deflate=True, no_new_id=True)
     out.close()
     return result, extra
+
+
+def _preview(page, mat, shift, pix, page_boxes: list[Box], preview_dir: Path) -> dict:
+    """Unschwärzte Seite klein als PNG plus Balken relativ zur Seite (0..1): die App zeichnet sie live darüber.
+    Liegt im internen Ordner, nie im Ausgang."""
+    preview_dir.mkdir(parents=True, exist_ok=True)
+    k = 100 / 72 / mat.a if mat.a else 1  # Vorschau mit etwa 100 dpi
+    small = page.get_pixmap(matrix=mat * pymupdf.Matrix(k, k), alpha=False)
+    path = preview_dir / f"{page.number}.png"
+    small.save(path)
+    boxes = []
+    for b in page_boxes:
+        px = (b.rect * mat).normalize()
+        r = pymupdf.Rect(px.x0 - shift.x, px.y0 - shift.y, px.x1 - shift.x, px.y1 - shift.y) & pix.irect
+        if not r.is_empty:
+            boxes.append([round(r.x0 / pix.width, 4), round(r.y0 / pix.height, 4), round(r.x1 / pix.width, 4),
+                          round(r.y1 / pix.height, 4), b.label])
+    return {"page": page.number, "image": str(path.resolve()), "boxes": boxes}
 
 
 def render_text(pages: list[PageData], findings: list[Finding], labels: dict[int, str], boxes: list[Box]) -> str:

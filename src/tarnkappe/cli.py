@@ -7,8 +7,7 @@ import sys
 from pathlib import Path
 
 from . import __version__
-from .config import init_workspace, load_settings, parse_term_line
-from .textnorm import plain
+from .config import append_line, init_workspace, load_settings, parse_term_line
 
 
 def _ws(arg: str | None) -> Path:
@@ -19,15 +18,6 @@ def _require(ws: Path) -> Path:
     if not (ws / "einstellungen.yaml").exists():
         sys.exit(f"{ws} ist kein Tarnkappe-Arbeitsordner. Zuerst: tarnkappe einrichten \"{ws}\"")
     return ws
-
-
-def _append(path: Path, line: str):
-    existing = path.read_text(encoding="utf-8-sig") if path.exists() else ""
-    if plain(line) in {plain(x) for x in existing.splitlines() if not x.startswith("#")}:
-        return False
-    with path.open("a", encoding="utf-8") as f:
-        f.write(("" if existing.endswith("\n") or not existing else "\n") + line + "\n")
-    return True
 
 
 def cmd_einrichten(a):
@@ -66,9 +56,9 @@ def cmd_vorschlaege(a):
         by_nr = {r["nr"]: r for r in rows}
         for nr in _numbers(a.schwaerzen):
             r = by_nr[nr]
-            _append(ws / "begriffe.txt", f"{r['kategorie'].capitalize()}: {r['text']}")
+            append_line(ws / "begriffe.txt", f"{r['kategorie'].capitalize()}: {r['text']}")
         for nr in _numbers(a.nie):
-            _append(ws / "ausnahmen.txt", by_nr[nr]["text"])
+            append_line(ws / "ausnahmen.txt", by_nr[nr]["text"])
         print("Übernommen. Mit 'tarnkappe start' anwenden (geht schnell, OCR ist zwischengespeichert).")
         return 0
     shown = [r for r in rows if a.alle or r["status"] == "vorschlag"]
@@ -87,9 +77,9 @@ def cmd_vorschlaege(a):
         if ans == "q":
             break
         if ans == "s":
-            changed |= _append(ws / "begriffe.txt", f"{r['kategorie'].capitalize()}: {r['text']}")
+            changed |= append_line(ws / "begriffe.txt", f"{r['kategorie'].capitalize()}: {r['text']}")
         elif ans == "n":
-            changed |= _append(ws / "ausnahmen.txt", r["text"])
+            changed |= append_line(ws / "ausnahmen.txt", r["text"])
     if changed:
         print("Gespeichert. Mit 'tarnkappe start' anwenden.")
     return 0
@@ -103,12 +93,12 @@ def cmd_begriff(a):
     ws = _require(_ws(a.ordner))
     line = f"{a.kategorie.capitalize()}: {a.text}" if a.kategorie else a.text
     parse_term_line(line)
-    print("Hinzugefügt." if _append(ws / "begriffe.txt", line) else "Stand schon in der Liste.")
+    print("Hinzugefügt." if append_line(ws / "begriffe.txt", line) else "Stand schon in der Liste.")
 
 
 def cmd_ausnahme(a):
     ws = _require(_ws(a.ordner))
-    print("Hinzugefügt." if _append(ws / "ausnahmen.txt", a.text) else "Stand schon in der Liste.")
+    print("Hinzugefügt." if append_line(ws / "ausnahmen.txt", a.text) else "Stand schon in der Liste.")
 
 
 def cmd_modell_laden(a):
@@ -182,6 +172,10 @@ def main(argv=None):
     s = sub.add_parser("modell-laden", help="KI-Modell einmalig herunterladen (braucht Internet)")
     s.add_argument("ordner", nargs="?")
     s.set_defaults(fn=cmd_modell_laden)
+
+    s = sub.add_parser("engine", help="Schnittstelle für die Tarnkappe-App (JSON über stdin/stdout)")
+    s.add_argument("ordner", nargs="?")
+    s.set_defaults(fn=lambda a: __import__("tarnkappe.engine", fromlist=["main"]).main([str(_ws(a.ordner))]))
 
     s = sub.add_parser("check", help="Prüfen, ob OCR und KI-Modell bereit sind")
     s.add_argument("ordner", nargs="?")

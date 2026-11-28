@@ -1,0 +1,158 @@
+"""Engine für den Rust-Client: JSON-Zeilen über stdin (Befehle) und stdout (Ereignisse). Kein Netzwerk.
+
+    python -m tarnkappe.engine <arbeitsordner>
+
+Befehle: start, stop, state, add_term(text, category), remove_term(text), add_exception(text),
+remove_exception(text), answer(text, category, decision=schwaerzen|behalten), quit
+Ereignisse: ready, phase, progress, preview, doc_done, done, stopped, state, error
+"""
+from __future__ import annotations
+
+import csv
+import json
+import os
+import sys
+import threading
+import traceback
+from pathlib import Path
+
+from . import __version__
+from .config import append_line, init_workspace, load_settings, parse_term_line, remove_line
+from .report import read_suggestions
+from .textnorm import plain
+
+
+class Engine:
+    def __init__(self, ws: Path, out):
+        self.ws = ws
+        self.out = out
+        self.lock = threading.Lock()
+        self.cancel = threading.Event()
+        self.worker: threading.Thread | None = None
+
+    def emit(self, ev: dict):
+        with self.lock:
+            self.out.write(json.dumps(ev, ensure_ascii=False) + "\n")
+            self.out.flush()
+
+    @property
+    def running(self) -> bool:
+        return self.worker is not None and self.worker.is_alive()
+
+    def handle(self, cmd: dict):
+        name = cmd.get("cmd")
+        if name == "start":
+            if self.running:
+                return self.emit({"event": "error", "message": "Läuft bereits"})
+            self.cancel.clear()
+            self.worker = threading.Thread(target=self._run, daemon=True)
+            self.worker.start()
+        elif name == "stop":
+            self.cancel.set()
+        elif name == "state":
+            self.emit(self.state())
+        elif name == "add_term":
+            text = str(cmd.get("text", "")).strip()
+            cat = str(cmd.get("category") or "").strip()
+            if text:
+                line = f"{cat.capitalize()}: {text}" if cat else text
+                parse_term_line(line)
+                append_line(self.ws / "begriffe.txt", line)
+            self.emit(self.state())
+        elif name == "remove_term":
+            remove_line(self.ws / "begriffe.txt", str(cmd.get("text", "")), term=True)
+            self.emit(self.state())
+        elif name == "add_exception":
+            append_line(self.ws / "ausnahmen.txt", str(cmd.get("text", "")).strip())
+            self.emit(self.state())
+        elif name == "remove_exception":
+            remove_line(self.ws / "ausnahmen.txt", str(cmd.get("text", "")))
+            self.emit(self.state())
+        elif name == "answer":
+            text, cat = str(cmd.get("text", "")).strip(), str(cmd.get("category", "")).strip()
+            if cmd.get("decision") == "schwaerzen":
+                append_line(self.ws / "begriffe.txt", f"{cat.capitalize()}: {text}" if cat else text)
+            elif cmd.get("decision") == "behalten":
+                append_line(self.ws / "ausnahmen.txt", text)
+            else:
+                return self.emit({"event": "error", "message": "decision muss schwaerzen oder behalten sein"})
+            self.emit(self.state())
+        elif name == "debug_print":
+            print("Bibliothek schreibt ungefragt auf stdout")
+        else:
+            self.emit({"event": "error", "message": f"Unbekannter Befehl: {name}"})
+
+    def _run(self):
+        from .pipeline import Cancelled, run
+        try:
+            run(self.ws, on_event=self.emit, cancel=self.cancel)
+        except Cancelled:
+            self.emit({"event": "stopped"})
+        except Exception as e:
+            traceback.print_exc()
+            self.emit({"event": "error", "message": f"{type(e).__name__}: {e}"})
+
+    def state(self) -> dict:
+        s = load_settings(self.ws)
+        answered = {plain(t.text) for t in s.user_terms} | set(s.exceptions)
+        suggestions = []
+        for r in read_suggestions(self.ws):
+            suggestions.append({"text": r["text"], "category": r["kategorie"], "status": r["status"],
+                                "docs": int(r["dokumente"] or 0), "confidence": float(r["sicherheit"] or 0),
+                                "doc": r.get("dokument", ""), "context": r.get("kontext", ""),
+                                "answered": plain(r["text"]) in answered})
+        documents = []
+        report = self.ws / "bericht.csv"
+        if report.exists():
+            with report.open(encoding="utf-8-sig") as f:
+                for r in csv.DictReader(f):
+                    documents.append({"doc": r["datei"], "out": r["ausgabe"], "status": r["status"],
+                                      "reasons": [x for x in r["gruende"].split(" | ") if x],
+                                      "hints": [x for x in r["hinweise"].split(" | ") if x]})
+        user_exceptions = [ln.strip() for ln in (self.ws / "ausnahmen.txt").read_text(encoding="utf-8-sig")
+                           .splitlines() if ln.strip() and not ln.startswith("#")] \
+            if (self.ws / "ausnahmen.txt").exists() else []
+        return {
+            "event": "state", "workspace": str(self.ws), "running": self.running,
+            "inbox": sum(1 for p in s.eingang.rglob("*") if p.is_file()) if s.eingang.exists() else 0,
+            "persons": [p.rolle for p in s.persons],
+            "terms": [{"text": t.text, "category": t.category} for t in s.user_terms],
+            "exceptions": user_exceptions,
+            "suggestions": suggestions,
+            "questions": [q for q in suggestions if q["status"] == "vorschlag" and not q["answered"]],
+            "documents": documents,
+        }
+
+
+def main(argv=None):
+    argv = argv if argv is not None else sys.argv[1:]
+    ws = Path(argv[0] if argv else os.environ.get("TARNKAPPE_ORDNER", ".")).resolve()
+    # Das Protokoll bekommt einen eigenen Kanal. Alles, was Bibliotheken auf stdout schreiben, geht nach stderr.
+    proto = os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8", buffering=1)
+    os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+    sys.stdout = sys.stderr
+    if not (ws / "einstellungen.yaml").exists():
+        init_workspace(ws)
+    engine = Engine(ws, proto)
+    engine.emit({"event": "ready", "version": __version__, "workspace": str(ws)})
+    for line in sys.stdin:
+        if not line.strip():
+            continue
+        try:
+            cmd = json.loads(line)
+        except json.JSONDecodeError:
+            engine.emit({"event": "error", "message": "Ungültiges JSON"})
+            continue
+        if cmd.get("cmd") == "quit":
+            engine.cancel.set()
+            break
+        try:
+            engine.handle(cmd)
+        except Exception as e:
+            engine.emit({"event": "error", "message": f"{type(e).__name__}: {e}"})
+    if engine.worker is not None:
+        engine.worker.join(timeout=60)
+
+
+if __name__ == "__main__":
+    main()

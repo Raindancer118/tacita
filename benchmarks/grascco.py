@@ -100,6 +100,7 @@ def main():
 
         found, total = Counter(), Counter()
         over_kept, over_total = 0, 0
+        dirty_docs = set()
         leaks = defaultdict(list)
         for i, d in enumerate(data):
             out = (ws / "Ausgang" / f"brief_{i:03d}.txt").read_text(encoding="utf-8")
@@ -120,6 +121,7 @@ def main():
                 total[typ] += 1
                 if leaked(e["text"], out_tokens, out_digit_lines):
                     leaks[typ].append(f"{e['text']!r} in brief_{i:03d}")
+                    dirty_docs.add(i)
                 else:
                     found[typ] += 1
             # Überschwärzung: normale Wörter des Originals, die in der Ausgabe fehlen
@@ -139,6 +141,7 @@ def main():
             print(f"{typ:<24}{found[typ]:>10}{total[typ]:>8}{found[typ] / total[typ]:>8.1%}")
         all_f, all_t = sum(found.values()), sum(total.values())
         print(f"{'GESAMT':<24}{all_f:>10}{all_t:>8}{all_f / all_t:>8.1%}")
+        print(f"Fehlerfreie Dokumente: {1 - len(dirty_docs) / len(data):.1%} ({len(data) - len(dirty_docs)} von {len(data)})")
         print(f"Normale Wörter erhalten: {over_kept / over_total:.1%} ({over_total - over_kept} von {over_total} fehlen)")
         if a.details:
             for typ, items in leaks.items():

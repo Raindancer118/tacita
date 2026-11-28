@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 import multiprocessing
 import os
 import re
@@ -53,6 +54,8 @@ class Suggestion:
     docs: int
     sources: str
     confidence: float
+    doc: str = ""
+    context: str = ""
 
 
 @dataclass
@@ -145,7 +148,9 @@ def _doc_findings(sha: str) -> list[Finding]:
         cache = _cache_path(s, kind, f"{sha}-{_model_key(s, kind)}")
         if cache.exists():
             found += [Finding.from_list(v) for v in json.loads(cache.read_text(encoding="utf-8"))]
-    threshold = float(s.opt("ki_schwelle"))
+    # Unsichere KI-Funde (zwischen Vorschlags- und Auto-Schwelle) werden vorsorglich geschwärzt und als Frage
+    # gestellt. Wer "nicht schwärzen" antwortet, landet in ausnahmen.txt.
+    threshold = float(s.opt("ki_vorschlag_schwelle"))
     kept = []
     for f in found:
         if f.category == "DATUM" and not redact_dates:
@@ -199,7 +204,7 @@ def _render_job(job: dict) -> dict:
         rendered, extra = render_pdf(
             s.eingang / job["rel"], out_pdf, boxes, int(s.opt("ausgabe_dpi")), s.opt("pruefung") != "aus",
             s.opt("ocr_sprache"), verify_matcher, redact_dates, s.opt("tesseract_pfad"),
-            {p.index: p.ocr_rotation for p in pages})
+            {p.index: p.ocr_rotation for p in pages}, s.intern / "vorschau" / job["sha"][:16])
         text = render_text(pages, findings, labels, boxes + extra)
         text, healed_text = heal_text(text, verify_matcher, redact_dates)
         (s.ausgang / f"{job['out_rel']}.txt").write_text(text, encoding="utf-8")
@@ -213,10 +218,12 @@ def _render_job(job: dict) -> dict:
         if rendered.healed:
             res.hints.append(f"{rendered.healed} Stellen bei der Gegenprüfung nachgeschwärzt")
         res.status = "PRÜFEN" if res.reasons else "OK"
+        previews = rendered.previews
     except Exception as e:
         res.status = "FEHLER"
         res.reasons.append(f"{type(e).__name__}: {e}")
-    return asdict(res)
+        previews = []
+    return {**asdict(res), "previews": previews}
 
 
 def risk_reasons(pages: list[PageData]) -> list[str]:
@@ -259,13 +266,28 @@ def _map(fn, items, settings, terms, workers):
         return
     # spawn wie unter Windows: kein fork eines Prozesses, der schon KI-Threads hat
     ctx = multiprocessing.get_context("spawn")
-    with ProcessPoolExecutor(max_workers=workers, mp_context=ctx, initializer=_init_worker,
-                             initargs=(settings, terms)) as ex:
+    ex = ProcessPoolExecutor(max_workers=workers, mp_context=ctx, initializer=_init_worker,
+                             initargs=(settings, terms))
+    try:
         yield from ex.map(fn, items, chunksize=1)
+    finally:  # bei Abbruch laufen nur noch die schon gestarteten Dokumente zu Ende
+        ex.shutdown(wait=True, cancel_futures=True)
 
 
-def run(ws: Path, progress: Callable[[str], None] | None = None) -> RunResult:
+class Cancelled(Exception):
+    pass
+
+
+def run(ws: Path, progress: Callable[[str], None] | None = None,
+        on_event: Callable[[dict], None] | None = None, cancel=None) -> RunResult:
+    """progress bekommt Textzeilen (Kommandozeile), on_event strukturierte Ereignisse (App), cancel ist ein
+    threading.Event: gesetzt, endet der Lauf nach den gerade laufenden Dokumenten."""
     say = progress or (lambda _m: None)
+    emit = on_event or (lambda _e: None)
+
+    def check():
+        if cancel is not None and cancel.is_set():
+            raise Cancelled()
     netguard.install()
     s = load_settings(ws)
     for d in (s.eingang, s.ausgang, s.intern):
@@ -279,6 +301,7 @@ def run(ws: Path, progress: Callable[[str], None] | None = None) -> RunResult:
 
     # 1. Lesen + OCR
     analysed, errors, hits = [], {}, 0
+    emit({"event": "phase", "name": "lesen", "total": len(files)})
     for i, r in enumerate(_map(_analyse_job, files, s, base_terms, workers), 1):
         if "error" in r:
             errors[r["rel"]] = r["error"]
@@ -286,17 +309,22 @@ def run(ws: Path, progress: Callable[[str], None] | None = None) -> RunResult:
             analysed.append(r)
             hits += r["hit"]
         say(f"[{i}/{len(files)}] gelesen: {r['rel']}")
+        emit({"event": "progress", "phase": "lesen", "done": i, "total": len(files), "doc": r["rel"]})
+        check()
 
     # 2. KI und Sprachmodell
-    extra = _run_models(s, analysed, base_terms, say)
+    extra = _run_models(s, analysed, base_terms, say, emit, check)
 
     # 3. Lernen
+    emit({"event": "phase", "name": "lernen", "total": len(analysed)})
     suggestions, learned = _learn(s, analysed, extra, base_terms)
+    _add_context(s, suggestions, analysed)
     all_terms = base_terms + learned
 
     # 4. Funde je Dokument
     by_rel = {a["rel"]: a for a in analysed}
     findings: dict[str, list[list]] = {}
+    emit({"event": "phase", "name": "funde", "total": len(analysed)})
     for rel, flist in _map(_findings_job, [(a["rel"], a["sha"]) for a in analysed], s, all_terms, workers):
         if flist and flist[0][0] == "ERROR":
             errors[rel] = flist[0][1]
@@ -335,14 +363,29 @@ def run(ws: Path, progress: Callable[[str], None] | None = None) -> RunResult:
             for ext in (".pdf", ".txt"):
                 (s.ausgang / f"{old}{ext}").unlink(missing_ok=True)
     fps = {j["rel"]: j["fp"] for j in jobs}
-    for i, r in enumerate(_map(_render_job, jobs, s, all_terms, workers), 1):
-        res = DocResult(**r)
-        results[res.relpath] = res
-        if res.status != "FEHLER":
-            status[res.relpath] = {"fp": fps[res.relpath], "result": r}
-        if i % 25 == 0:  # Abbruch (Rechner aus) kostet höchstens 25 Dokumente
-            _save_json(status_path, status)
-        say(f"[{i}/{len(jobs)}] {res.status}: {res.relpath}" + (f" ({'; '.join(res.reasons)})" if res.reasons else ""))
+    emit({"event": "phase", "name": "schwaerzen", "total": len(jobs)})
+    preview_root = s.intern / "vorschau"
+    if preview_root.exists():
+        shutil.rmtree(preview_root, ignore_errors=True)
+    try:
+        for i, r in enumerate(_map(_render_job, jobs, s, all_terms, workers), 1):
+            previews = r.pop("previews", [])
+            res = DocResult(**r)
+            results[res.relpath] = res
+            if res.status != "FEHLER":
+                status[res.relpath] = {"fp": fps[res.relpath], "result": r}
+            if i % 25 == 0:  # Abbruch (Rechner aus) kostet höchstens 25 Dokumente
+                _save_json(status_path, status)
+            say(f"[{i}/{len(jobs)}] {res.status}: {res.relpath}" +
+                (f" ({'; '.join(res.reasons)})" if res.reasons else ""))
+            for pv in previews:
+                emit({"event": "preview", "doc": res.relpath, "pages": res.pages, **pv})
+            emit({"event": "doc_done", "doc": res.relpath, "status": res.status, "reasons": res.reasons,
+                  "hints": res.hints, "out": res.out_relpath})
+            emit({"event": "progress", "phase": "schwaerzen", "done": i, "total": len(jobs), "doc": res.relpath})
+            check()
+    finally:
+        _save_json(status_path, status)
     for rel, err in errors.items():
         results[rel] = DocResult(rel, status="FEHLER", reasons=[err])
     status = {k: v for k, v in status.items() if k in results}
@@ -352,8 +395,12 @@ def run(ws: Path, progress: Callable[[str], None] | None = None) -> RunResult:
     from .report import write_report, write_suggestions
     write_report(s, docs, skipped)
     write_suggestions(s, suggestions)
-    say(f"Fertig: {sum(d.status == 'OK' for d in docs)} OK, {sum(d.status == 'PRÜFEN' for d in docs)} prüfen, "
-        f"{sum(d.status == 'FEHLER' for d in docs)} Fehler. Bericht: {ws / 'bericht.html'}")
+    summary = {"ok": sum(d.status == "OK" for d in docs), "pruefen": sum(d.status == "PRÜFEN" for d in docs),
+               "fehler": sum(d.status == "FEHLER" for d in docs), "neu": len(jobs),
+               "fragen": sum(1 for g in suggestions if g.status == "vorschlag")}
+    say(f"Fertig: {summary['ok']} OK, {summary['pruefen']} prüfen, {summary['fehler']} Fehler. "
+        f"Bericht: {ws / 'bericht.html'}")
+    emit({"event": "done", "summary": summary})
     return RunResult(docs, suggestions, hits, len(jobs))
 
 
@@ -398,7 +445,8 @@ def safe_relpath(rel: str, matcher: TermMatcher) -> str:
     return "/".join(out)
 
 
-def _run_models(s: Settings, analysed: list[dict], base_terms: list[Term], say) -> dict[str, list[Finding]]:
+def _run_models(s: Settings, analysed: list[dict], base_terms: list[Term], say, emit=lambda _e: None,
+                check=lambda: None) -> dict[str, list[Finding]]:
     """KI und Sprachmodell laufen im Hauptprozess (ein Modell im Speicher), Ergebnisse werden zwischengespeichert."""
     extra: dict[str, list[Finding]] = defaultdict(list)
     llm_cfg = s.opt("sprachmodell") or {}
@@ -406,7 +454,9 @@ def _run_models(s: Settings, analysed: list[dict], base_terms: list[Term], say) 
              if on]
     for kind in kinds:
         model = None
+        emit({"event": "phase", "name": kind, "total": len(analysed)})
         for i, a in enumerate(analysed, 1):
+            check()
             cache = _cache_path(s, kind, f"{a['sha']}-{_model_key(s, kind)}")
             if cache.exists():
                 extra[a["rel"]] += [Finding.from_list(v) for v in json.loads(cache.read_text(encoding="utf-8"))]
@@ -438,6 +488,7 @@ def _run_models(s: Settings, analysed: list[dict], base_terms: list[Term], say) 
             cache.write_text(json.dumps([f.to_list() for f in found], ensure_ascii=False), encoding="utf-8")
             extra[a["rel"]] += found
             say(f"[{i}/{len(analysed)}] {'KI' if kind == 'ki' else 'Sprachmodell'}: {a['rel']}")
+            emit({"event": "progress", "phase": kind, "done": i, "total": len(analysed), "doc": a["rel"]})
     return extra
 
 
@@ -448,6 +499,24 @@ def _load_model(s: Settings, kind: str):
     from .llm import check_endpoint
     check_endpoint((s.opt("sprachmodell") or {}).get("adresse", "http://127.0.0.1:11434"))
     return True
+
+
+def _add_context(s: Settings, suggestions: list[Suggestion], analysed: list[dict]):
+    """Textausschnitt für Rückfragen: nur lokal angezeigt, damit man entscheiden kann, was gemeint ist."""
+    pages_cache: dict[str, list[PageData]] = {}
+    for g in suggestions:
+        first = getattr(g, "_first", None)
+        if g.status != "vorschlag" or not first:
+            continue
+        rel, sha, page, stream, idx = first
+        if sha not in pages_cache:
+            pages_cache = {sha: load_pages(s, sha)}  # nur ein Dokument im Speicher
+        words = pages_cache[sha][page].streams.get(stream, [])
+        if not idx or idx[-1] >= len(words):
+            continue
+        a, b = max(0, idx[0] - 8), min(len(words), idx[-1] + 9)
+        parts = [("»" + w.text + "«") if i in idx else w.text for i, w in enumerate(words[a:b], a)]
+        g.context = ("… " if a else "") + " ".join(parts) + (" …" if b < len(words) else "")
 
 
 def _is_word(text: str) -> bool:
@@ -486,7 +555,9 @@ def _learn(s: Settings, analysed: list[dict], extra: dict[str, list[Finding]], b
                 continue
             g = groups.setdefault((f.category, fold(text, False)), {"texts": Counter(), "docs": set(),
                                                                      "sources": set(), "conf": 0.0,
-                                                                     "auto": False})
+                                                                     "auto": False,
+                                                                     "first": (a["rel"], a["sha"], f.page,
+                                                                               f.stream, f.words)})
             g["texts"][text] += 1
             g["docs"].add(a["rel"])
             g["sources"].add(f.source)
@@ -500,8 +571,10 @@ def _learn(s: Settings, analysed: list[dict], extra: dict[str, list[Finding]], b
             multi_by_surname[fold(text.split()[-1].strip(","), False)].append(key)
     for (cat, key), g in sorted(groups.items(), key=lambda kv: (not kv[1]["auto"], -len(kv[1]["docs"]), kv[0])):
         text = g["texts"].most_common(1)[0][0]
-        suggestions.append(Suggestion(len(suggestions) + 1, "automatisch" if g["auto"] else "vorschlag", cat, text,
-                                      len(g["docs"]), ",".join(sorted(g["sources"])), round(g["conf"], 2)))
+        sug = Suggestion(len(suggestions) + 1, "automatisch" if g["auto"] else "vorschlag", cat, text,
+                         len(g["docs"]), ",".join(sorted(g["sources"])), round(g["conf"], 2), g["first"][0])
+        sug._first = g["first"]
+        suggestions.append(sug)
         if not g["auto"]:
             continue
         entity = f"{cat}:{key}"
