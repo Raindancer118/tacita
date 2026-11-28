@@ -54,10 +54,11 @@ def allowed_edits(length: int, numeric: bool) -> int:
     return 3
 
 
-@lru_cache(maxsize=1)
-def common_words() -> frozenset[str]:
+@lru_cache(maxsize=2)
+def common_words(english: bool = True) -> frozenset[str]:
     from wordfreq import top_n_list
-    return frozenset(top_n_list("de", 30000))
+    de = frozenset(top_n_list("de", 30000))
+    return de | frozenset(top_n_list("en", 30000)) if english else de
 
 
 # Wörter, die zusammen mit einem Eponym einen Krankheits- oder Verfahrensnamen bilden ("Morbus Parkinson")

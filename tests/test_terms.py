@@ -72,3 +72,19 @@ def test_eponym_combinations_count_as_exceptions():
     assert is_exception("Weserland", ex)
     assert not is_exception("Dr. Parkinson Meier", ex)
     assert not is_exception("Morbus", ex)
+
+
+def test_word_like_surnames_only_in_name_context():
+    m = TermMatcher([Term("Leber", "PERSON", word_guard=True, capital_only=True)])
+    assert hits(m, "Befund von Leber liegt vor") == ["Leber"]
+    assert hits(m, "Rücksprache mit Dr. Leber erfolgt") == ["Leber"]
+    assert hits(m, "Sonographie der Leber unauffällig") == []
+    assert hits(m, "eine vergrößerte Leber tastbar") == []
+    assert hits(m, "Abdomen: Leber: glatt begrenzt") == []
+    assert hits(m, "Milz unauffällig. Leber vergrößert") == []
+
+
+
+def test_pure_numbers_never_match_text_terms():
+    m = TermMatcher([Term("Ol-lo", "ORGANISATION"), Term("Müller", "PERSON")])
+    assert hits(m, "brief 0110 von Mül1er") == ["Mül1er"]

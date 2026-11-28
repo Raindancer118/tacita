@@ -9,7 +9,7 @@ import pymupdf
 from .ocr import Word, ocr_page
 
 SUPPORTED = {".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".gif", ".webp"}
-ANALYSE_VERSION = 3
+ANALYSE_VERSION = 4
 
 
 @dataclass

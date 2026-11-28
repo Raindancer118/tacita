@@ -44,3 +44,51 @@ def test_plain_dates_and_amounts_are_kept_by_default():
 def test_lab_values_and_icd_codes_are_not_phone_numbers():
     text = "Diagnose E11.9, LDL 145 mg/dl, Kreatinin 1,1 mg/dl, Leukozyten 7.200/µl"
     assert found(text) == set()
+
+
+@pytest.mark.parametrize("text,value,category", [
+    ("Patienten Euripedes Erler (FN:445544767), geb.", "445544767", "KENNUMMER"),
+    ("PIZ: 1933309807", "1933309807", "KENNUMMER"),
+    ("Fallzahl: \t103354008", "103354008", "KENNUMMER"),
+    ("SV Nr.: \t4445311299", "4445311299", "KENNUMMER"),
+    ("E-Nr.: 17217277: NE Oberbauch", "17217277", "KENNUMMER"),
+    ("Histologie (H25440/51): Kein Nachweis", "H25440/51", "KENNUMMER"),
+    ("Befund vom Labor 37848/2019 liegt vor", "37848/2019", "KENNUMMER"),
+    ("Fallzahl: A-2029461541  SV: 6444030763", "A-2029461541", "KENNUMMER"),
+    ("Medical Record Number: 12235904", "12235904", "KENNUMMER"),
+    ("Patient ID 4711-0815", "4711-0815", "KENNUMMER"),
+    ("Case Number 01776324221", "01776324221", "KENNUMMER"),
+    ("A-9011 Neustadt, Erich-Kästner-Platz 5", "A-9011 Neustadt", "ADRESSE"),
+    ("CH-8001 Zürich", "CH-8001 Zürich", "ADRESSE"),
+    ("A-9011 Neustadt, Erich-Kästner-Platz 5", "Erich-Kästner-Platz 5", "ADRESSE"),
+    ("Iris-Leber-Straße 42", "Iris-Leber-Straße 42", "ADRESSE"),
+    ("Kaiserstrße 33", "Kaiserstrße 33", "ADRESSE"),
+    ("lives at 22 Maple Grove Road, Lincoln", "22 Maple Grove Road", "ADRESSE"),
+    ("Liberty Avenue 55", "Liberty Avenue 55", "ADRESSE"),
+    ("Boston, MA 02115", "MA 02115", "ADRESSE"),
+    ("Doctor of Medicine Emily Watkins *12/24/1999", "12/24/1999", "GEBURTSDATUM"),
+    ("geb.am: 21/06/1967", "21/06/1967", "GEBURTSDATUM"),
+    ("date of birth: March 3, 1951", "March 3, 1951", "GEBURTSDATUM"),
+    ("DOB 03/04/1951", "03/04/1951", "GEBURTSDATUM"),
+    ("Phone: 617 555-2612", "617 555-2612", "TELEFON"),
+    ("call (617) 555-2612 or", "(617) 555-2612", "TELEFON"),
+])
+def test_patterns_extended(text, value, category):
+    assert (value, category) in found(text)
+
+
+@pytest.mark.parametrize("text", [
+    "TNM: T3aN0M1c, ICD C43.5, GOÄ 1234",
+    "Leukozyten 12.300/µl, Thrombozyten 245.000/µl",
+    "Summe 1.234,56 EUR",
+    "Dosis 2 x 500 mg, 3-0-1",
+])
+def test_medical_numbers_are_no_ids(text):
+    assert not {c for _, c in found(text)} & {"KENNUMMER", "TELEFON"}
+
+
+def test_several_dates_stay_dates_next_to_long_numbers():
+    text = "Fall 12345678, Aufnahme 03.04.2026, Entlassung 09.04.2026, Kontrolle 10.05.2026"
+    cats = {text[s.start:s.end]: s.category for s in find_patterns(text)}
+    assert cats["12345678"] == "KENNUMMER"
+    assert cats["09.04.2026"] == "DATUM" and cats["10.05.2026"] == "DATUM"

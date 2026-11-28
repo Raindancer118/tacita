@@ -1,6 +1,7 @@
 """Arbeitsordner, Einstellungen, Profil und Begriffslisten."""
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, field
 from importlib import resources
@@ -46,6 +47,7 @@ optionen:
     modell: qwen3:8b
   datumsangaben: behalten      # behalten | schwaerzen (Geburtsdaten werden immer geschwärzt)
   organisationen: schwaerzen   # Kliniken, Praxen, Labore: schwaerzen | behalten
+  seltene_erkrankungen: sehr_selten  # sehr_selten (<= 9 pro Million, Einzelfälle) | selten (<= 9 pro 100.000) | aus
   pruefung: voll               # voll: Ergebnis wird per OCR gegengeprüft und nachgeschwärzt | aus
   prozesse: 0                  # 0 = alle Kerne bis auf einen
 """
@@ -105,18 +107,29 @@ DEFAULTS = {
     "ocr": "auto", "ocr_sprache": "deu+eng", "ocr_dpi": 300, "ausgabe_dpi": 200, "tesseract_pfad": "",
     "ki_erkennung": True, "ki_modell": "urchade/gliner_multi_pii-v1", "ki_schwelle": 0.5,
     "ki_vorschlag_schwelle": 0.3, "sprachmodell": {"aktiv": False}, "datumsangaben": "behalten",
-    "organisationen": "schwaerzen", "pruefung": "voll", "prozesse": 0,
+    "organisationen": "schwaerzen", "seltene_erkrankungen": "sehr_selten", "pruefung": "voll", "prozesse": 0,
 }
 
 
-def init_workspace(ws: Path) -> Path:
+# Doppelklick-Starter für Windows. "%~dp0." statt "%~dp0", weil ein Backslash vor dem Anführungszeichen es maskiert.
+WINDOWS_STARTER = {
+    "1 Schwaerzen starten.bat": 'tarnkappe start "%~dp0."\r\nif exist "%~dp0bericht.html" start "" "%~dp0bericht.html"',
+    "2 Vorschlaege pruefen.bat": 'tarnkappe vorschlaege "%~dp0."',
+    "3 Einstellungen bearbeiten.bat": 'notepad "%~dp0einstellungen.yaml"',
+}
+
+
+def init_workspace(ws: Path, windows: bool | None = None) -> Path:
     ws.mkdir(parents=True, exist_ok=True)
     for d in (EINGANG, AUSGANG, INTERN):
         (ws / d).mkdir(exist_ok=True)
-    for name, text in (("einstellungen.yaml", VORLAGE_EINSTELLUNGEN), ("begriffe.txt", VORLAGE_BEGRIFFE),
-                       ("ausnahmen.txt", VORLAGE_AUSNAHMEN)):
+    files = {"einstellungen.yaml": VORLAGE_EINSTELLUNGEN, "begriffe.txt": VORLAGE_BEGRIFFE,
+             "ausnahmen.txt": VORLAGE_AUSNAHMEN}
+    if windows if windows is not None else os.name == "nt":
+        files.update({k: f"@echo off\r\ncd /d \"%~dp0\"\r\n{v}\r\npause\r\n" for k, v in WINDOWS_STARTER.items()})
+    for name, text in files.items():
         if not (ws / name).exists():
-            (ws / name).write_text(text, encoding="utf-8")
+            (ws / name).write_bytes(text.encode("utf-8"))
     return ws
 
 

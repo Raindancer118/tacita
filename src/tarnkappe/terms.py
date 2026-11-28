@@ -1,6 +1,7 @@
 """Unscharfe Suche nach bekannten Begriffen in Tokenfolgen (Tippfehler, OCR-Fehler, zerrissene oder verklebte Wörter)."""
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from dataclasses import dataclass
 
@@ -17,6 +18,7 @@ class Term:
     entity: str = ""  # gleiche Entität -> gleicher Platzhalter, auch bei verschiedenen Schreibweisen
     label: str = ""  # fester Platzhalter, z. B. PATIENT
     capital_only: bool = False  # nur großgeschriebene Fundstellen (Nachnamen, die auch Wörter sind)
+    word_guard: bool = False  # Name, der auch ein normales Wort ist: Satzkontext prüfen ("der Leber" ist das Organ)
 
 
 @dataclass(frozen=True)
@@ -62,7 +64,9 @@ class TermMatcher:
         alpha = [fold(s, False) for s, _ in subs]
         digit = [fold(s, True) for s, _ in subs]
         raw_digits = ["".join(c for c in plain(s) if c.isdigit()) for s, _ in subs]
-        common = common_words()
+        has_alpha = [any(c.isalpha() for c in s) for s, _ in subs]
+        # Großgeschriebene Fundstellen nur gegen deutsche Wörter prüfen, sonst wäre "Muller" (englisch) gesperrt
+        common_lower, common_upper = common_words(True), common_words(False)
         candidates: list[TermMatch] = []
         for a in range(len(subs)):
             for numeric, folded in ((False, alpha), (True, digit)):
@@ -78,14 +82,37 @@ class TermMatcher:
                             d = Levenshtein.distance(joined, p.key, score_cutoff=p.allowed)
                             if d > p.allowed:
                                 continue
-                            if d and a == b and subs[a][0].lower() in common:
-                                continue
+                            if d and a == b:
+                                tok = subs[a][0]
+                                if tok.lower() in (common_upper if tok[:1].isupper() else common_lower):
+                                    continue
                             if p.term.capital_only and not subs[a][0][:1].isupper():
+                                continue
+                            if p.term.word_guard and not _name_context(tokens, subs[a][1], subs[b][1]):
                                 continue
                             if p.digits and "".join(raw_digits[a:b + 1]) != p.digits:
                                 continue
+                            if not numeric and not any(has_alpha[a:b + 1]):
+                                continue  # "011" ist keine OCR-Variante von "O-11"
                             candidates.append(TermMatch(subs[a][1], subs[b][1] + 1, p.term, d))
         return _select(candidates)
+
+
+_ARTIKEL = frozenset("""der die das den dem des ein eine einen einem einer eines kein keine keinen keinem keiner
+meine meiner seine seiner ihre ihrer ihrem ihren unsere unserer the a an his her its their this that""".split())
+_ADJEKTIV = re.compile(r"[a-zäöüß]{3,}(?:e|en|er|es|em)$")
+
+
+def _name_context(tokens: list[str], first: int, last: int) -> bool:
+    if tokens[last].rstrip().endswith(":"):
+        return False
+    if first == 0:
+        return True
+    prev = tokens[first - 1].strip("(\"'„")
+    if prev.endswith((".", ":", ";")) and not re.fullmatch(r"(?:Dr|Prof|Fr|Hr|med|Mr|Mrs|Ms|[A-ZÄÖÜ])\.", prev):
+        return False  # Satz- oder Abschnittsanfang
+    low = prev.lower()
+    return not (prev[:1].islower() and (low in _ARTIKEL or _ADJEKTIV.fullmatch(low)))
 
 
 def _select(candidates: list[TermMatch]) -> list[TermMatch]:

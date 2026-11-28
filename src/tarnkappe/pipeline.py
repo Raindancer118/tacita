@@ -20,12 +20,13 @@ from typing import Callable
 from . import netguard
 from .config import Settings, load_settings, profile_terms
 from .detect import (SOURCE_PRIORITY, Finding, cue_findings, entity_key, pattern_findings, stream_text,
-                     term_findings)
+                     term_findings, trim_entity)
 from .document import ANALYSE_VERSION, SUPPORTED, PageData, analyse
 from .output import boxes_for, heal_text, render_pdf, render_text
 from .placeholders import Registry
+from .rare import matcher as rare_matcher
 from .terms import Term, TermMatcher
-from .textnorm import common_words, fold, is_exception, plain
+from .textnorm import common_words, fold, is_exception, is_numeric, plain
 
 AUTO_SOURCES = {"hinweiswort", "sprachmodell", "ki"}
 
@@ -128,6 +129,7 @@ def _doc_findings(sha: str) -> list[Finding]:
     pages = load_pages(s, sha)
     keep_orgs = s.opt("organisationen") == "behalten"
     redact_dates = s.opt("datumsangaben") == "schwaerzen"
+    rare = rare_matcher(str(s.opt("seltene_erkrankungen")))
     found: list[Finding] = []
     for p in pages:
         for st, words in p.streams.items():
@@ -135,6 +137,10 @@ def _doc_findings(sha: str) -> list[Finding]:
             found += term_findings(p.index, st, words, matcher)
             found += pattern_findings(p.index, st, words, to)
             found += cue_findings(p.index, st, words, s.exceptions, keep_orgs, to)
+            if rare:
+                found += [Finding(p.index, st, tuple(range(h.start, h.end)), "SELTENE_ERKRANKUNG",
+                                  f"selten:{h.code}", "selten", 1.0, h.text)
+                          for h in rare.find([w.text for w in words])]
     for kind in ("ki", "sprachmodell"):
         cache = _cache_path(s, kind, f"{sha}-{_model_key(s, kind)}")
         if cache.exists():
@@ -144,7 +150,7 @@ def _doc_findings(sha: str) -> list[Finding]:
     for f in found:
         if f.category == "DATUM" and not redact_dates:
             continue
-        if f.source not in ("profil", "begriff"):
+        if f.source not in ("profil", "begriff", "selten"):
             if keep_orgs and f.category == "ORGANISATION":
                 continue
             if f.source == "ki" and f.confidence < threshold:
@@ -334,11 +340,13 @@ def run(ws: Path, progress: Callable[[str], None] | None = None) -> RunResult:
         results[res.relpath] = res
         if res.status != "FEHLER":
             status[res.relpath] = {"fp": fps[res.relpath], "result": r}
+        if i % 25 == 0:  # Abbruch (Rechner aus) kostet höchstens 25 Dokumente
+            _save_json(status_path, status)
         say(f"[{i}/{len(jobs)}] {res.status}: {res.relpath}" + (f" ({'; '.join(res.reasons)})" if res.reasons else ""))
     for rel, err in errors.items():
         results[rel] = DocResult(rel, status="FEHLER", reasons=[err])
     status = {k: v for k, v in status.items() if k in results}
-    status_path.write_text(json.dumps(status, ensure_ascii=False), encoding="utf-8")
+    _save_json(status_path, status)
 
     docs = [results[k] for k in sorted(results)]
     from .report import write_report, write_suggestions
@@ -347,6 +355,12 @@ def run(ws: Path, progress: Callable[[str], None] | None = None) -> RunResult:
     say(f"Fertig: {sum(d.status == 'OK' for d in docs)} OK, {sum(d.status == 'PRÜFEN' for d in docs)} prüfen, "
         f"{sum(d.status == 'FEHLER' for d in docs)} Fehler. Bericht: {ws / 'bericht.html'}")
     return RunResult(docs, suggestions, hits, len(jobs))
+
+
+def _save_json(path: Path, data):
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(path)
 
 
 def _render_options(s: Settings) -> list:
@@ -413,7 +427,9 @@ def _run_models(s: Settings, analysed: list[dict], base_terms: list[Term], say) 
                 else:
                     from .llm import ask
                     hits = ask(llm_cfg.get("adresse", "http://127.0.0.1:11434"), llm_cfg.get("modell"), text)
-                    terms = [Term(t, c, "sprachmodell") for t, c in hits if not is_exception(t, s.exceptions)]
+                    hits = [(trim_entity(t, c), c) for t, c in hits]
+                    terms = [Term(t, c, "sprachmodell") for t, c in hits
+                             if len(plain(t)) >= 2 and not is_exception(t, s.exceptions)]
                     for stn, ws_ in p.streams.items():
                         found += [Finding(f.page, f.stream, f.words, f.category, entity_key(f.category, f.text),
                                           "sprachmodell", 0.8, f.text)
@@ -434,6 +450,22 @@ def _load_model(s: Settings, kind: str):
     return True
 
 
+def _is_word(text: str) -> bool:
+    t = text.strip(" ,.").lower()
+    return t in common_words(False) or t in _COMMON_EN()
+
+
+def _COMMON_EN() -> frozenset[str]:
+    from wordfreq import top_n_list
+    global _EN5000
+    if _EN5000 is None:
+        _EN5000 = frozenset(top_n_list("en", 5000))
+    return _EN5000
+
+
+_EN5000 = None
+
+
 def _learn(s: Settings, analysed: list[dict], extra: dict[str, list[Finding]], base_terms: list[Term]):
     """Sicher erkannte Personen und Organisationen werden zu Begriffen für den ganzen Bestand."""
     known = TermMatcher(base_terms)
@@ -445,7 +477,7 @@ def _learn(s: Settings, analysed: list[dict], extra: dict[str, list[Finding]], b
             if f.category not in ("PERSON", "ORGANISATION") or f.source not in AUTO_SOURCES:
                 continue
             text = re.sub(r"\s+", " ", f.text).strip(" ,.;:")
-            if len(plain(text)) < 3 or is_exception(text, s.exceptions):
+            if len(plain(text)) < 3 or is_numeric(text) or is_exception(text, s.exceptions):
                 continue
             if known.find(text.split()):
                 continue
@@ -475,10 +507,13 @@ def _learn(s: Settings, analysed: list[dict], extra: dict[str, list[Finding]], b
         entity = f"{cat}:{key}"
         if cat == "PERSON" and len(text.split()) == 1 and len(multi_by_surname.get(key, [])) == 1:
             entity = f"PERSON:{multi_by_surname[key][0]}"
-        learned.append(Term(text, cat, "gelernt", entity))
+        # Namen, die auch normale Wörter sind ("Leber", "Hoffmann", "Koch"), werden im Bestand nur im
+        # Namenskontext gesucht: sonst verschwindet überall das Organ.
+        single_word = len(text.split()) == 1 and _is_word(text)
+        learned.append(Term(text, cat, "gelernt", entity, capital_only=single_word, word_guard=single_word))
         if cat == "PERSON" and len(text.split()) > 1:
-            surname = text.split()[-1].strip(",")
+            surname = (text.split(",")[0] if "," in text else text).split()[-1].strip(",")
             if len(fold(surname, False)) >= 4 and not is_exception(surname, s.exceptions) and not known.find([surname]):
-                learned.append(Term(surname, cat, "gelernt", entity,
-                                    capital_only=surname.lower() in common_words()))
+                guard = _is_word(surname)
+                learned.append(Term(surname, cat, "gelernt", entity, capital_only=guard, word_guard=guard))
     return suggestions, learned

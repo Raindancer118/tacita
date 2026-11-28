@@ -1,5 +1,9 @@
+from tarnkappe.config import builtin_exceptions
 from tarnkappe.detect import cue_findings
 from tarnkappe.ocr import Word
+from tarnkappe.textnorm import plain
+
+EX = frozenset(plain(x) for x in builtin_exceptions())
 
 
 def words_of(text):
@@ -11,11 +15,11 @@ def words_of(text):
 
 
 def persons(text):
-    return {f.text for f in cue_findings(0, "ocr", words_of(text), frozenset(), False) if f.category == "PERSON"}
+    return {f.text for f in cue_findings(0, "ocr", words_of(text), EX, False) if f.category == "PERSON"}
 
 
 def orgs(text):
-    return {f.text for f in cue_findings(0, "ocr", words_of(text), frozenset(), False) if f.category == "ORGANISATION"}
+    return {f.text for f in cue_findings(0, "ocr", words_of(text), EX, False) if f.category == "ORGANISATION"}
 
 
 def test_address_block_name_on_next_line():
@@ -42,3 +46,40 @@ def test_organisations_without_department_names():
 
 def test_disease_eponyms_are_not_people():
     assert persons("Morbus Parkinson, Z. n. Hashimoto-Thyreoiditis") == set()
+
+
+def test_all_caps_names_and_hospitals():
+    assert "CHRIST, Charlotte" in persons("Patientin: CHRIST, Charlotte, geb. 1.2.1950")
+    assert orgs("UNIKLINIK DEPPENDORF Abteilung") == {"DEPPENDORF"}
+    assert "Bärental" in orgs("Klinik für Allgemeinchirurgie des Diakonissenkrankenhauses Bärental")
+    assert orgs("Landeskrankenhaus Neustadt, Epilepsie-Einheit") == {"Neustadt"}
+
+
+def test_academic_titles_and_initials():
+    assert persons("Univ. Prof. Dr. mult. Pinocchio Cwerg-Nase") == {"Pinocchio Cwerg-Nase"}
+    assert persons("Univ.-Prof. Dr. Horst Auenbrugger") == {"Horst Auenbrugger"}
+    assert "J. Thiel" in persons("Befund: J. Thiel, OA")
+    assert persons("V. a. M. Parkinson") == set()
+
+
+def test_english_cues():
+    assert persons("Dear Mrs. Katherine Willis, the patient Mr. John Doe") == {"Katherine Willis", "John Doe"}
+    assert "Willis, Katherine" in persons("Patient: Willis, Katherine")
+    assert "Benjamin Cartwright" in persons("accompanied by her husband Benjamin Cartwright.")
+    assert orgs("St. Anthony Medical Center, Manchester") >= {"St. Anthony"} or \
+        "Anthony" in " ".join(orgs("St. Anthony Medical Center, Manchester"))
+
+
+def test_person_spans_are_trimmed_to_the_name():
+    from tarnkappe.detect import trim_entity
+    assert trim_entity("Frau Kollegin Weigel", "PERSON") == "Weigel"
+    assert trim_entity("Frau Kollegin", "PERSON") == ""
+    assert trim_entity("Die Patientin", "PERSON") == ""
+    assert trim_entity("OA Doz. Dr. Leber Ronny", "PERSON") == "Leber Ronny"
+    assert trim_entity("Frau Beatrice DE BEAUHARNAIS", "PERSON") == "Beatrice DE BEAUHARNAIS"
+    assert trim_entity("Frau de Beauharnais", "PERSON") == "de Beauharnais"
+    assert trim_entity("Mutter der Patientin", "PERSON") == ""
+    assert trim_entity("80 jährige Patientin", "PERSON") == ""
+    assert trim_entity("Mrs. Katherine Willis", "PERSON") == "Katherine Willis"
+    assert trim_entity("Klinik für Onkologie", "ORGANISATION") == ""
+    assert trim_entity("Gesundheitszentrum Rastede", "ORGANISATION") == "Gesundheitszentrum Rastede"

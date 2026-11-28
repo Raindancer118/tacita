@@ -60,3 +60,11 @@ def test_network_guard_blocks_internet_but_allows_localhost():
     with socket.create_connection(srv.getsockname(), timeout=2):
         pass
     srv.close()
+
+
+def test_windows_starters_are_created(tmp_path):
+    from tarnkappe.config import init_workspace
+    ws = init_workspace(tmp_path / "w", windows=True)
+    bat = (ws / "1 Schwaerzen starten.bat").read_bytes()
+    assert b'tarnkappe start "%~dp0."\r\n' in bat and bat.startswith(b"@echo off\r\n")
+    assert not list((init_workspace(tmp_path / "l", windows=False)).glob("*.bat"))

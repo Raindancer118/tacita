@@ -1,7 +1,7 @@
 """Lokale KI-Erkennung mit GLiNER. Läuft auf der CPU, das Modell wird einmalig vorab geladen."""
 from __future__ import annotations
 
-from .detect import Finding, entity_key, words_in_span
+from .detect import Finding, entity_key, trim_entity, words_in_span
 from .textnorm import is_exception, plain
 
 LABELS = {
@@ -65,9 +65,12 @@ def ner_findings(model: NerModel, page: int, stream: str, text: str, offsets, th
                  exceptions: frozenset[str]) -> list[Finding]:
     out = []
     for s, e, cat, score in model.entities(text, threshold):
-        value = text[s:e].strip()
+        raw = text[s:e]
+        value = trim_entity(raw, cat)
         if len(plain(value)) < 2 or is_exception(value, exceptions):
             continue
+        s += raw.index(value)
+        e = s + len(value)
         idx = words_in_span(offsets, s, e)
         if idx:
             out.append(Finding(page, stream, idx, cat, entity_key(cat, value), "ki", round(score, 3), value))
