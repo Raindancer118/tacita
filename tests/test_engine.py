@@ -104,3 +104,18 @@ def test_stray_prints_do_not_break_the_protocol(workspace):
         assert ev["event"] == "error"
     finally:
         e.close()
+
+
+def test_settings_via_engine(workspace):
+    e = Engine(workspace)
+    try:
+        e.until("ready")
+        e.send(cmd="state")
+        assert e.until("state")["options"]["datumsangaben"] == "behalten"
+        e.send(cmd="set_option", key="datumsangaben", value="schwaerzen")
+        assert e.until("state")["options"]["datumsangaben"] == "schwaerzen"
+        e.send(cmd="set_option", key="datumsangaben", value="quatsch")
+        ev = json.loads(e.p.stdout.readline())
+        assert ev["event"] == "error" and "datumsangaben" in ev["message"]
+    finally:
+        e.close()

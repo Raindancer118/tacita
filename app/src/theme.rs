@@ -56,18 +56,15 @@ pub fn strong(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(SEMIBOLD.into()))
 }
 
-pub fn mono(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Monospace)
-}
 
 pub fn install_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     let add = |fonts: &mut FontDefinitions, name: &str, bytes: &'static [u8]| {
         fonts.font_data.insert(name.into(), std::sync::Arc::new(FontData::from_static(bytes)));
     };
-    add(&mut fonts, "jakarta", include_bytes!("../assets/fonts/PlusJakartaSans-Regular.ttf"));
-    add(&mut fonts, "jakarta-semibold", include_bytes!("../assets/fonts/PlusJakartaSans-SemiBold.ttf"));
-    add(&mut fonts, "jetbrains", include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf"));
+    // Plus Jakarta Sans mit fest eingebauten Tabellenziffern (scripts/font_tabular.py)
+    add(&mut fonts, "jakarta", include_bytes!("../assets/fonts/TacitaSans-Regular.ttf"));
+    add(&mut fonts, "jakarta-semibold", include_bytes!("../assets/fonts/TacitaSans-SemiBold.ttf"));
     let fallback: Vec<String> = fonts.families[&FontFamily::Proportional].clone();
     let mut prop = vec!["jakarta".to_string()];
     prop.extend(fallback.iter().cloned());
@@ -75,7 +72,6 @@ pub fn install_fonts(ctx: &egui::Context) {
     semi.extend(fallback.iter().cloned());
     fonts.families.insert(FontFamily::Proportional, prop);
     fonts.families.insert(FontFamily::Name(SEMIBOLD.into()), semi);
-    fonts.families.get_mut(&FontFamily::Monospace).unwrap().insert(0, "jetbrains".into());
     ctx.set_fonts(fonts);
 }
 
@@ -119,7 +115,6 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
         s.text_styles.insert(egui::TextStyle::Body, sans(15.0));
         s.text_styles.insert(egui::TextStyle::Button, strong(14.0));
         s.text_styles.insert(egui::TextStyle::Small, sans(13.0));
-        s.text_styles.insert(egui::TextStyle::Monospace, mono(13.0));
         s.text_styles.insert(egui::TextStyle::Heading, strong(24.0));
     });
     ctx.set_theme(theme);

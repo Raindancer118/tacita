@@ -13,7 +13,7 @@ use serde_json::json;
 
 use crate::engine::Engine;
 use crate::model::{Event, Model, PagePreview, duration_label, phase_label, thousands};
-use crate::theme::{Palette, mono, palette, sans, strong};
+use crate::theme::{Palette, palette, sans, strong};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
@@ -21,12 +21,23 @@ pub enum Page {
     Fragen,
     Begriffe,
     Pruefliste,
+    Einstellungen,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeMode {
+    #[default]
+    Dunkel,
+    Hell,
+    System,
 }
 
 #[derive(Serialize, Deserialize, Default)]
 struct Config {
     workspace: Option<PathBuf>,
-    light: bool,
+    #[serde(default)]
+    theme: ThemeMode,
 }
 
 const KATEGORIEN: [(&str, &str); 6] = [
@@ -38,6 +49,7 @@ pub struct TacitaApp {
     pub model: Model,
     pub page: Page,
     pub dark: bool,
+    pub theme: ThemeMode,
     pub workspace: PathBuf,
     /// Gesendete Befehle (für Tests sichtbar)
     pub outbox: Vec<serde_json::Value>,
@@ -58,7 +70,8 @@ impl TacitaApp {
     pub fn new(ctx: &egui::Context) -> Self {
         let cfg = load_config();
         let workspace = cfg.workspace.clone().unwrap_or_else(default_workspace);
-        let mut app = Self::detached(workspace, !cfg.light);
+        let mut app = Self::detached(workspace, cfg.theme != ThemeMode::Hell);
+        app.theme = cfg.theme;
         app.persist = true;
         crate::theme::apply(ctx, app.dark);
         app.connect(ctx);
@@ -71,6 +84,7 @@ impl TacitaApp {
             model: Model::default(),
             page: Page::Live,
             dark,
+            theme: if dark { ThemeMode::Dunkel } else { ThemeMode::Hell },
             workspace,
             outbox: vec![],
             engine: None,
@@ -129,7 +143,7 @@ impl TacitaApp {
         }
         if let Some(path) = config_path() {
             let _ = std::fs::create_dir_all(path.parent().unwrap());
-            let cfg = Config { workspace: Some(self.workspace.clone()), light: !self.dark };
+            let cfg = Config { workspace: Some(self.workspace.clone()), theme: self.theme };
             let _ = std::fs::write(path, serde_json::to_string_pretty(&cfg).unwrap_or_default());
         }
     }
@@ -157,6 +171,15 @@ impl TacitaApp {
                 self.preview_page = 0;
             }
             self.feed(ev, now);
+        }
+        let want_dark = match self.theme {
+            ThemeMode::Dunkel => true,
+            ThemeMode::Hell => false,
+            ThemeMode::System => ctx.system_theme().is_none_or(|t| t == egui::Theme::Dark),
+        };
+        if want_dark != self.dark {
+            self.dark = want_dark;
+            crate::theme::apply(&ctx, want_dark);
         }
         let before = self.model.shown_since;
         self.model.promote(now);
@@ -188,6 +211,7 @@ impl TacitaApp {
                         Page::Fragen => self.fragen(ui, &p),
                         Page::Begriffe => self.begriffe(ui, &p),
                         Page::Pruefliste => self.pruefliste(ui, &p),
+                        Page::Einstellungen => self.einstellungen(ui, &p),
                     }
                     ui.add_space(32.0);
                 });
@@ -213,56 +237,35 @@ impl TacitaApp {
             (Page::Pruefliste, "Prüfliste", Some(pruef)),
         ];
         for (page, label, count) in items {
-            let active = self.page == page;
-            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
-            if resp.hovered() && !active {
-                ui.painter().rect_filled(rect, CornerRadius::same(4), p.surface2);
-            }
-            if active {
-                ui.painter().rect_filled(Rect::from_min_size(rect.min + vec2(-16.0, 6.0), vec2(2.0, 24.0)),
-                                         CornerRadius::ZERO, p.text1);
-            }
-            let color = if active { p.text1 } else { p.text2 };
-            let font = if active { strong(15.0) } else { sans(15.0) };
-            ui.painter().text(rect.left_center() + vec2(8.0, 0.0), egui::Align2::LEFT_CENTER, label, font, color);
-            if let Some(n) = count.filter(|n| *n > 0) {
-                ui.painter().text(rect.right_center() - vec2(8.0, 0.0), egui::Align2::RIGHT_CENTER, thousands(n),
-                                  mono(13.0), p.text3);
-            }
-            resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Tab, true, active, label));
-            if resp.clicked() {
-                self.page = page;
-            }
-            ui.add_space(2.0);
+            self.nav_item(ui, p, page, label, count);
         }
-
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-            ui.horizontal(|ui| {
-                for (dark, label) in [(true, "Dunkel"), (false, "Hell")] {
-                    let selected = self.dark == dark;
-                    let text = RichText::new(label).font(if selected { strong(13.0) } else { sans(13.0) })
-                        .color(if selected { p.text1 } else { p.text3 });
-                    if ui.add(egui::Button::new(text).frame(false)).clicked() && !selected {
-                        self.dark = dark;
-                        crate::theme::apply(ui.ctx(), dark);
-                        self.save_config();
-                    }
-                }
-            });
-            ui.add_space(12.0);
-            if ui.add(egui::Button::new(RichText::new("Ordner wechseln").font(strong(13.0)).color(p.text1)
-                .underline()).frame(false)).clicked() {
-                if let Some(dir) = rfd::FileDialog::new().set_directory(&self.workspace).pick_folder() {
-                    self.workspace = dir;
-                    self.save_config();
-                    let ctx = ui.ctx().clone();
-                    self.connect(&ctx);
-                }
-            }
-            ui.add(egui::Label::new(RichText::new(short_path(&self.workspace)).font(mono(12.0)).color(p.text2))
-                .truncate());
-            ui.label(RichText::new("Arbeitsordner").font(sans(13.0)).color(p.text3));
+            self.nav_item(ui, p, Page::Einstellungen, "Einstellungen", None);
         });
+    }
+
+    fn nav_item(&mut self, ui: &mut Ui, p: &Palette, page: Page, label: &str, count: Option<usize>) {
+        let active = self.page == page;
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+        if resp.hovered() && !active {
+            ui.painter().rect_filled(rect, CornerRadius::same(4), p.surface2);
+        }
+        if active {
+            ui.painter().rect_filled(Rect::from_min_size(rect.min + vec2(-16.0, 6.0), vec2(2.0, 24.0)),
+                                     CornerRadius::ZERO, p.text1);
+        }
+        let color = if active { p.text1 } else { p.text2 };
+        let font = if active { strong(15.0) } else { sans(15.0) };
+        ui.painter().text(rect.left_center() + vec2(8.0, 0.0), egui::Align2::LEFT_CENTER, label, font, color);
+        if let Some(n) = count.filter(|n| *n > 0) {
+            ui.painter().text(rect.right_center() - vec2(8.0, 0.0), egui::Align2::RIGHT_CENTER, thousands(n),
+                              sans(13.0), p.text3);
+        }
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, active, label));
+        if resp.clicked() {
+            self.page = page;
+        }
+        ui.add_space(2.0);
     }
 
     // ------------------------------------------------------------------ Kopfzeile
@@ -273,6 +276,7 @@ impl TacitaApp {
             Page::Fragen => "Rückfragen",
             Page::Begriffe => "Begriffe",
             Page::Pruefliste => "Prüfliste",
+            Page::Einstellungen => "Einstellungen",
         };
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 64.0), Sense::hover());
         ui.painter().text(rect.left_center(), egui::Align2::LEFT_CENTER, title, strong(24.0), p.text1);
@@ -332,10 +336,10 @@ impl TacitaApp {
         }
         let shown = self.model.shown.clone();
         let avail = ui.available_width();
-        let side = 300.0_f32.min(avail * 0.35);
+        let side = 260.0_f32.min(avail * 0.3);
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
-                ui.set_width(avail - side - 32.0);
+                ui.set_width(avail - side - 48.0); // Abstand plus Zwischenraum des Layouts
                 let idx = self.preview_page.min(shown.len() - 1);
                 self.page_view(ui, p, &shown[idx], now);
                 if shown.len() > 1 {
@@ -370,7 +374,7 @@ impl TacitaApp {
              und unter Rückfragen gesammelt.").font(sans(16.0)).color(p.text2));
         ui.add_space(8.0);
         ui.label(RichText::new(format!("Dokumente liegen in {}", self.workspace.join("Eingang").display()))
-            .font(mono(13.0)).color(p.text3));
+            .font(sans(13.0)).color(p.text3));
     }
 
     fn progress(&mut self, ui: &mut Ui, p: &Palette, now: f64) {
@@ -383,7 +387,7 @@ impl TacitaApp {
         ui.horizontal(|ui| {
             ui.label(RichText::new(label).font(strong(15.0)).color(p.text1));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(RichText::new(right).font(mono(13.0)).color(p.text2));
+                ui.label(RichText::new(right).font(sans(13.0)).color(p.text2));
             });
         });
         ui.add_space(8.0);
@@ -392,7 +396,7 @@ impl TacitaApp {
         let frac = if m.total > 0 { m.done as f32 / m.total as f32 } else { 0.0 };
         ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(r.width() * frac, 4.0)), CornerRadius::same(2), p.live);
         ui.add_space(6.0);
-        ui.label(RichText::new(&m.current_doc).font(mono(12.0)).color(p.text3));
+        ui.label(RichText::new(&m.current_doc).font(sans(12.0)).color(p.text3));
     }
 
     fn summary(&mut self, ui: &mut Ui, p: &Palette, s: &crate::model::Summary) {
@@ -432,9 +436,9 @@ impl TacitaApp {
             return;
         };
         let size = tex.size_vec2();
-        let max_w = ui.available_width();
-        let max_h = (ui.ctx().content_rect().height() - 220.0).max(360.0);
-        let scale = (max_w / size.x).min(max_h / size.y);
+        // Die Seite füllt die Spaltenbreite, lesbar wie ein Blatt auf dem Tisch. Unten wird gescrollt.
+        let max_w = ui.available_width().min(980.0);
+        let scale = max_w / size.x;
         let (rect, _) = ui.allocate_exact_size(size * scale, Sense::hover());
         ui.painter().image(tex.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         ui.painter().rect_stroke(rect, CornerRadius::ZERO, Stroke::new(1.0, p.line), egui::StrokeKind::Outside);
@@ -475,8 +479,8 @@ impl TacitaApp {
         ui.add_space(6.0);
         for (label, n) in labels {
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
-            ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, format!("[{label}]"), mono(13.0), p.text1);
-            ui.painter().text(r.right_center(), egui::Align2::RIGHT_CENTER, format!("{n}×"), mono(13.0), p.text3);
+            ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, format!("[{label}]"), sans(13.0), p.text1);
+            ui.painter().text(r.right_center(), egui::Align2::RIGHT_CENTER, format!("{n}×"), sans(13.0), p.text3);
         }
         if !self.model.recent.is_empty() {
             ui.add_space(24.0);
@@ -554,7 +558,7 @@ impl TacitaApp {
                     ui.selectable_value(&mut self.new_category, key, name);
                 }
             });
-            combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Kategorie"));
+            combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Kategorie"));
             let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if (primary(ui, p, "Begriff hinzufügen").clicked() || enter) && !self.new_term.trim().is_empty() {
                 let text = self.new_term.trim().to_string();
@@ -637,6 +641,139 @@ impl TacitaApp {
         }
     }
 
+    // ------------------------------------------------------------------ Einstellungen
+
+    fn option_str(&self, key: &str) -> String {
+        match self.model.state.options.get(key) {
+            Some(serde_json::Value::String(v)) => v.clone(),
+            Some(serde_json::Value::Bool(v)) => v.to_string(),
+            Some(v) => v.to_string(),
+            None => String::new(),
+        }
+    }
+
+    fn set_option(&mut self, key: &str, value: serde_json::Value) {
+        self.send(json!({"cmd": "set_option", "key": key, "value": value}));
+        self.model.state.options.insert(key.to_string(), value);
+    }
+
+    fn choice(&mut self, ui: &mut Ui, p: &Palette, key: &str, options: &[(&str, &str)]) {
+        let current = self.option_str(key);
+        if let Some(v) = segmented(ui, p, options, &current) {
+            let value = match v {
+                "true" => json!(true),
+                "false" => json!(false),
+                other => json!(other),
+            };
+            self.set_option(key, value);
+        }
+    }
+
+    fn einstellungen(&mut self, ui: &mut Ui, p: &Palette) {
+        section(ui, p, "Darstellung");
+        setting_row(ui, p, "Erscheinungsbild", "", |ui| {
+            let current = match self.theme {
+                ThemeMode::Dunkel => "dunkel",
+                ThemeMode::Hell => "hell",
+                ThemeMode::System => "system",
+            };
+            if let Some(v) = segmented(ui, p, &[("system", "Wie System"), ("hell", "Hell"), ("dunkel", "Dunkel")], current) {
+                self.theme = match v {
+                    "hell" => ThemeMode::Hell,
+                    "system" => ThemeMode::System,
+                    _ => ThemeMode::Dunkel,
+                };
+                self.save_config();
+            }
+        });
+
+        ui.add_space(32.0);
+        section(ui, p, "Arbeitsordner");
+        let path = self.workspace.display().to_string();
+        setting_row(ui, p, &path, "Eingang, Ausgang, Bericht und Begriffslisten liegen hier", |ui| {
+            if secondary(ui, p, "Ordner wechseln").clicked() {
+                if let Some(dir) = rfd::FileDialog::new().set_directory(&self.workspace).pick_folder() {
+                    self.workspace = dir;
+                    self.save_config();
+                    let ctx = ui.ctx().clone();
+                    self.connect(&ctx);
+                }
+            }
+            if secondary(ui, p, "Im Explorer öffnen").clicked() {
+                let _ = open::that(&self.workspace);
+            }
+        });
+
+        ui.add_space(32.0);
+        section(ui, p, "Was geschwärzt wird");
+        ui.label(RichText::new("Namen, Adressen, Kontaktdaten, Kennnummern und Geburtsdaten werden immer geschwärzt. \
+            Änderungen gelten ab dem nächsten Lauf.").font(sans(14.0)).color(p.text3));
+        setting_row(ui, p, "Datumsangaben", "Behandlungs- und Befunddaten. Für die KI oft wichtig, um Verläufe zu verstehen", |ui| {
+            self.choice(ui, p, "datumsangaben", &[("schwaerzen", "Schwärzen"), ("behalten", "Behalten")]);
+        });
+        setting_row(ui, p, "Kliniken und Praxen", "Namen von Krankenhäusern, Praxen und Laboren", |ui| {
+            self.choice(ui, p, "organisationen", &[("behalten", "Behalten"), ("schwaerzen", "Schwärzen")]);
+        });
+        setting_row(ui, p, "Seltene Erkrankungen",
+                    "Diagnosen, die so selten sind, dass sie allein auf einen Menschen schließen lassen (Orphanet)", |ui| {
+            self.choice(ui, p, "seltene_erkrankungen",
+                        &[("aus", "Aus"), ("selten", "Unter 1 : 100.000"), ("sehr_selten", "Unter 1 : 1 Mio.")]);
+        });
+
+        ui.add_space(32.0);
+        section(ui, p, "Erkennung");
+        setting_row(ui, p, "KI-Erkennung", "Findet Namen und Einrichtungen, die keine Regel kennt. Läuft lokal", |ui| {
+            self.choice(ui, p, "ki_erkennung", &[("false", "Aus"), ("true", "An")]);
+        });
+        setting_row(ui, p, "Gegenprüfung", "Liest jedes fertige Dokument noch einmal und schwärzt Reste nach", |ui| {
+            self.choice(ui, p, "pruefung", &[("aus", "Aus"), ("voll", "An")]);
+        });
+        setting_row(ui, p, "Lokales Sprachmodell", "Zweite Meinung, z. B. über Ollama. Nur auf diesem Rechner oder im Heimnetz", |ui| {
+            self.choice(ui, p, "sprachmodell.aktiv", &[("false", "Aus"), ("true", "An")]);
+        });
+        if self.option_str("sprachmodell.aktiv") == "true" {
+            for (key, label) in [("sprachmodell.adresse", "Adresse"), ("sprachmodell.modell", "Modell")] {
+                let mut value = self.option_str(key);
+                let mut commit = false;
+                setting_row(ui, p, label, "", |ui| {
+                    let r = ui.add_sized(vec2(280.0, 36.0), egui::TextEdit::singleline(&mut value)
+                        .margin(Margin::symmetric(10, 8)));
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, label));
+                    commit = r.lost_focus();
+                });
+                if value != self.option_str(key) {
+                    self.model.state.options.insert(key.to_string(), json!(value.clone()));
+                }
+                if commit {
+                    self.send(json!({"cmd": "set_option", "key": key, "value": value}));
+                }
+            }
+        }
+
+        ui.add_space(32.0);
+        section(ui, p, "Leistung");
+        setting_row(ui, p, "Prozessorkerne", "Wie viele Dokumente gleichzeitig gelesen werden. 0 heißt automatisch", |ui| {
+            let mut n = self.model.state.options.get("prozesse").and_then(|v| v.as_i64()).unwrap_or(0);
+            let r = ui.add(egui::DragValue::new(&mut n).range(0..=64)
+                .custom_formatter(|v, _| if v == 0.0 { "Automatisch".into() } else { format!("{v}") }));
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, "Prozessorkerne"));
+            if r.changed() {
+                self.model.state.options.insert("prozesse".into(), json!(n));
+            }
+            if r.drag_stopped() || r.lost_focus() {
+                self.set_option("prozesse", json!(n));
+            }
+        });
+
+        ui.add_space(32.0);
+        section(ui, p, "Über");
+        let engine = self.model.version.clone().unwrap_or_else(|| "nicht verbunden".into());
+        ui.label(RichText::new(format!("Tacita {} · Engine {}", env!("CARGO_PKG_VERSION"), engine))
+            .font(sans(14.0)).color(p.text2));
+        ui.label(RichText::new("Alles läuft auf diesem Rechner. Eine Netzsperre blockiert Verbindungen nach außen.")
+            .font(sans(14.0)).color(p.text3));
+    }
+
     fn texture(&mut self, ctx: &egui::Context, path: &str) -> Option<TextureHandle> {
         if let Some(t) = self.textures.get(path) {
             return Some(t.clone());
@@ -691,6 +828,46 @@ fn row(ui: &mut Ui, p: &Palette, content: impl FnOnce(&mut Ui, &Palette)) {
     ui.allocate_ui_with_layout(vec2(ui.available_width(), 44.0), Layout::left_to_right(Align::Center),
                                |ui| content(ui, p));
     hline(ui, p);
+}
+
+/// Einstellungszeile: Titel und Erklärung links, Bedienelement rechts, Haarlinie darunter.
+fn setting_row(ui: &mut Ui, p: &Palette, title: &str, desc: &str, control: impl FnOnce(&mut Ui)) {
+    ui.add_space(12.0);
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.set_width((ui.available_width() - 420.0).max(240.0));
+            ui.add(egui::Label::new(RichText::new(title).font(strong(15.0)).color(p.text1)).wrap());
+            if !desc.is_empty() {
+                ui.add(egui::Label::new(RichText::new(desc).font(sans(13.0)).color(p.text3)).wrap());
+            }
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| control(ui));
+    });
+    ui.add_space(12.0);
+    hline(ui, p);
+}
+
+/// Segmentierte Auswahl. Die Reihenfolge der Optionen ist rechts nach links, die gewählte wirkt gefüllt.
+fn segmented<'a>(ui: &mut Ui, p: &Palette, options: &[(&'a str, &str)], current: &str) -> Option<&'a str> {
+    let mut picked = None;
+    ui.spacing_mut().item_spacing.x = 0.0;
+    for (i, (value, label)) in options.iter().enumerate() {
+        let selected = *value == current;
+        let n = options.len() - 1;
+        let radius = CornerRadius {
+            nw: if i == n { 6 } else { 0 }, sw: if i == n { 6 } else { 0 },
+            ne: if i == 0 { 6 } else { 0 }, se: if i == 0 { 6 } else { 0 },
+        };
+        let text = RichText::new(*label).font(if selected { strong(14.0) } else { sans(14.0) })
+            .color(if selected { p.on_ink } else { p.text1 });
+        let resp = ui.add(egui::Button::new(text).fill(if selected { p.ink } else { p.surface })
+            .stroke(Stroke::new(1.0, if selected { p.ink } else { p.field_border }))
+            .corner_radius(radius).min_size(vec2(0.0, 36.0)).selected(selected));
+        if resp.clicked() && !selected {
+            picked = Some(*value);
+        }
+    }
+    picked
 }
 
 fn dot(ui: &mut Ui, color: Color32) {
@@ -757,6 +934,7 @@ fn context_job(context: &str, p: &Palette) -> LayoutJob {
     job
 }
 
+#[allow(dead_code)]
 fn short_path(p: &Path) -> String {
     let s = p.display().to_string();
     if let Some(home) = dirs::home_dir() {

@@ -37,7 +37,10 @@ fn app(page: Page, dark: bool) -> TacitaApp {
            "reasons":["Seite 2: viele unsichere Wörter (38 %), evtl. Handschrift"]},
           {"doc":"2024/Fotos/IMG_2231.jpg","out":"2024/Fotos/IMG_2231","status":"PRÜFEN",
            "reasons":["Seite 1: kaum lesbarer Text (Foto, Handschrift oder schlechter Scan)"]},
-          {"doc":"2023/Briefe/Entlassbrief_KH.pdf","out":"2023/Briefe/Entlassbrief_KH","status":"OK","reasons":[]}]}"#), 0.0);
+          {"doc":"2023/Briefe/Entlassbrief_KH.pdf","out":"2023/Briefe/Entlassbrief_KH","status":"OK","reasons":[]}],
+        "options":{"datumsangaben":"behalten","organisationen":"schwaerzen","seltene_erkrankungen":"sehr_selten",
+                   "ki_erkennung":true,"pruefung":"voll","prozesse":0,"sprachmodell.aktiv":false,
+                   "sprachmodell.adresse":"http://127.0.0.1:11434","sprachmodell.modell":"qwen3:8b","ocr":"auto"}}"#), 0.0);
     a.feed(ev(r#"{"event":"phase","name":"schwaerzen","total":6000}"#), -3600.0);
     for (doc, status) in [("2023/Briefe/Entlassbrief_KH.pdf", "OK"), ("2024/Rechnungen/RE_2024_118.pdf", "OK"),
                           ("2025/Befunde/Labor_0412.pdf", "PRÜFEN"), ("2025/Befunde/MRT_Knie.pdf", "OK")] {
@@ -54,7 +57,7 @@ fn app(page: Page, dark: bool) -> TacitaApp {
 }
 
 fn harness(a: TacitaApp) -> Harness<'static, TacitaApp> {
-    let mut builder = Harness::builder().with_size(egui::vec2(1280.0, 820.0)).with_pixels_per_point(1.0);
+    let mut builder = Harness::builder().with_size(egui::vec2(1440.0, 920.0)).with_pixels_per_point(1.0);
     if std::env::var("TACITA_VORSCHAU").is_ok() {
         builder = builder.wgpu(); // Bilder nur bei Bedarf, CI-Runner haben oft keine GPU
     }
@@ -74,7 +77,7 @@ fn save(h: &mut Harness<'static, TacitaApp>, name: &str) {
 #[test]
 fn renders_all_pages_in_both_themes() {
     for (page, name) in [(Page::Live, "live"), (Page::Fragen, "rueckfragen"), (Page::Begriffe, "begriffe"),
-                         (Page::Pruefliste, "pruefliste")] {
+                         (Page::Pruefliste, "pruefliste"), (Page::Einstellungen, "einstellungen")] {
         for dark in [true, false] {
             let mut h = harness(app(page, dark));
             save(&mut h, &format!("{name}-{}", if dark { "dunkel" } else { "hell" }));
@@ -120,4 +123,19 @@ fn navigation_and_stop() {
     h.get_by_label("Prüfliste").click();
     h.run_steps(2);
     assert_eq!(h.state().page, Page::Pruefliste);
+}
+
+
+#[test]
+fn settings_change_theme_and_options() {
+    let mut h = harness(app(Page::Einstellungen, true));
+    h.get_by_label("Hell").click();
+    h.run_steps(3);
+    assert!(!h.state().dark, "Hell ist sofort aktiv");
+    h.get_all_by_label("Schwärzen").next().unwrap().click();
+    h.run_steps(2);
+    assert!(h.state().outbox.iter().any(|c| c["cmd"] == "set_option" && c["key"] == "datumsangaben"
+        && c["value"] == "schwaerzen"), "{:?}", h.state().outbox);
+    h.get_by_label("Einstellungen").click();
+    h.run_steps(1);
 }

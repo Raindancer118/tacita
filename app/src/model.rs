@@ -40,6 +40,8 @@ pub struct StateEv {
     pub exceptions: Vec<String>,
     pub questions: Vec<Question>,
     pub documents: Vec<DocEntry>,
+    #[serde(default)]
+    pub options: std::collections::HashMap<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]

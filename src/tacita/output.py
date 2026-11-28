@@ -123,7 +123,7 @@ def _preview(page, mat, shift, pix, page_boxes: list[Box], preview_dir: Path) ->
     """Unschwärzte Seite klein als PNG plus Balken relativ zur Seite (0..1): die App zeichnet sie live darüber.
     Liegt im internen Ordner, nie im Ausgang."""
     preview_dir.mkdir(parents=True, exist_ok=True)
-    k = 100 / 72 / mat.a if mat.a else 1  # Vorschau mit etwa 100 dpi
+    k = 150 / 72 / mat.a if mat.a else 1  # Vorschau mit etwa 150 dpi, die App zeigt die Seite groß
     small = page.get_pixmap(matrix=mat * pymupdf.Matrix(k, k), alpha=False)
     path = preview_dir / f"{page.number}.png"
     small.save(path)

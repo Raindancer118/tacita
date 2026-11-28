@@ -1,6 +1,7 @@
 """Arbeitsordner, Einstellungen, Profil und Begriffslisten."""
 from __future__ import annotations
 
+import json
 import os
 import re
 from dataclasses import dataclass, field
@@ -106,7 +107,8 @@ class Settings:
 DEFAULTS = {
     "ocr": "auto", "ocr_sprache": "deu+eng", "ocr_dpi": 300, "ausgabe_dpi": 200, "tesseract_pfad": "",
     "ki_erkennung": True, "ki_modell": "urchade/gliner_multi_pii-v1", "ki_schwelle": 0.5,
-    "ki_vorschlag_schwelle": 0.3, "sprachmodell": {"aktiv": False}, "datumsangaben": "behalten",
+    "ki_vorschlag_schwelle": 0.3,
+    "sprachmodell": {"aktiv": False, "adresse": "http://127.0.0.1:11434", "modell": "qwen3:8b"}, "datumsangaben": "behalten",
     "organisationen": "schwaerzen", "seltene_erkrankungen": "sehr_selten", "pruefung": "voll", "prozesse": 0,
 }
 
@@ -131,6 +133,117 @@ def init_workspace(ws: Path, windows: bool | None = None) -> Path:
         if not (ws / name).exists():
             (ws / name).write_bytes(text.encode("utf-8"))
     return ws
+
+
+def _choice(*values):
+    def check(v):
+        if v not in values:
+            raise ValueError(f"erlaubt: {', '.join(values)}")
+        return v
+    return check
+
+
+def _bool(v):
+    if not isinstance(v, bool):
+        raise ValueError("erlaubt: true oder false")
+    return v
+
+
+def _int(lo, hi):
+    def check(v):
+        if not isinstance(v, int) or isinstance(v, bool) or not lo <= v <= hi:
+            raise ValueError(f"erlaubt: ganze Zahl von {lo} bis {hi}")
+        return v
+    return check
+
+
+def _text(v):
+    if not isinstance(v, str) or "\n" in v or len(v) > 200:
+        raise ValueError("erlaubt: eine Textzeile")
+    return v.strip()
+
+
+def _local_url(v):
+    from urllib.parse import urlparse
+
+    from .netguard import is_local
+    v = _text(v)
+    if not is_local(urlparse(v).hostname or ""):
+        raise ValueError("nur Adressen auf diesem Rechner oder im Heimnetz")
+    return v
+
+
+# Was die App ändern darf. Personen und Begriffe haben eigene Wege.
+OPTIONEN = {
+    "ocr": _choice("auto", "immer"),
+    "ki_erkennung": _bool,
+    "datumsangaben": _choice("behalten", "schwaerzen"),
+    "organisationen": _choice("schwaerzen", "behalten"),
+    "seltene_erkrankungen": _choice("sehr_selten", "selten", "aus"),
+    "pruefung": _choice("voll", "aus"),
+    "prozesse": _int(0, 128),
+    "sprachmodell.aktiv": _bool,
+    "sprachmodell.adresse": _local_url,
+    "sprachmodell.modell": _text,
+}
+
+
+def _yaml_value(v) -> str:
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, int):
+        return str(v)
+    return v if re.fullmatch(r"[\w.:/+-]+", v) else json.dumps(v, ensure_ascii=False)
+
+
+def set_option(ws: Path, key: str, value) -> None:
+    """Ändert genau eine Zeile in einstellungen.yaml, Kommentare und Personen bleiben unangetastet."""
+    if key not in OPTIONEN:
+        raise ValueError(f"Unbekannte Einstellung: {key}")
+    try:
+        value = OPTIONEN[key](value)
+    except ValueError as e:
+        raise ValueError(f"{key}: {e}") from None
+    path = ws / "einstellungen.yaml"
+    original = path.read_text(encoding="utf-8-sig") if path.exists() else ""
+    lines = original.splitlines()
+    parts = key.split(".")
+    indent, start, end = "", 0, len(lines)
+    for depth, part in enumerate(["optionen", *parts[:-1]]):
+        pat = re.compile(rf"^{indent}{re.escape(part)}:\s*(#.*)?$")
+        found = next((i for i in range(start, end) if pat.match(lines[i])), None)
+        child = indent + "  "
+        if found is None:
+            lines[end:end] = [f"{indent}{part}:"]
+            found = end
+            end += 1
+        start = found + 1
+        end = next((i for i in range(start, len(lines)) if lines[i].strip() and not lines[i].startswith(child)
+                    and not lines[i].lstrip().startswith("#")), len(lines))
+        indent = child
+    pat = re.compile(rf"^({indent}{re.escape(parts[-1])}:\s*)([^#]*?)(\s*#.*)?$")
+    new = _yaml_value(value)
+    for i in range(start, end):
+        m = pat.match(lines[i])
+        if m:
+            lines[i] = f"{m.group(1)}{new}{m.group(3) or ''}"
+            break
+    else:
+        lines[end:end] = [f"{indent}{parts[-1]}: {new}"]
+    text = "\n".join(lines) + "\n"
+    yaml.safe_load(text)  # bricht ab, bevor eine kaputte Datei geschrieben wird
+    path.write_text(text, encoding="utf-8")
+
+
+def options_flat(s: "Settings") -> dict:
+    out = {}
+    for key in OPTIONEN:
+        if "." in key:
+            head, tail = key.split(".", 1)
+            out[key] = (s.opt(head) or {}).get(tail, DEFAULTS.get(head, {}).get(tail))
+        else:
+            out[key] = s.opt(key)
+    return out
 
 
 def append_line(path: Path, line: str) -> bool:

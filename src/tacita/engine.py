@@ -3,7 +3,7 @@
     python -m tacita.engine <arbeitsordner>
 
 Befehle: start, stop, state, add_term(text, category), remove_term(text), add_exception(text),
-remove_exception(text), answer(text, category, decision=schwaerzen|behalten), quit
+remove_exception(text), answer(text, category, decision=schwaerzen|behalten), set_option(key, value), quit
 Ereignisse: ready, phase, progress, preview, doc_done, done, stopped, state, error
 """
 from __future__ import annotations
@@ -17,7 +17,8 @@ import traceback
 from pathlib import Path
 
 from . import __version__
-from .config import append_line, init_workspace, load_settings, parse_term_line, remove_line
+from .config import (append_line, init_workspace, load_settings, options_flat, parse_term_line, remove_line,
+                     set_option)
 from .report import read_suggestions
 from .textnorm import plain
 
@@ -77,6 +78,9 @@ class Engine:
             else:
                 return self.emit({"event": "error", "message": "decision muss schwaerzen oder behalten sein"})
             self.emit(self.state())
+        elif name == "set_option":
+            set_option(self.ws, str(cmd.get("key", "")), cmd.get("value"))
+            self.emit(self.state())
         elif name == "debug_print":
             print("Bibliothek schreibt ungefragt auf stdout")
         else:
@@ -121,6 +125,7 @@ class Engine:
             "suggestions": suggestions,
             "questions": [q for q in suggestions if q["status"] == "vorschlag" and not q["answered"]],
             "documents": documents,
+            "options": options_flat(s),
         }
 
 

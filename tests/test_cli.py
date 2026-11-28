@@ -68,3 +68,30 @@ def test_windows_starters_are_created(tmp_path):
     bat = (ws / "1 Schwaerzen starten.bat").read_bytes()
     assert b'tacita start "%~dp0."\r\n' in bat and bat.startswith(b"@echo off\r\n")
     assert not list((init_workspace(tmp_path / "l", windows=False)).glob("*.bat"))
+
+
+def test_options_are_written_without_losing_comments(workspace):
+    from tacita.config import OPTIONEN, set_option
+    set_option(workspace, "datumsangaben", "schwaerzen")
+    set_option(workspace, "seltene_erkrankungen", "selten")
+    set_option(workspace, "prozesse", 3)
+    set_option(workspace, "sprachmodell.aktiv", True)
+    set_option(workspace, "sprachmodell.modell", "qwen3:14b")
+    s = load_settings(workspace)
+    assert s.opt("datumsangaben") == "schwaerzen" and s.opt("seltene_erkrankungen") == "selten"
+    assert s.opt("prozesse") == 3 and s.opt("sprachmodell")["aktiv"] is True
+    assert s.opt("sprachmodell")["modell"] == "qwen3:14b"
+    assert s.persons and s.persons[0].rolle == "PATIENT", "Personen bleiben erhalten"
+    with pytest.raises(ValueError):
+        set_option(workspace, "datumsangaben", "vielleicht")
+    with pytest.raises(ValueError):
+        set_option(workspace, "unbekannt", 1)
+    assert "datumsangaben" in OPTIONEN
+
+
+def test_options_in_fresh_template_keep_comments(tmp_path):
+    from tacita.config import init_workspace, set_option
+    ws = init_workspace(tmp_path / "w", windows=False)
+    set_option(ws, "organisationen", "behalten")
+    text = (ws / "einstellungen.yaml").read_text(encoding="utf-8")
+    assert "organisationen: behalten" in text and "# Kliniken, Praxen" in text
