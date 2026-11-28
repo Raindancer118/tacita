@@ -1,7 +1,10 @@
 """Die Engine ist die Schnittstelle für den Rust-Client: JSON-Zeilen über stdin/stdout, kein Netzwerk."""
 import json
+import os
+import queue
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -12,9 +15,29 @@ class Engine:
     def __init__(self, ws: Path):
         # stderr in eine Datei: eine ungelesene Pipe läuft voll und blockiert die Engine (unter Windows schneller)
         self.log = (ws.parent / "engine-stderr.log").open("w+", encoding="utf-8")
+        env = dict(os.environ, TACITA_HANG_DUMP="90")
         self.p = subprocess.Popen([sys.executable, "-m", "tacita.engine", str(ws)], stdin=subprocess.PIPE,
-                                  stdout=subprocess.PIPE, stderr=self.log, text=True, encoding="utf-8")
+                                  stdout=subprocess.PIPE, stderr=self.log, text=True, encoding="utf-8", env=env)
         self.events: list[dict] = []
+        self.lines: queue.Queue = queue.Queue()
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        for line in self.p.stdout:
+            self.lines.put(line)
+        self.lines.put(None)
+
+    def next_event(self, timeout: float = 240) -> dict:
+        try:
+            line = self.lines.get(timeout=timeout)
+        except queue.Empty:
+            self.p.kill()
+            self.log.seek(0)
+            raise AssertionError(f"Engine antwortet nicht. Log:\n{self.log.read()[-6000:]}") from None
+        if line is None:
+            self.log.seek(0)
+            raise AssertionError(f"Engine beendet: {self.log.read()[-3000:]}")
+        return json.loads(line)  # jede Zeile auf stdout muss gültiges JSON sein
 
     def send(self, **cmd):
         self.p.stdin.write(json.dumps(cmd) + "\n")
@@ -23,11 +46,7 @@ class Engine:
     def until(self, name: str, timeout: float = 600) -> dict:
         end = time.time() + timeout
         while time.time() < end:
-            line = self.p.stdout.readline()
-            if not line:
-                self.log.seek(0)
-                raise AssertionError(f"Engine beendet: {self.log.read()[-2000:]}")
-            ev = json.loads(line)  # jede Zeile auf stdout muss gültiges JSON sein
+            ev = self.next_event()
             self.events.append(ev)
             if ev["event"] == name:
                 return ev
@@ -100,7 +119,7 @@ def test_stray_prints_do_not_break_the_protocol(workspace):
         e.send(cmd="state")
         e.until("state")
         e.send(cmd="unbekannt")
-        ev = json.loads(e.p.stdout.readline())
+        ev = e.next_event()
         assert ev["event"] == "error"
     finally:
         e.close()
@@ -115,7 +134,7 @@ def test_settings_via_engine(workspace):
         e.send(cmd="set_option", key="datumsangaben", value="schwaerzen")
         assert e.until("state")["options"]["datumsangaben"] == "schwaerzen"
         e.send(cmd="set_option", key="datumsangaben", value="quatsch")
-        ev = json.loads(e.p.stdout.readline())
+        ev = e.next_event()
         assert ev["event"] == "error" and "datumsangaben" in ev["message"]
     finally:
         e.close()

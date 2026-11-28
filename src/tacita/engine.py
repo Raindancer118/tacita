@@ -136,6 +136,9 @@ def main(argv=None):
     proto = os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8", buffering=1)
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
     sys.stdout = sys.stderr
+    if os.environ.get("TACITA_HANG_DUMP"):
+        import faulthandler  # Diagnose: alle Thread-Stacks regelmäßig nach stderr
+        faulthandler.dump_traceback_later(int(os.environ["TACITA_HANG_DUMP"]), repeat=True, file=sys.stderr)
     if not (ws / "einstellungen.yaml").exists():
         init_workspace(ws)
     engine = Engine(ws, proto)

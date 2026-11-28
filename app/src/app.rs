@@ -677,7 +677,7 @@ impl TacitaApp {
                 ThemeMode::Hell => "hell",
                 ThemeMode::System => "system",
             };
-            if let Some(v) = segmented(ui, p, &[("system", "Wie System"), ("hell", "Hell"), ("dunkel", "Dunkel")], current) {
+            if let Some(v) = segmented(ui, p, &[("dunkel", "Dunkel"), ("hell", "Hell"), ("system", "Wie System")], current) {
                 self.theme = match v {
                     "hell" => ThemeMode::Hell,
                     "system" => ThemeMode::System,
@@ -712,24 +712,24 @@ impl TacitaApp {
             self.choice(ui, p, "datumsangaben", &[("schwaerzen", "Schwärzen"), ("behalten", "Behalten")]);
         });
         setting_row(ui, p, "Kliniken und Praxen", "Namen von Krankenhäusern, Praxen und Laboren", |ui| {
-            self.choice(ui, p, "organisationen", &[("behalten", "Behalten"), ("schwaerzen", "Schwärzen")]);
+            self.choice(ui, p, "organisationen", &[("schwaerzen", "Schwärzen"), ("behalten", "Behalten")]);
         });
         setting_row(ui, p, "Seltene Erkrankungen",
                     "Diagnosen, die so selten sind, dass sie allein auf einen Menschen schließen lassen (Orphanet)", |ui| {
             self.choice(ui, p, "seltene_erkrankungen",
-                        &[("aus", "Aus"), ("selten", "Unter 1 : 100.000"), ("sehr_selten", "Unter 1 : 1 Mio.")]);
+                        &[("sehr_selten", "Unter 1 : 1 Mio."), ("selten", "Unter 1 : 100.000"), ("aus", "Aus")]);
         });
 
         ui.add_space(32.0);
         section(ui, p, "Erkennung");
         setting_row(ui, p, "KI-Erkennung", "Findet Namen und Einrichtungen, die keine Regel kennt. Läuft lokal", |ui| {
-            self.choice(ui, p, "ki_erkennung", &[("false", "Aus"), ("true", "An")]);
+            self.choice(ui, p, "ki_erkennung", &[("true", "An"), ("false", "Aus")]);
         });
         setting_row(ui, p, "Gegenprüfung", "Liest jedes fertige Dokument noch einmal und schwärzt Reste nach", |ui| {
-            self.choice(ui, p, "pruefung", &[("aus", "Aus"), ("voll", "An")]);
+            self.choice(ui, p, "pruefung", &[("voll", "An"), ("aus", "Aus")]);
         });
         setting_row(ui, p, "Lokales Sprachmodell", "Zweite Meinung, z. B. über Ollama. Nur auf diesem Rechner oder im Heimnetz", |ui| {
-            self.choice(ui, p, "sprachmodell.aktiv", &[("false", "Aus"), ("true", "An")]);
+            self.choice(ui, p, "sprachmodell.aktiv", &[("true", "An"), ("false", "Aus")]);
         });
         if self.option_str("sprachmodell.aktiv") == "true" {
             for (key, label) in [("sprachmodell.adresse", "Adresse"), ("sprachmodell.modell", "Modell")] {
@@ -847,24 +847,29 @@ fn setting_row(ui: &mut Ui, p: &Palette, title: &str, desc: &str, control: impl 
     hline(ui, p);
 }
 
-/// Segmentierte Auswahl. Die Reihenfolge der Optionen ist rechts nach links, die gewählte wirkt gefüllt.
+/// Segmentierte Auswahl, sichtbar von links nach rechts in der übergebenen Reihenfolge. Überall gilt dieselbe
+/// Ordnung: Schwärzen links, Behalten rechts, An links, Aus rechts.
 fn segmented<'a>(ui: &mut Ui, p: &Palette, options: &[(&'a str, &str)], current: &str) -> Option<&'a str> {
     let mut picked = None;
+    let n = options.len() - 1;
+    let rtl = ui.layout().prefer_right_to_left();
     ui.spacing_mut().item_spacing.x = 0.0;
-    for (i, (value, label)) in options.iter().enumerate() {
-        let selected = *value == current;
-        let n = options.len() - 1;
+    // In rechtsbündigen Zeilen legt egui von rechts nach links an, deshalb dort rückwärts zeichnen
+    let order: Vec<usize> = if rtl { (0..=n).rev().collect() } else { (0..=n).collect() };
+    for i in order {
+        let (value, label) = options[i];
+        let selected = value == current;
         let radius = CornerRadius {
-            nw: if i == n { 6 } else { 0 }, sw: if i == n { 6 } else { 0 },
-            ne: if i == 0 { 6 } else { 0 }, se: if i == 0 { 6 } else { 0 },
+            nw: if i == 0 { 6 } else { 0 }, sw: if i == 0 { 6 } else { 0 },
+            ne: if i == n { 6 } else { 0 }, se: if i == n { 6 } else { 0 },
         };
-        let text = RichText::new(*label).font(if selected { strong(14.0) } else { sans(14.0) })
+        let text = RichText::new(label).font(if selected { strong(14.0) } else { sans(14.0) })
             .color(if selected { p.on_ink } else { p.text1 });
         let resp = ui.add(egui::Button::new(text).fill(if selected { p.ink } else { p.surface })
             .stroke(Stroke::new(1.0, if selected { p.ink } else { p.field_border }))
             .corner_radius(radius).min_size(vec2(0.0, 36.0)).selected(selected));
         if resp.clicked() && !selected {
-            picked = Some(*value);
+            picked = Some(value);
         }
     }
     picked
