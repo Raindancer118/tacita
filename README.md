@@ -8,15 +8,17 @@ Ergebnis je Dokument im Ordner `Ausgang`:
 
 ## Installation
 
-Windows: `powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1` (installiert Tesseract mit Deutsch, Python über uv, das KI-Modell und legt `Dokumente\Tacita` an).
-Linux: Tesseract mit Deutsch über die Paketverwaltung, dann `scripts/install-linux.sh`.
+Windows: Release-Zip von GitHub entpacken, `Installieren.bat` doppelklicken. Das installiert Tesseract mit Deutsch, die Engine über uv, das KI-Modell und die App mit Verknüpfung auf dem Desktop. Arbeitsordner ist `Dokumente\Tacita`.
+Linux: Tesseract mit Deutsch über die Paketverwaltung, dann `scripts/install-linux.sh`, die App mit `cargo build --release` in `app/`.
 
 ## Benutzung
 
-1. `einstellungen.yaml`: Name, Geburtsdatum, Adresse, Versichertennummer usw. der betroffenen Personen eintragen.
-2. Dokumente nach `Eingang` kopieren (Unterordner erlaubt), dann `tacita start` bzw. unter Windows `1 Schwaerzen starten.bat`.
-3. `bericht.html` zeigt, welche Dokumente ein Mensch ansehen sollte (schlecht lesbar, Handschrift, Reste nach der Gegenprüfung).
-4. `tacita vorschlaege`: unsichere Funde übernehmen oder ablehnen. Eigene Begriffe: `begriffe.txt` oder `tacita begriff "Text"`. Nie schwärzen: `ausnahmen.txt`.
+Die App (`Tacita.exe`) zeigt jedes Dokument live beim Schwärzen, sammelt Rückfragen zu unsicheren Stellen, verwaltet eigene Begriffe und listet Dokumente, die ein Mensch ansehen sollte. In den Einstellungen (Zahnrad unten links):
+- was geschwärzt wird (Datumsangaben, Kliniken, seltene Erkrankungen)
+- KI-Modell und lokales Sprachmodell (Ollama, LM Studio, llama-server)
+- Leistungsprofile aus der Hardware-Erkennung: Maximale Leistung, Ausgewogen, Energiesparend
+
+Ohne App geht alles auch auf der Kommandozeile: Dokumente nach `Eingang`, dann `tacita start`. Bericht in `bericht.html`, Vorschläge mit `tacita vorschlaege`, eigene Begriffe in `begriffe.txt`, Ausnahmen in `ausnahmen.txt`.
 
 Ein zweiter Lauf geht schnell: OCR und KI sind zwischengespeichert, neu geschrieben werden nur Dokumente, deren Schwärzung sich ändert.
 
@@ -29,10 +31,12 @@ Ein zweiter Lauf geht schnell: OCR und KI sind zwischengespeichert, neu geschrie
 - Seltene Erkrankungen (Orphanet, ≤ 9 pro Million oder Einzelfälle) gelten als Identifikationsmerkmal
 - Gegenprüfung: das fertige Bild wird erneut per OCR gelesen, Reste werden nachgeschwärzt
 
-Messung an MultiGraSCCo (63 synthetische Arztbriefe je Sprache, ohne Profil): Deutsch 93 %, Englisch 90 % der Personendaten erkannt, 96–98 % der übrigen Wörter bleiben erhalten (`benchmarks/grascco.py`). Mit Profil liegen die eigenen Daten deutlich höher. Eine Garantie für vollständige Anonymisierung gibt es nicht.
+Messung an MultiGraSCCo (63 synthetische Arztbriefe je Sprache, `benchmarks/grascco.py`): Deutsch 99,5 % der Personendaten erkannt und 95 % der Briefe komplett fehlerfrei, Englisch 98,6 % und 87 %. 96–98 % der übrigen Wörter bleiben erhalten. Die Regeln wurden an genau diesen Briefen verbessert, auf fremden Dokumenten liegen die Werte niedriger. Eine Garantie für vollständige Anonymisierung gibt es nicht.
 
 ## Quellen und Lizenzen
 
 - Seltene Erkrankungen: Orphanet/Orphadata, CC BY 4.0 (`scripts/orphanet_build.py` baut `data/seltene_erkrankungen.tsv`)
 - Testdaten: MultiGraSCCo, Modersohn et al., CC BY 4.0, https://zenodo.org/records/18847836
 - KI-Modell: urchade/gliner_multi_pii-v1 (Apache 2.0)
+- Schrift: Plus Jakarta Sans (OFL 1.1), als „Tacita Sans“ mit festen Tabellenziffern (`scripts/font_tabular.py`)
+- Symbole: Lucide (ISC)
