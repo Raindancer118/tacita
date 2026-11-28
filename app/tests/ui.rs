@@ -54,18 +54,18 @@ fn app(page: Page, dark: bool) -> TarnkappeApp {
 }
 
 fn harness(a: TarnkappeApp) -> Harness<'static, TarnkappeApp> {
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(1280.0, 820.0))
-        .with_pixels_per_point(1.0)
-        .wgpu()
-        .build_ui_state(|ui, app: &mut TarnkappeApp| app.show(ui), a);
+    let mut builder = Harness::builder().with_size(egui::vec2(1280.0, 820.0)).with_pixels_per_point(1.0);
+    if std::env::var("TARNKAPPE_VORSCHAU").is_ok() {
+        builder = builder.wgpu(); // Bilder nur bei Bedarf, CI-Runner haben oft keine GPU
+    }
+    let mut h = builder.build_ui_state(|ui, app: &mut TarnkappeApp| app.show(ui), a);
     h.run_steps(3);
     h
 }
 
 fn save(h: &mut Harness<'static, TarnkappeApp>, name: &str) {
-    let img = h.render().expect("Rendern fehlgeschlagen");
     if let Ok(dir) = std::env::var("TARNKAPPE_VORSCHAU") {
+        let img = h.render().expect("Rendern fehlgeschlagen");
         std::fs::create_dir_all(&dir).unwrap();
         img.save(PathBuf::from(dir).join(format!("{name}.png"))).unwrap();
     }

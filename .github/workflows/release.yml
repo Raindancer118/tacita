@@ -1,0 +1,32 @@
+name: Release
+on:
+  push:
+    tags: ['[0-9]+.[0-9]+.[0-9]+']
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: astral-sh/setup-uv@v6
+      - name: App bauen
+        working-directory: app
+        run: cargo build --release
+      - name: Engine-Paket bauen
+        run: uv build --wheel --out-dir dist
+      - name: Paket zusammenstellen
+        shell: pwsh
+        run: |
+          $d = "Tarnkappe-${{ github.ref_name }}"
+          New-Item -ItemType Directory $d | Out-Null
+          Copy-Item app/target/release/tarnkappe-app.exe "$d/Tarnkappe.exe"
+          Copy-Item dist/*.whl $d
+          Copy-Item scripts/install-windows.ps1, README.md $d
+          Set-Content "$d/Installieren.bat" "@echo off`r`npowershell -ExecutionPolicy Bypass -File `"%~dp0install-windows.ps1`"`r`npause"
+          Compress-Archive -Path $d -DestinationPath "$d-windows.zip"
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: Tarnkappe-${{ github.ref_name }}-windows.zip
+          generate_release_notes: true

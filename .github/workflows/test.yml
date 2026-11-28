@@ -25,3 +25,26 @@ jobs:
         run: uv venv --python 3.12 && uv pip install -e ".[dev]"
       - name: Tests (ohne KI-Modell, die KI-Tests werden übersprungen)
         run: uv run --no-sync pytest -q -p no:cacheprovider
+
+  app:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app
+      - name: Systembibliotheken (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libxkbcommon-dev
+      - name: Tests
+        run: cargo test
+      - name: Release-Build
+        run: cargo build --release
