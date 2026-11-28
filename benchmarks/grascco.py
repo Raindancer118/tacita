@@ -88,6 +88,7 @@ def main():
     ap.add_argument("--sprache", default="German")
     ap.add_argument("--scan", action="store_true")
     ap.add_argument("--ki", action="store_true")
+    ap.add_argument("--modell", default="urchade/gliner_multi_pii-v1")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--details", action="store_true")
     ap.add_argument("--ordner", help="Arbeitsordner behalten statt temporär")
@@ -100,7 +101,8 @@ def main():
     try:
         ws = init_workspace(tmp / "ws", windows=False)
         (ws / "einstellungen.yaml").write_text(
-            f"optionen:\n  ki_erkennung: {str(a.ki).lower()}\n  prozesse: 0\n", encoding="utf-8")
+            f"optionen:\n  ki_erkennung: {str(a.ki).lower()}\n  ki_modell: {a.modell}\n  prozesse: 0\n",
+            encoding="utf-8")
         for i, d in enumerate(data):
             make_pdf(d["text"], ws / "Eingang" / f"brief_{i:03d}.pdf", a.scan)
         t0 = time.time()
@@ -146,7 +148,7 @@ def main():
                 over_total += n
                 over_kept += min(n, out_counter.get(t, 0))
 
-        print(f"\n{a.sprache}, {'Scan' if a.scan else 'digital'}, KI {'an' if a.ki else 'aus'}, "
+        print(f"\n{a.sprache}, {'Scan' if a.scan else 'digital'}, KI {a.modell if a.ki else 'aus'}, "
               f"{len(data)} Briefe in {dauer:.0f} s")
         print(f"{'Kategorie':<24}{'erkannt':>10}{'gesamt':>8}{'Quote':>8}")
         for typ in sorted(total, key=lambda t: -total[t]):

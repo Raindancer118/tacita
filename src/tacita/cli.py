@@ -104,8 +104,8 @@ def cmd_ausnahme(a):
 def cmd_modell_laden(a):
     from .ner import download
     ws = _ws(a.ordner)
-    name = load_settings(ws).opt("ki_modell") if (ws / "einstellungen.yaml").exists() else \
-        "urchade/gliner_multi_pii-v1"
+    name = a.modell or (load_settings(ws).opt("ki_modell") if (ws / "einstellungen.yaml").exists() else
+                        "urchade/gliner_multi_pii-v1")
     print(f"Lade KI-Modell {name} (einmalig, danach läuft alles offline) ...")
     download(name)
     print("Fertig.")
@@ -171,6 +171,7 @@ def main(argv=None):
 
     s = sub.add_parser("modell-laden", help="KI-Modell einmalig herunterladen (braucht Internet)")
     s.add_argument("ordner", nargs="?")
+    s.add_argument("--modell", help="Name auf Hugging Face, sonst das eingestellte Modell")
     s.set_defaults(fn=cmd_modell_laden)
 
     s = sub.add_parser("engine", help="Schnittstelle für die Tacita-App (JSON über stdin/stdout)")

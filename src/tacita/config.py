@@ -173,10 +173,18 @@ def _local_url(v):
     return v
 
 
+def _model_id(v):
+    v = _text(v)
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", v):
+        raise ValueError("erwartet einen Modellnamen wie anbieter/modell")
+    return v
+
+
 # Was die App ändern darf. Personen und Begriffe haben eigene Wege.
 OPTIONEN = {
     "ocr": _choice("auto", "immer"),
     "ki_erkennung": _bool,
+    "ki_modell": _model_id,
     "datumsangaben": _choice("behalten", "schwaerzen"),
     "organisationen": _choice("schwaerzen", "behalten"),
     "seltene_erkrankungen": _choice("sehr_selten", "selten", "aus"),

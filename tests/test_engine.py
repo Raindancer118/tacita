@@ -138,3 +138,21 @@ def test_settings_via_engine(workspace):
         assert ev["event"] == "error" and "datumsangaben" in ev["message"]
     finally:
         e.close()
+
+
+def test_hardware_and_profiles_via_engine(workspace):
+    e = Engine(workspace)
+    try:
+        e.until("ready")
+        e.send(cmd="hardware")
+        hw = e.until("hardware")
+        assert hw["hardware"]["cores_logical"] >= 1 and hw["recommended"] in {"leistung", "ausgewogen", "sparsam"}
+        assert hw["ki_modelle"][0]["id"] == "urchade/gliner_multi_pii-v1"
+        e.send(cmd="apply_profile", name="sparsam")
+        state = e.until("state")
+        sparsam = next(p for p in hw["profiles"] if p["name"] == "sparsam")
+        assert state["options"]["prozesse"] == sparsam["options"]["prozesse"]
+        e.send(cmd="download_model", model="evil/model")
+        assert e.next_event()["event"] == "error"
+    finally:
+        e.close()

@@ -3,7 +3,7 @@
     python -m tacita.engine <arbeitsordner>
 
 Befehle: start, stop, state, add_term(text, category), remove_term(text), add_exception(text),
-remove_exception(text), answer(text, category, decision=schwaerzen|behalten), set_option(key, value), quit
+remove_exception(text), answer(text, category, decision=schwaerzen|behalten), set_option(key, value), hardware, apply_profile(name), download_model(model), quit
 Ereignisse: ready, phase, progress, preview, doc_done, done, stopped, state, error
 """
 from __future__ import annotations
@@ -11,6 +11,7 @@ from __future__ import annotations
 import csv
 import json
 import os
+import subprocess
 import sys
 import threading
 import traceback
@@ -19,6 +20,7 @@ from pathlib import Path
 from . import __version__
 from .config import (append_line, init_workspace, load_settings, options_flat, parse_term_line, remove_line,
                      set_option)
+from .hardware import KI_MODELLE, detect, installed_models, suggest
 from .report import read_suggestions
 from .textnorm import plain
 
@@ -30,6 +32,7 @@ class Engine:
         self.lock = threading.Lock()
         self.cancel = threading.Event()
         self.worker: threading.Thread | None = None
+        self.suggestion: dict | None = None
 
     def emit(self, ev: dict):
         with self.lock:
@@ -81,10 +84,45 @@ class Engine:
         elif name == "set_option":
             set_option(self.ws, str(cmd.get("key", "")), cmd.get("value"))
             self.emit(self.state())
+        elif name == "hardware":
+            threading.Thread(target=self._hardware, daemon=True).start()
+        elif name == "apply_profile":
+            profile = next((x for x in (self.suggestion or {}).get("profiles", []) if x["name"] == cmd.get("name")),
+                           None)
+            if profile is None:
+                return self.emit({"event": "error", "message": "Profil unbekannt, zuerst Hardware erkennen"})
+            for key, value in profile["options"].items():
+                set_option(self.ws, key, value)
+            self.emit(self.state())
+        elif name == "download_model":
+            model = str(cmd.get("model", ""))
+            if model not in {m["id"] for m in KI_MODELLE}:
+                return self.emit({"event": "error", "message": f"Unbekanntes Modell: {model}"})
+            threading.Thread(target=self._download, args=(model,), daemon=True).start()
         elif name == "debug_print":
             print("Bibliothek schreibt ungefragt auf stdout")
         else:
             self.emit({"event": "error", "message": f"Unbekannter Befehl: {name}"})
+
+    def _hardware(self):
+        url = (load_settings(self.ws).opt("sprachmodell") or {}).get("adresse", "http://127.0.0.1:11434")
+        self.suggestion = suggest(detect(url))
+        installed = installed_models()
+        self.emit({"event": "hardware", **self.suggestion,
+                   "ki_modelle": [{**m, "installed": m["id"] in installed} for m in KI_MODELLE]})
+
+    def _download(self, model: str):
+        """Einziger Weg ins Internet: eigener Prozess ohne Netzsperre, lädt nur das Modell."""
+        self.emit({"event": "download", "model": model, "status": "läuft"})
+        env = {k: v for k, v in os.environ.items() if k not in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")}
+        flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        proc = subprocess.run([sys.executable, "-m", "tacita.cli", "modell-laden", "--modell", model],
+                              env=env, capture_output=True, text=True, creationflags=flags)
+        ok = proc.returncode == 0
+        self.emit({"event": "download", "model": model, "status": "fertig" if ok else "fehler",
+                   "message": "" if ok else (proc.stderr or proc.stdout)[-500:]})
+        if ok:
+            self._hardware()
 
     def _run(self):
         from .pipeline import Cancelled, run

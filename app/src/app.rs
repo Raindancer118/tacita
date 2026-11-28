@@ -63,6 +63,7 @@ pub struct TacitaApp {
     preview_page: usize,
     persist: bool,
     fonts_ready: bool,
+    hardware_requested: bool,
 }
 
 impl TacitaApp {
@@ -97,6 +98,7 @@ impl TacitaApp {
             preview_page: 0,
             persist: false,
             fonts_ready: false,
+            hardware_requested: false,
         }
     }
 
@@ -108,6 +110,7 @@ impl TacitaApp {
     fn connect(&mut self, ctx: &egui::Context) {
         self.engine = None;
         self.model = Model::default();
+        self.hardware_requested = false;
         let _ = std::fs::create_dir_all(&self.workspace);
         let c = ctx.clone();
         match Engine::spawn(&self.workspace, move || c.request_repaint()) {
@@ -728,33 +731,202 @@ impl TacitaApp {
         setting_row(ui, p, "Gegenprüfung", "Liest jedes fertige Dokument noch einmal und schwärzt Reste nach", |ui| {
             self.choice(ui, p, "pruefung", &[("voll", "An"), ("aus", "Aus")]);
         });
-        setting_row(ui, p, "Lokales Sprachmodell", "Zweite Meinung, z. B. über Ollama. Nur auf diesem Rechner oder im Heimnetz", |ui| {
+        ui.add_space(32.0);
+        self.leistung(ui, p);
+
+        ui.add_space(32.0);
+        section(ui, p, "Über");
+        let engine = self.model.version.clone().unwrap_or_else(|| "nicht verbunden".into());
+        ui.label(RichText::new(format!("Tacita {} · Engine {}", env!("CARGO_PKG_VERSION"), engine))
+            .font(sans(14.0)).color(p.text2));
+        ui.label(RichText::new("Alles läuft auf diesem Rechner. Eine Netzsperre blockiert Verbindungen nach außen.")
+            .font(sans(14.0)).color(p.text3));
+    }
+
+    fn leistung(&mut self, ui: &mut Ui, p: &Palette) {
+        section(ui, p, "Leistung und Modelle");
+        if !self.hardware_requested {
+            self.hardware_requested = true;
+            self.send(json!({"cmd": "hardware"}));
+        }
+        let Some(hw) = self.model.hardware.clone() else {
+            ui.add_space(12.0);
+            ui.label(RichText::new("Hardware wird erkannt …").font(sans(14.0)).color(p.text3));
+            return;
+        };
+        let summary = hw.get("hardware").and_then(|h| h["summary"].as_str()).unwrap_or("").to_string();
+        setting_row(ui, p, "Dieser Rechner", &summary, |ui| {
+            if link(ui, p, "Neu erkennen").clicked() {
+                self.send(json!({"cmd": "hardware"}));
+            }
+        });
+        ui.add_space(16.0);
+
+        // Drei Profile nebeneinander, das empfohlene zuerst markiert, das aktive erkennbar
+        let recommended = hw.get("recommended").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let profiles = hw.get("profiles").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        let gap = 16.0;
+        // Rahmen (2 px) und Innenabstand (40 px) zählen zur Breite, sonst läuft die dritte Karte über den Rand
+        let w = ((ui.available_width() - gap * 2.0) / 3.0).floor().max(200.0);
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for prof in &profiles {
+                let name = prof["name"].as_str().unwrap_or("");
+                let opts = prof["options"].as_object().cloned().unwrap_or_default();
+                let active = opts.iter().all(|(k, v)| self.model.state.options.get(k) == Some(v)
+                    || (k == "sprachmodell.modell" && opts.get("sprachmodell.aktiv") == Some(&json!(false))));
+                Frame::NONE.fill(p.surface).stroke(Stroke::new(1.0, if active { p.text2 } else { p.line }))
+                    .corner_radius(6).inner_margin(Margin::same(20)).show(ui, |ui| ui.vertical(|ui| {
+                        ui.set_width(w - 42.0);
+                        ui.set_min_height(214.0);
+                        if name == recommended {
+                            ui.label(RichText::new("Empfohlen für diesen Rechner").font(strong(12.0)).color(p.text2));
+                            ui.add_space(4.0);
+                        }
+                        ui.label(RichText::new(prof["title"].as_str().unwrap_or("")).font(strong(17.0)).color(p.text1));
+                        ui.add_space(4.0);
+                        ui.add(egui::Label::new(RichText::new(prof["description"].as_str().unwrap_or(""))
+                            .font(sans(13.0)).color(p.text2)).wrap());
+                        ui.add_space(8.0);
+                        let n = opts.get("prozesse").and_then(|v| v.as_i64()).unwrap_or(0);
+                        let llm = if opts.get("sprachmodell.aktiv") == Some(&json!(true)) {
+                            format!("Sprachmodell {}", opts.get("sprachmodell.modell").and_then(|v| v.as_str()).unwrap_or(""))
+                        } else {
+                            "ohne Sprachmodell".into()
+                        };
+                        ui.label(RichText::new(format!("{n} Prozesse · {llm}")).font(sans(13.0)).color(p.text3));
+                        for h in prof["hints"].as_array().into_iter().flatten() {
+                            ui.add(egui::Label::new(RichText::new(h.as_str().unwrap_or("")).font(sans(13.0))
+                                .color(p.text3)).wrap());
+                        }
+                        ui.add_space(12.0);
+                        if active {
+                            ui.horizontal(|ui| {
+                                dot(ui, p.ok);
+                                ui.label(RichText::new("Aktiv").font(sans(14.0)).color(p.text2));
+                            });
+                        } else {
+                            let clicked = if name == recommended {
+                                primary(ui, p, "Übernehmen").clicked()
+                            } else {
+                                secondary(ui, p, "Übernehmen").clicked()
+                            };
+                            if clicked {
+                                self.send(json!({"cmd": "apply_profile", "name": name}));
+                                for (k, v) in &opts {
+                                    self.model.state.options.insert(k.clone(), v.clone());
+                                }
+                            }
+                        }
+                    }));
+            }
+        });
+        ui.add_space(8.0);
+
+        // KI-Modell
+        let models = hw.get("ki_modelle").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        let mut current = self.option_str("ki_modell");
+        if current.is_empty() {
+            current = models.first().and_then(|m| m["id"].as_str()).unwrap_or("").to_string();
+        }
+        let current_entry = models.iter().find(|m| m["id"] == current.as_str()).cloned();
+        let desc = current_entry.as_ref().map(|m| format!("{} · {}", m["languages"].as_str().unwrap_or(""),
+                                                           m["note"].as_str().unwrap_or(""))).unwrap_or_default();
+        setting_row(ui, p, "KI-Modell", &desc, |ui| {
+            let label = current_entry.as_ref().and_then(|m| m["name"].as_str()).unwrap_or(&current).to_string();
+            let mut picked: Option<String> = None;
+            let combo = egui::ComboBox::from_id_salt("ki_modell").selected_text(label).width(260.0).show_ui(ui, |ui| {
+                for m in &models {
+                    let id = m["id"].as_str().unwrap_or("");
+                    let size = m["size_mb"].as_f64().unwrap_or(0.0) / 1000.0;
+                    let text = format!("{} · {:.1} GB{}", m["name"].as_str().unwrap_or(id), size,
+                                       if m["installed"] == json!(true) { "" } else { " · nicht geladen" });
+                    if ui.selectable_label(id == current, text).clicked() {
+                        picked = Some(id.to_string());
+                    }
+                }
+            });
+            combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "KI-Modell"));
+            if let Some(id) = picked {
+                self.set_option("ki_modell", json!(id));
+            }
+            if let Some(m) = current_entry.as_ref().filter(|m| m["installed"] != json!(true)) {
+                let id = m["id"].as_str().unwrap_or("").to_string();
+                match self.model.downloads.get(&id).map(String::as_str) {
+                    Some("läuft") => {
+                        ui.add(egui::Spinner::new());
+                        ui.label(RichText::new("Wird geladen").font(sans(14.0)).color(p.text2));
+                    }
+                    _ => {
+                        let gb = m["size_mb"].as_f64().unwrap_or(0.0) / 1000.0;
+                        if secondary(ui, p, &format!("Herunterladen ({gb:.1} GB)")).clicked() {
+                            self.send(json!({"cmd": "download_model", "model": id}));
+                            self.model.downloads.insert(id, "läuft".into());
+                        }
+                    }
+                }
+            }
+        });
+
+        // Sprachmodell
+        setting_row(ui, p, "Lokales Sprachmodell", "Zweite Meinung über Ollama, nur auf diesem Rechner oder im Heimnetz", |ui| {
             self.choice(ui, p, "sprachmodell.aktiv", &[("true", "An"), ("false", "Aus")]);
         });
         if self.option_str("sprachmodell.aktiv") == "true" {
-            for (key, label) in [("sprachmodell.adresse", "Adresse"), ("sprachmodell.modell", "Modell")] {
-                let mut value = self.option_str(key);
+            let installed: Vec<String> = hw.get("hardware").and_then(|h| h["ollama_models"].as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+            let current = self.option_str("sprachmodell.modell");
+            if installed.is_empty() {
+                let mut value = current.clone();
                 let mut commit = false;
-                setting_row(ui, p, label, "", |ui| {
+                setting_row(ui, p, "Modell", "Kein laufendes Ollama gefunden. Name von Hand eintragen", |ui| {
                     let r = ui.add_sized(vec2(280.0, 36.0), egui::TextEdit::singleline(&mut value)
                         .margin(Margin::symmetric(10, 8)));
-                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, label));
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Modell"));
                     commit = r.lost_focus();
                 });
-                if value != self.option_str(key) {
-                    self.model.state.options.insert(key.to_string(), json!(value.clone()));
+                if value != current {
+                    self.model.state.options.insert("sprachmodell.modell".into(), json!(value.clone()));
                 }
                 if commit {
-                    self.send(json!({"cmd": "set_option", "key": key, "value": value}));
+                    self.send(json!({"cmd": "set_option", "key": "sprachmodell.modell", "value": value}));
                 }
+            } else {
+                setting_row(ui, p, "Modell", "In Ollama installierte Modelle", |ui| {
+                    let mut picked = None;
+                    let combo = egui::ComboBox::from_id_salt("llm").selected_text(&current).width(260.0)
+                        .show_ui(ui, |ui| {
+                            for m in &installed {
+                                if ui.selectable_label(*m == current, m).clicked() {
+                                    picked = Some(m.clone());
+                                }
+                            }
+                        });
+                    combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Sprachmodell"));
+                    if let Some(m) = picked {
+                        self.set_option("sprachmodell.modell", json!(m));
+                    }
+                });
+            }
+            let mut addr = self.option_str("sprachmodell.adresse");
+            let before = addr.clone();
+            let mut commit = false;
+            setting_row(ui, p, "Adresse", "", |ui| {
+                let r = ui.add_sized(vec2(280.0, 36.0), egui::TextEdit::singleline(&mut addr).margin(Margin::symmetric(10, 8)));
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Adresse"));
+                commit = r.lost_focus();
+            });
+            if addr != before {
+                self.model.state.options.insert("sprachmodell.adresse".into(), json!(addr.clone()));
+            }
+            if commit {
+                self.send(json!({"cmd": "set_option", "key": "sprachmodell.adresse", "value": addr}));
             }
         }
 
-        ui.add_space(32.0);
-        section(ui, p, "Leistung");
         setting_row(ui, p, "Prozessorkerne", "Wie viele Dokumente gleichzeitig gelesen werden. 0 heißt automatisch", |ui| {
             let mut n = self.model.state.options.get("prozesse").and_then(|v| v.as_i64()).unwrap_or(0);
-            let r = ui.add(egui::DragValue::new(&mut n).range(0..=64)
+            let r = ui.add(egui::DragValue::new(&mut n).range(0..=128)
                 .custom_formatter(|v, _| if v == 0.0 { "Automatisch".into() } else { format!("{v}") }));
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, "Prozessorkerne"));
             if r.changed() {
@@ -764,14 +936,6 @@ impl TacitaApp {
                 self.set_option("prozesse", json!(n));
             }
         });
-
-        ui.add_space(32.0);
-        section(ui, p, "Über");
-        let engine = self.model.version.clone().unwrap_or_else(|| "nicht verbunden".into());
-        ui.label(RichText::new(format!("Tacita {} · Engine {}", env!("CARGO_PKG_VERSION"), engine))
-            .font(sans(14.0)).color(p.text2));
-        ui.label(RichText::new("Alles läuft auf diesem Rechner. Eine Netzsperre blockiert Verbindungen nach außen.")
-            .font(sans(14.0)).color(p.text3));
     }
 
     fn texture(&mut self, ctx: &egui::Context, path: &str) -> Option<TextureHandle> {

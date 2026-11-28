@@ -16,6 +16,8 @@ pub enum Event {
     Stopped,
     State(Box<StateEv>),
     Error { message: String },
+    Hardware(serde_json::Map<String, serde_json::Value>),
+    Download { model: String, status: String, #[serde(default)] message: String },
     #[serde(other)]
     Unknown,
 }
@@ -106,6 +108,9 @@ pub struct Model {
     pub summary: Option<Summary>,
     pub error: Option<String>,
     pub stopped: bool,
+    pub hardware: Option<serde_json::Map<String, serde_json::Value>>,
+    /// Modell -> Status des Downloads ("läuft", "fertig", "fehler")
+    pub downloads: std::collections::HashMap<String, String>,
 }
 
 impl Model {
@@ -157,6 +162,13 @@ impl Model {
                 self.state = *s;
             }
             Event::Error { message } => self.error = Some(message),
+            Event::Hardware(h) => self.hardware = Some(h),
+            Event::Download { model, status, message } => {
+                if status == "fehler" {
+                    self.error = Some(format!("Download von {model} fehlgeschlagen: {message}"));
+                }
+                self.downloads.insert(model, status);
+            }
             Event::Unknown => {}
         }
     }
@@ -245,6 +257,9 @@ mod tests {
                        "boxes":[[0.1,0.2,0.3,0.4,"PATIENT"]]}"#);
         assert!(matches!(p, Event::Preview { ref boxes, .. } if boxes[0].4 == "PATIENT"));
         assert_eq!(ev(r#"{"event":"irgendwas_neues","x":1}"#), Event::Unknown);
+        assert!(matches!(ev(r#"{"event":"hardware","recommended":"sparsam","profiles":[]}"#),
+                         Event::Hardware(ref m) if m["recommended"] == "sparsam"));
+        assert!(matches!(ev(r#"{"event":"download","model":"a/b","status":"läuft"}"#), Event::Download { .. }));
         let s = ev(r#"{"event":"state","workspace":"/w","running":false,"inbox":3,"persons":[],
                        "terms":[{"text":"Dr. Wenzel","category":"PERSON"}],"exceptions":["Weserland"],
                        "suggestions":[],"questions":[{"text":"Rastede","category":"ORT","docs":4,

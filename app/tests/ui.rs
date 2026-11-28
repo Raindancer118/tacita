@@ -41,6 +41,18 @@ fn app(page: Page, dark: bool) -> TacitaApp {
         "options":{"datumsangaben":"behalten","organisationen":"schwaerzen","seltene_erkrankungen":"sehr_selten",
                    "ki_erkennung":true,"pruefung":"voll","prozesse":0,"sprachmodell.aktiv":false,
                    "sprachmodell.adresse":"http://127.0.0.1:11434","sprachmodell.modell":"qwen3:8b","ocr":"auto"}}"#), 0.0);
+    a.feed(ev(r#"{"event":"hardware","recommended":"leistung",
+        "hardware":{"summary":"16 Kerne · 31 GB Arbeitsspeicher · NVIDIA RTX 4070 (12 GB)","ollama_models":["qwen3:8b","qwen3:14b"]},
+        "profiles":[
+          {"name":"leistung","title":"Maximale Leistung","description":"Alle Kerne bis auf einen, größtes passendes Sprachmodell. Am schnellsten, braucht am meisten Strom.",
+           "options":{"prozesse":15,"ki_erkennung":true,"ki_modell":"urchade/gliner_multi_pii-v1","pruefung":"voll","sprachmodell.aktiv":true,"sprachmodell.modell":"qwen3:14b"},"hints":[]},
+          {"name":"ausgewogen","title":"Ausgewogen","description":"Halbe Kerne, mittleres Sprachmodell. Der Rechner bleibt nebenher gut benutzbar.",
+           "options":{"prozesse":8,"ki_erkennung":true,"ki_modell":"urchade/gliner_multi_pii-v1","pruefung":"voll","sprachmodell.aktiv":true,"sprachmodell.modell":"qwen3:8b"},"hints":[]},
+          {"name":"sparsam","title":"Energiesparend","description":"Ein Viertel der Kerne, kein Sprachmodell. Gut für Akkubetrieb oder Läufe über Nacht.",
+           "options":{"prozesse":4,"ki_erkennung":true,"ki_modell":"urchade/gliner_multi_pii-v1","pruefung":"voll","sprachmodell.aktiv":false},"hints":[]}],
+        "ki_modelle":[
+          {"id":"urchade/gliner_multi_pii-v1","name":"GLiNER Multi PII","size_mb":1160,"languages":"Deutsch, Englisch und 4 weitere","note":"Standard","installed":true},
+          {"id":"E3-JSI/gliner-multi-pii-domains-v1","name":"GLiNER Multi PII Domains","size_mb":2310,"languages":"Deutsch, Englisch und 7 weitere","note":"Größer","installed":false}]}"#), 0.0);
     a.feed(ev(r#"{"event":"phase","name":"schwaerzen","total":6000}"#), -3600.0);
     for (doc, status) in [("2023/Briefe/Entlassbrief_KH.pdf", "OK"), ("2024/Rechnungen/RE_2024_118.pdf", "OK"),
                           ("2025/Befunde/Labor_0412.pdf", "PRÜFEN"), ("2025/Befunde/MRT_Knie.pdf", "OK")] {
@@ -57,7 +69,11 @@ fn app(page: Page, dark: bool) -> TacitaApp {
 }
 
 fn harness(a: TacitaApp) -> Harness<'static, TacitaApp> {
-    let mut builder = Harness::builder().with_size(egui::vec2(1440.0, 920.0)).with_pixels_per_point(1.0);
+    harness_sized(a, 920.0)
+}
+
+fn harness_sized(a: TacitaApp, height: f32) -> Harness<'static, TacitaApp> {
+    let mut builder = Harness::builder().with_size(egui::vec2(1440.0, height)).with_pixels_per_point(1.0);
     if std::env::var("TACITA_VORSCHAU").is_ok() {
         builder = builder.wgpu(); // Bilder nur bei Bedarf, CI-Runner haben oft keine GPU
     }
@@ -128,7 +144,8 @@ fn navigation_and_stop() {
 
 #[test]
 fn settings_change_theme_and_options() {
-    let mut h = harness(app(Page::Einstellungen, true));
+    let mut h = harness_sized(app(Page::Einstellungen, true), 2200.0);
+    save(&mut h, "einstellungen-ganz");
     h.get_by_label("Hell").click();
     h.run_steps(3);
     assert!(!h.state().dark, "Hell ist sofort aktiv");
@@ -136,6 +153,7 @@ fn settings_change_theme_and_options() {
     h.run_steps(2);
     assert!(h.state().outbox.iter().any(|c| c["cmd"] == "set_option" && c["key"] == "datumsangaben"
         && c["value"] == "schwaerzen"), "{:?}", h.state().outbox);
-    h.get_by_label("Einstellungen").click();
-    h.run_steps(1);
+    h.get_all_by_label("Übernehmen").next().unwrap().click();
+    h.run_steps(2);
+    assert!(h.state().outbox.iter().any(|c| c["cmd"] == "apply_profile"), "{:?}", h.state().outbox);
 }
