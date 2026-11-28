@@ -1,0 +1,123 @@
+//! Oberfläche ohne Engine: Ereignisse werden eingespielt, Klicks geprüft, Vorschaubilder gerendert.
+//! TARNKAPPE_VORSCHAU=<ordner> speichert die Bilder als PNG.
+
+use std::path::PathBuf;
+
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use tarnkappe_app::app::{Page, TarnkappeApp};
+use tarnkappe_app::model::Event;
+
+fn fixtures() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
+}
+
+fn ev(json: &str) -> Event {
+    serde_json::from_str(json).unwrap()
+}
+
+fn app(page: Page, dark: bool) -> TarnkappeApp {
+    let mut a = TarnkappeApp::detached(PathBuf::from("/home/tom/Dokumente/Tarnkappe"), dark)
+        .with_image_base(fixtures());
+    a.page = page;
+    a.feed(ev(r#"{"event":"ready","version":"0.1.0"}"#), 0.0);
+    a.feed(ev(r#"{"event":"state","workspace":"/w","running":false,"inbox":6000,"persons":[],
+        "terms":[{"text":"Praxis am Markt","category":"ORGANISATION"},{"text":"Dr. Kurt Wenzel","category":"PERSON"},
+                 {"text":"Kreiskrankenhaus Ammerland","category":"ORGANISATION"}],
+        "exceptions":["Weserland","Rastede"],"suggestions":[],
+        "questions":[
+          {"text":"Gesundheitszentrum Rastede","category":"ORGANISATION","docs":14,"doc":"a.pdf",
+           "context":"Physiotherapie bei Jens Kowalczyk im »Gesundheitszentrum Rastede« zweimal wöchentlich"},
+          {"text":"Hendlbein","category":"PERSON","docs":3,"doc":"b.pdf",
+           "context":"… Befund vidiert von »Hendlbein« H., Oberarzt der Radiologie …"},
+          {"text":"Opfing","category":"ORT","docs":1,"doc":"c.pdf",
+           "context":"wohnhaft in »Opfing«, verheiratet, zwei Kinder"}],
+        "documents":[
+          {"doc":"2025/Befunde/Labor_0412.pdf","out":"2025/Befunde/Labor_0412","status":"PRÜFEN",
+           "reasons":["Seite 2: viele unsichere Wörter (38 %), evtl. Handschrift"]},
+          {"doc":"2024/Fotos/IMG_2231.jpg","out":"2024/Fotos/IMG_2231","status":"PRÜFEN",
+           "reasons":["Seite 1: kaum lesbarer Text (Foto, Handschrift oder schlechter Scan)"]},
+          {"doc":"2023/Briefe/Entlassbrief_KH.pdf","out":"2023/Briefe/Entlassbrief_KH","status":"OK","reasons":[]}]}"#), 0.0);
+    a.feed(ev(r#"{"event":"phase","name":"schwaerzen","total":6000}"#), -3600.0);
+    for (doc, status) in [("2023/Briefe/Entlassbrief_KH.pdf", "OK"), ("2024/Rechnungen/RE_2024_118.pdf", "OK"),
+                          ("2025/Befunde/Labor_0412.pdf", "PRÜFEN"), ("2025/Befunde/MRT_Knie.pdf", "OK")] {
+        a.feed(ev(&format!(r#"{{"event":"doc_done","doc":"{doc}","status":"{status}","reasons":[],"out":""}}"#)), 0.0);
+    }
+    a.feed(ev(r#"{"event":"progress","phase":"schwaerzen","done":1204,"total":6000,
+                 "doc":"2025/Befunde/Arztbrief_Klinikum.pdf"}"#), 0.0);
+    let preview = std::fs::read_to_string(fixtures().join("preview.json")).unwrap();
+    let mut pv: serde_json::Value = serde_json::from_str(&preview).unwrap();
+    pv["doc"] = "2025/Befunde/Arztbrief_Klinikum.pdf".into();
+    a.feed(serde_json::from_value(pv).unwrap(), -10.0); // Balken schon fertig gezogen
+    a.feed(ev(r#"{"event":"doc_done","doc":"2025/Befunde/Arztbrief_Klinikum.pdf","status":"OK","reasons":[],"out":""}"#), 0.0);
+    a
+}
+
+fn harness(a: TarnkappeApp) -> Harness<'static, TarnkappeApp> {
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1280.0, 820.0))
+        .with_pixels_per_point(1.0)
+        .wgpu()
+        .build_ui_state(|ui, app: &mut TarnkappeApp| app.show(ui), a);
+    h.run_steps(3);
+    h
+}
+
+fn save(h: &mut Harness<'static, TarnkappeApp>, name: &str) {
+    let img = h.render().expect("Rendern fehlgeschlagen");
+    if let Ok(dir) = std::env::var("TARNKAPPE_VORSCHAU") {
+        std::fs::create_dir_all(&dir).unwrap();
+        img.save(PathBuf::from(dir).join(format!("{name}.png"))).unwrap();
+    }
+}
+
+#[test]
+fn renders_all_pages_in_both_themes() {
+    for (page, name) in [(Page::Live, "live"), (Page::Fragen, "rueckfragen"), (Page::Begriffe, "begriffe"),
+                         (Page::Pruefliste, "pruefliste")] {
+        for dark in [true, false] {
+            let mut h = harness(app(page, dark));
+            save(&mut h, &format!("{name}-{}", if dark { "dunkel" } else { "hell" }));
+        }
+    }
+}
+
+#[test]
+fn answering_a_question_sends_it_to_the_engine() {
+    let mut a = app(Page::Fragen, true);
+    a.feed(ev(r#"{"event":"done","summary":{"ok":5871,"pruefen":112,"fehler":0,"fragen":3}}"#), 0.0);
+    let mut h = harness(a);
+    h.get_all_by_label("Nicht schwärzen").next().unwrap().click();
+    h.run_steps(2);
+    let sent = &h.state().outbox;
+    assert!(sent.iter().any(|c| c["cmd"] == "answer" && c["decision"] == "behalten"
+        && c["text"] == "Gesundheitszentrum Rastede"), "{sent:?}");
+    assert_eq!(h.state().model.state.questions.len(), 2);
+    h.get_by_label("Antworten anwenden").click();
+    h.run_steps(2);
+    assert!(h.state().outbox.iter().any(|c| c["cmd"] == "start"));
+}
+
+#[test]
+fn adding_a_term() {
+    let mut h = harness(app(Page::Begriffe, false));
+    h.get_by_role(egui::accesskit::Role::TextInput).click();
+    h.run_steps(2);
+    h.get_by_role(egui::accesskit::Role::TextInput).type_text("Hausarztpraxis Dr. Sommer");
+    h.run_steps(2);
+    h.get_by_label("Begriff hinzufügen").click();
+    h.run_steps(2);
+    let sent = &h.state().outbox;
+    assert!(sent.iter().any(|c| c["cmd"] == "add_term" && c["text"] == "Hausarztpraxis Dr. Sommer"), "{sent:?}");
+}
+
+#[test]
+fn navigation_and_stop() {
+    let mut h = harness(app(Page::Live, true));
+    h.get_by_label("Anhalten").click();
+    h.run_steps(2);
+    assert!(h.state().outbox.iter().any(|c| c["cmd"] == "stop"));
+    h.get_by_label("Prüfliste").click();
+    h.run_steps(2);
+    assert_eq!(h.state().page, Page::Pruefliste);
+}
