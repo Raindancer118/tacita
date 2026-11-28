@@ -18,8 +18,13 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          choco install tesseract -y --no-progress
+          # Chocolatey installiert gelegentlich nichts ("0/0 packages"), daher mehrere Versuche
           $td = "C:\Program Files\Tesseract-OCR\tessdata"
+          for ($i = 1; $i -le 3 -and -not (Test-Path $td); $i++) {
+            choco install tesseract -y --no-progress --force
+            if (-not (Test-Path $td)) { Start-Sleep -Seconds 20 }
+          }
+          if (-not (Test-Path $td)) { throw "Tesseract wurde nicht installiert" }
           Invoke-WebRequest "https://github.com/tesseract-ocr/tessdata_fast/raw/main/deu.traineddata" -OutFile "$td\deu.traineddata"
           echo "C:\Program Files\Tesseract-OCR" >> $env:GITHUB_PATH
       - name: Installieren
