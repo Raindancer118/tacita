@@ -79,7 +79,7 @@ def test_placeholders_are_consistent_across_documents(corpus: Path):
 
 def test_report_and_suggestions_are_written(corpus: Path):
     result = run(corpus)
-    rows = list(csv.DictReader((corpus / "bericht.csv").open(encoding="utf-8")))
+    rows = list(csv.DictReader((corpus / "bericht.csv").open(encoding="utf-8-sig")))
     assert len(rows) == len(result.documents)
     assert all(r["status"] in {"OK", "PRÜFEN"} for r in rows), rows
     assert (corpus / "bericht.html").exists()

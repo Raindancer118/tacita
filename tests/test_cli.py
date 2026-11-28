@@ -37,7 +37,7 @@ def test_terms_and_exceptions_via_cli(workspace):
 def test_accepting_and_rejecting_suggestions(workspace):
     make_digital(workspace / "Eingang" / "brief.pdf", ARZTBRIEF)
     assert main(["start", str(workspace)]) == 0
-    rows = list(csv.DictReader((workspace / "vorschlaege.csv").open(encoding="utf-8")))
+    rows = list(csv.DictReader((workspace / "vorschlaege.csv").open(encoding="utf-8-sig")))
     hoffmann = next(r for r in rows if "Hoffmann" in r["text"])
     weserland = next(r for r in rows if "Weserland" in r["text"])
     main(["vorschlaege", str(workspace), "--schwaerzen", hoffmann["nr"], "--nie", weserland["nr"]])

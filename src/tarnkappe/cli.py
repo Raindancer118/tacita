@@ -39,9 +39,15 @@ def cmd_einrichten(a):
 
 
 def cmd_start(a):
+    from .ner import NerUnavailable
+    from .ocr import OcrMissing
     from .pipeline import run
     ws = _require(_ws(a.ordner))
-    result = run(ws, progress=print)
+    try:
+        result = run(ws, progress=print)
+    except (NerUnavailable, OcrMissing) as e:
+        print(f"Abgebrochen: {e}")
+        return 2
     review = [d for d in result.documents if d.status != "OK"]
     open_suggestions = sum(1 for s in result.suggestions if s.status == "vorschlag")
     if open_suggestions:

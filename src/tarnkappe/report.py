@@ -31,7 +31,7 @@ def _link(path: Path, base: Path, text: str) -> str:
 
 def write_report(s: Settings, docs, skipped: list[str]):
     ws = s.workspace
-    with (ws / "bericht.csv").open("w", encoding="utf-8", newline="") as f:
+    with (ws / "bericht.csv").open("w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f)
         w.writerow(["datei", "ausgabe", "status", "gruende", "hinweise", "seiten", "ocr_seiten", "funde",
                     "nachgeschwaerzt"])
@@ -67,7 +67,7 @@ Originaldateinamen und bleibt auf diesem Rechner.</p>
 
 
 def write_suggestions(s: Settings, suggestions):
-    with (s.workspace / "vorschlaege.csv").open("w", encoding="utf-8", newline="") as f:
+    with (s.workspace / "vorschlaege.csv").open("w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f)
         w.writerow(["nr", "status", "kategorie", "text", "dokumente", "quelle", "sicherheit"])
         for g in suggestions:
@@ -78,5 +78,5 @@ def read_suggestions(ws: Path) -> list[dict]:
     path = ws / "vorschlaege.csv"
     if not path.exists():
         return []
-    with path.open(encoding="utf-8") as f:
+    with path.open(encoding="utf-8-sig") as f:
         return list(csv.DictReader(f))

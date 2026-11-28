@@ -1,0 +1,27 @@
+name: Tests
+on: [push, pull_request]
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Tesseract (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y tesseract-ocr tesseract-ocr-deu
+      - name: Tesseract (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install tesseract -y --no-progress
+          $td = "C:\Program Files\Tesseract-OCR\tessdata"
+          Invoke-WebRequest "https://github.com/tesseract-ocr/tessdata_fast/raw/main/deu.traineddata" -OutFile "$td\deu.traineddata"
+          echo "C:\Program Files\Tesseract-OCR" >> $env:GITHUB_PATH
+      - name: Installieren
+        run: uv venv --python 3.12 && uv pip install -e ".[dev]"
+      - name: Tests (ohne KI-Modell, die KI-Tests werden übersprungen)
+        run: uv run --no-sync pytest -q -p no:cacheprovider
