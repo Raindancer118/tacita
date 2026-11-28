@@ -6,13 +6,13 @@ import sys
 import pytest
 
 from conftest import ARZTBRIEF, make_digital
-from tarnkappe.cli import main
-from tarnkappe.config import load_settings
+from tacita.cli import main
+from tacita.config import load_settings
 
 
 def test_startup_smoke(tmp_path):
     """Startet das installierte Programm wie ein Nutzer: Hilfe, Einrichten, Lauf auf leerem Eingang."""
-    exe = [sys.executable, "-m", "tarnkappe.cli"]
+    exe = [sys.executable, "-m", "tacita.cli"]
     assert subprocess.run(exe + ["--help"], capture_output=True).returncode == 0
     ws = tmp_path / "ws"
     assert subprocess.run(exe + ["einrichten", str(ws)], capture_output=True).returncode == 0
@@ -50,7 +50,7 @@ def test_accepting_and_rejecting_suggestions(workspace):
 
 
 def test_network_guard_blocks_internet_but_allows_localhost():
-    from tarnkappe import netguard
+    from tacita import netguard
     netguard.install()
     with pytest.raises(ConnectionRefusedError, match="Netzsperre"):
         socket.create_connection(("1.1.1.1", 443), timeout=2)
@@ -63,8 +63,8 @@ def test_network_guard_blocks_internet_but_allows_localhost():
 
 
 def test_windows_starters_are_created(tmp_path):
-    from tarnkappe.config import init_workspace
+    from tacita.config import init_workspace
     ws = init_workspace(tmp_path / "w", windows=True)
     bat = (ws / "1 Schwaerzen starten.bat").read_bytes()
-    assert b'tarnkappe start "%~dp0."\r\n' in bat and bat.startswith(b"@echo off\r\n")
+    assert b'tacita start "%~dp0."\r\n' in bat and bat.startswith(b"@echo off\r\n")
     assert not list((init_workspace(tmp_path / "l", windows=False)).glob("*.bat"))

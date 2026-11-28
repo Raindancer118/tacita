@@ -129,7 +129,7 @@ def _variants(name: str) -> set[str]:
 
 
 def _rows():
-    text = resources.files("tarnkappe").joinpath("data/seltene_erkrankungen.tsv").read_text(encoding="utf-8")
+    text = resources.files("tacita").joinpath("data/seltene_erkrankungen.tsv").read_text(encoding="utf-8")
     for line in text.splitlines():
         if line and not line.startswith("#"):
             code, rank, kind, value = line.split("\t", 3)

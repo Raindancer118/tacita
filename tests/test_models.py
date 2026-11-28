@@ -6,7 +6,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import pytest
 
 from conftest import make_digital
-from tarnkappe.pipeline import run
+from tacita.pipeline import run
 
 BRIEF = """\
 Sehr geehrte Kollegen,
@@ -19,14 +19,14 @@ Diagnose: Morbus Parkinson, Diabetes mellitus Typ 2.
 
 def _model_available():
     try:
-        from tarnkappe.ner import NerModel
+        from tacita.ner import NerModel
         NerModel("urchade/gliner_multi_pii-v1")
         return True
     except Exception:
         return False
 
 
-@pytest.mark.skipif(not _model_available(), reason="KI-Modell nicht geladen (tarnkappe modell-laden)")
+@pytest.mark.skipif(not _model_available(), reason="KI-Modell nicht geladen (tacita modell-laden)")
 def test_ki_finds_names_without_any_rule(workspace):
     cfg = (workspace / "einstellungen.yaml").read_text(encoding="utf-8").replace("ki_erkennung: false",
                                                                                  "ki_erkennung: true")
@@ -77,7 +77,7 @@ def test_local_llm_suggestions_are_applied_fuzzy(workspace):
 
 
 def test_llm_must_be_local():
-    from tarnkappe.llm import LlmError, check_endpoint
+    from tacita.llm import LlmError, check_endpoint
     check_endpoint("http://127.0.0.1:11434")
     check_endpoint("http://192.168.1.20:11434")
     with pytest.raises(LlmError):

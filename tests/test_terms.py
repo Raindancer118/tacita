@@ -1,6 +1,6 @@
 import pytest
 
-from tarnkappe.terms import Term, TermMatcher
+from tacita.terms import Term, TermMatcher
 
 
 def hits(matcher, text):
@@ -65,7 +65,7 @@ def test_digits_inside_text_terms_must_match_exactly():
 
 
 def test_eponym_combinations_count_as_exceptions():
-    from tarnkappe.textnorm import is_exception
+    from tacita.textnorm import is_exception
     ex = frozenset({"parkinson", "hashimoto", "weserland"})
     assert is_exception("Morbus Parkinson", ex)
     assert is_exception("Hashimoto-Thyreoiditis", ex)

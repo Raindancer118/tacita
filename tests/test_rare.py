@@ -1,6 +1,6 @@
 from conftest import make_digital
-from tarnkappe.pipeline import run
-from tarnkappe.rare import matcher
+from tacita.pipeline import run
+from tacita.rare import matcher
 
 
 def hits(text, level="sehr_selten"):

@@ -118,7 +118,7 @@ def make_photo(path: Path, text: str) -> Path:
 
 @pytest.fixture
 def workspace(tmp_path: Path) -> Path:
-    from tarnkappe.config import init_workspace
+    from tacita.config import init_workspace
 
     ws = tmp_path / "arbeit"
     init_workspace(ws)

@@ -12,12 +12,12 @@ import yaml
 from .terms import Term
 from .textnorm import plain
 
-EINGANG, AUSGANG, INTERN = "Eingang", "Ausgang", ".tarnkappe"
+EINGANG, AUSGANG, INTERN = "Eingang", "Ausgang", ".tacita"
 
 KATEGORIEN = {"PERSON", "ORGANISATION", "ADRESSE", "ORT", "KENNUMMER", "TELEFON", "EMAIL", "BEGRIFF", "DATUM"}
 
 VORLAGE_EINSTELLUNGEN = """\
-# Tarnkappe – Einstellungen
+# Tacita – Einstellungen
 #
 # Personen, deren Daten in JEDEM Dokument geschwärzt werden, auch mit Tipp- und OCR-Fehlern.
 # Die Rolle wird zum Platzhalter: aus "Hans Muster" wird [PATIENT], aus seiner Adresse [PATIENT_ADRESSE].
@@ -113,8 +113,8 @@ DEFAULTS = {
 
 # Doppelklick-Starter für Windows. "%~dp0." statt "%~dp0", weil ein Backslash vor dem Anführungszeichen es maskiert.
 WINDOWS_STARTER = {
-    "1 Schwaerzen starten.bat": 'tarnkappe start "%~dp0."\r\nif exist "%~dp0bericht.html" start "" "%~dp0bericht.html"',
-    "2 Vorschlaege pruefen.bat": 'tarnkappe vorschlaege "%~dp0."',
+    "1 Schwaerzen starten.bat": 'tacita start "%~dp0."\r\nif exist "%~dp0bericht.html" start "" "%~dp0bericht.html"',
+    "2 Vorschlaege pruefen.bat": 'tacita vorschlaege "%~dp0."',
     "3 Einstellungen bearbeiten.bat": 'notepad "%~dp0einstellungen.yaml"',
 }
 
@@ -173,7 +173,7 @@ def parse_term_line(line: str) -> Term:
 
 
 def builtin_exceptions() -> list[str]:
-    text = resources.files("tarnkappe").joinpath("data/medizin_ausnahmen.txt").read_text(encoding="utf-8")
+    text = resources.files("tacita").joinpath("data/medizin_ausnahmen.txt").read_text(encoding="utf-8")
     return [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.startswith("#")]
 
 

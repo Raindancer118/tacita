@@ -5,8 +5,8 @@ import pymupdf
 import pytest
 
 from conftest import ARZTBRIEF, BLEIBT, GEHEIM, RECHNUNG, make_digital, make_photo, make_scan
-from tarnkappe.ocr import ocr_pixmap
-from tarnkappe.pipeline import run
+from tacita.ocr import ocr_pixmap
+from tacita.pipeline import run
 
 
 def visible_text(pdf: Path) -> str:

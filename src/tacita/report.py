@@ -52,7 +52,7 @@ def write_report(s: Settings, docs, skipped: list[str]):
                     f'</td><td>{out}</td><td><ul>{notes}</ul></td><td>{d.findings}</td></tr>')
     skipped_html = "".join(f"<li>{html.escape(r)}</li>" for r in skipped)
     page = f"""<!doctype html><html lang="de"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Tarnkappe – Bericht</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Tacita – Bericht</title>
 <style>{CSS}</style></head><body><main>
 <h1>Schwärzungsbericht</h1><p class="sub">Stand {datetime.now():%d.%m.%Y %H:%M} · Dieser Bericht enthält
 Originaldateinamen und bleibt auf diesem Rechner.</p>

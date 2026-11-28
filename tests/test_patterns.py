@@ -1,6 +1,6 @@
 import pytest
 
-from tarnkappe.patterns import find_patterns
+from tacita.patterns import find_patterns
 
 
 def found(text):

@@ -1,4 +1,4 @@
-"""Baut src/tarnkappe/data/seltene_erkrankungen.tsv aus Orphadata (CC BY 4.0, https://www.orphadata.com).
+"""Baut src/tacita/data/seltene_erkrankungen.tsv aus Orphadata (CC BY 4.0, https://www.orphadata.com).
 
     python scripts/orphanet_build.py <ordner mit de_product1.xml, en_product1.xml, en_product9_prev.xml>
 
@@ -14,7 +14,7 @@ from pathlib import Path
 KLASSEN = {"<1 / 1 000 000": 1, "1-9 / 1 000 000": 2, "1-9 / 100 000": 3, "1-5 / 10 000": 4, "6-9 / 10 000": 5,
            ">1 / 1000": 6}
 REGIONEN = {"Worldwide", "Europe", "Germany", "Austria", "Switzerland"}
-ZIEL = Path(__file__).resolve().parents[1] / "src" / "tarnkappe" / "data" / "seltene_erkrankungen.tsv"
+ZIEL = Path(__file__).resolve().parents[1] / "src" / "tacita" / "data" / "seltene_erkrankungen.tsv"
 
 
 def disorders(path: Path):

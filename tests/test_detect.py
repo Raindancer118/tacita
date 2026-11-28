@@ -1,7 +1,7 @@
-from tarnkappe.config import builtin_exceptions
-from tarnkappe.detect import cue_findings
-from tarnkappe.ocr import Word
-from tarnkappe.textnorm import plain
+from tacita.config import builtin_exceptions
+from tacita.detect import cue_findings
+from tacita.ocr import Word
+from tacita.textnorm import plain
 
 EX = frozenset(plain(x) for x in builtin_exceptions())
 
@@ -71,7 +71,7 @@ def test_english_cues():
 
 
 def test_person_spans_are_trimmed_to_the_name():
-    from tarnkappe.detect import trim_entity
+    from tacita.detect import trim_entity
     assert trim_entity("Frau Kollegin Weigel", "PERSON") == "Weigel"
     assert trim_entity("Frau Kollegin", "PERSON") == ""
     assert trim_entity("Die Patientin", "PERSON") == ""

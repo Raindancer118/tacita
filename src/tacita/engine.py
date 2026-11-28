@@ -1,6 +1,6 @@
 """Engine für den Rust-Client: JSON-Zeilen über stdin (Befehle) und stdout (Ereignisse). Kein Netzwerk.
 
-    python -m tarnkappe.engine <arbeitsordner>
+    python -m tacita.engine <arbeitsordner>
 
 Befehle: start, stop, state, add_term(text, category), remove_term(text), add_exception(text),
 remove_exception(text), answer(text, category, decision=schwaerzen|behalten), quit
@@ -126,7 +126,7 @@ class Engine:
 
 def main(argv=None):
     argv = argv if argv is not None else sys.argv[1:]
-    ws = Path(argv[0] if argv else os.environ.get("TARNKAPPE_ORDNER", ".")).resolve()
+    ws = Path(argv[0] if argv else os.environ.get("TACITA_ORDNER", ".")).resolve()
     # Das Protokoll bekommt einen eigenen Kanal. Alles, was Bibliotheken auf stdout schreiben, geht nach stderr.
     proto = os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8", buffering=1)
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())

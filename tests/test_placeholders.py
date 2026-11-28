@@ -1,4 +1,4 @@
-from tarnkappe.placeholders import Registry
+from tacita.placeholders import Registry
 
 
 def test_labels_are_stable_and_merge_ocr_variants(tmp_path):

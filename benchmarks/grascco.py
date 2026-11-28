@@ -4,7 +4,7 @@ Quelle: Modersohn et al., MultiGraSCCo, https://zenodo.org/records/18847836
 
     python benchmarks/grascco.py <MultiGraSCCo_annotations.zip> --sprache German [--scan] [--ki] [--limit 20]
 
-Jeder Brief wird als PDF (bzw. als Bild-Scan ohne Textebene) erzeugt, durch Tarnkappe geschickt, und die
+Jeder Brief wird als PDF (bzw. als Bild-Scan ohne Textebene) erzeugt, durch Tacita geschickt, und die
 Textausgabe wird gegen die Annotationen geprüft. Ein Fund gilt als durchgerutscht, wenn eines seiner
 Wörter noch in der Ausgabe steht.
 """
@@ -23,8 +23,8 @@ from pathlib import Path
 
 import pymupdf
 
-from tarnkappe.config import init_workspace
-from tarnkappe.pipeline import run
+from tacita.config import init_workspace
+from tacita.pipeline import run
 
 MUSS = {"NAME_PATIENT", "NAME_DOCTOR", "NAME_RELATIVE", "NAME_EXT", "NAME_USERNAME", "LOCATION_STREET",
         "LOCATION_ZIP", "LOCATION_CITY", "LOCATION_HOSPITAL", "LOCATION_ORGANIZATION", "ID", "CONTACT_PHONE",

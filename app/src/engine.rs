@@ -1,4 +1,4 @@
-//! Startet die Python-Engine (`tarnkappe engine <ordner>`) und spricht JSON-Zeilen über stdin/stdout.
+//! Startet die Python-Engine (`tacita engine <ordner>`) und spricht JSON-Zeilen über stdin/stdout.
 //! Kein Netzwerk: die Engine ist ein Kindprozess.
 
 use std::io::{BufRead, BufReader, Write};
@@ -27,7 +27,7 @@ impl Engine {
             cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: kein Konsolenfenster
         }
         let mut child = cmd.spawn().map_err(|e| {
-            format!("Die Tarnkappe-Engine konnte nicht gestartet werden ({}): {e}", program.display())
+            format!("Die Tacita-Engine konnte nicht gestartet werden ({}): {e}", program.display())
         })?;
         let stdin = child.stdin.take().ok_or("Kein Kanal zur Engine")?;
         let stdout = child.stdout.take().ok_or("Kein Kanal von der Engine")?;
@@ -68,16 +68,16 @@ impl Drop for Engine {
     }
 }
 
-/// TARNKAPPE_ENGINE (Programm) und TARNKAPPE_ENGINE_ARGS (Vorab-Argumente) überschreiben die Suche,
-/// sonst `tarnkappe` aus PATH oder dem uv-Tool-Ordner.
+/// TACITA_ENGINE (Programm) und TACITA_ENGINE_ARGS (Vorab-Argumente) überschreiben die Suche,
+/// sonst `tacita` aus PATH oder dem uv-Tool-Ordner.
 fn engine_command() -> (PathBuf, Vec<String>) {
-    if let Ok(p) = std::env::var("TARNKAPPE_ENGINE") {
-        let args = std::env::var("TARNKAPPE_ENGINE_ARGS")
+    if let Ok(p) = std::env::var("TACITA_ENGINE") {
+        let args = std::env::var("TACITA_ENGINE_ARGS")
             .map(|a| a.split_whitespace().map(String::from).collect())
             .unwrap_or_default();
         return (PathBuf::from(p), args);
     }
-    let exe = if cfg!(windows) { "tarnkappe.exe" } else { "tarnkappe" };
+    let exe = if cfg!(windows) { "tacita.exe" } else { "tacita" };
     let mut candidates: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).map(|d| d.join(exe)).collect())
         .unwrap_or_default();

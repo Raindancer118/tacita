@@ -32,12 +32,12 @@ class NerModel:
             hf_logging.set_verbosity_error()
             from gliner import GLiNER
         except ImportError as e:
-            raise NerUnavailable("KI-Erkennung ist nicht installiert (pip install 'tarnkappe[ner]').") from e
+            raise NerUnavailable("KI-Erkennung ist nicht installiert (pip install 'tacita[ner]').") from e
         try:
             self.model = GLiNER.from_pretrained(model_name, local_files_only=True)
         except Exception as e:
             raise NerUnavailable(f"KI-Modell {model_name} ist nicht heruntergeladen. Einmalig mit Internet: "
-                                 f"'tarnkappe modell-laden'.") from e
+                                 f"'tacita modell-laden'.") from e
         self.model_name = model_name
 
     def entities(self, text: str, threshold: float) -> list[tuple[int, int, str, float]]:

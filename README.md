@@ -1,4 +1,4 @@
-# Tarnkappe
+# Tacita
 
 Schwärzt Arztbriefe, Befunde und Rechnungen (PDF, Scans, Fotos) automatisch, damit sie in KI-Systeme dürfen. Läuft komplett lokal: eine Netzsperre blockiert jede Verbindung außerhalb von Rechner und Heimnetz.
 
@@ -8,15 +8,15 @@ Ergebnis je Dokument im Ordner `Ausgang`:
 
 ## Installation
 
-Windows: `powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1` (installiert Tesseract mit Deutsch, Python über uv, das KI-Modell und legt `Dokumente\Tarnkappe` an).
+Windows: `powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1` (installiert Tesseract mit Deutsch, Python über uv, das KI-Modell und legt `Dokumente\Tacita` an).
 Linux: Tesseract mit Deutsch über die Paketverwaltung, dann `scripts/install-linux.sh`.
 
 ## Benutzung
 
 1. `einstellungen.yaml`: Name, Geburtsdatum, Adresse, Versichertennummer usw. der betroffenen Personen eintragen.
-2. Dokumente nach `Eingang` kopieren (Unterordner erlaubt), dann `tarnkappe start` bzw. unter Windows `1 Schwaerzen starten.bat`.
+2. Dokumente nach `Eingang` kopieren (Unterordner erlaubt), dann `tacita start` bzw. unter Windows `1 Schwaerzen starten.bat`.
 3. `bericht.html` zeigt, welche Dokumente ein Mensch ansehen sollte (schlecht lesbar, Handschrift, Reste nach der Gegenprüfung).
-4. `tarnkappe vorschlaege`: unsichere Funde übernehmen oder ablehnen. Eigene Begriffe: `begriffe.txt` oder `tarnkappe begriff "Text"`. Nie schwärzen: `ausnahmen.txt`.
+4. `tacita vorschlaege`: unsichere Funde übernehmen oder ablehnen. Eigene Begriffe: `begriffe.txt` oder `tacita begriff "Text"`. Nie schwärzen: `ausnahmen.txt`.
 
 Ein zweiter Lauf geht schnell: OCR und KI sind zwischengespeichert, neu geschrieben werden nur Dokumente, deren Schwärzung sich ändert.
 

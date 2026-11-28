@@ -1,4 +1,4 @@
-"""Regression gegen MultiGraSCCo. Läuft nur, wenn TARNKAPPE_GRASCCO auf MultiGraSCCo_annotations.zip zeigt."""
+"""Regression gegen MultiGraSCCo. Läuft nur, wenn TACITA_GRASCCO auf MultiGraSCCo_annotations.zip zeigt."""
 import os
 import subprocess
 import sys
@@ -6,11 +6,11 @@ from pathlib import Path
 
 import pytest
 
-ZIP = os.environ.get("TARNKAPPE_GRASCCO")
+ZIP = os.environ.get("TACITA_GRASCCO")
 MINDEST = {"German": 0.92, "English": 0.89}
 
 
-@pytest.mark.skipif(not ZIP, reason="TARNKAPPE_GRASCCO nicht gesetzt")
+@pytest.mark.skipif(not ZIP, reason="TACITA_GRASCCO nicht gesetzt")
 @pytest.mark.parametrize("sprache", ["German", "English"])
 def test_grascco_recall(sprache):
     script = Path(__file__).parents[1] / "benchmarks" / "grascco.py"

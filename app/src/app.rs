@@ -34,7 +34,7 @@ const KATEGORIEN: [(&str, &str); 6] = [
     ("ORT", "Ort"), ("KENNUMMER", "Kennnummer"),
 ];
 
-pub struct TarnkappeApp {
+pub struct TacitaApp {
     pub model: Model,
     pub page: Page,
     pub dark: bool,
@@ -53,7 +53,7 @@ pub struct TarnkappeApp {
     fonts_ready: bool,
 }
 
-impl TarnkappeApp {
+impl TacitaApp {
     /// Echte App: Konfiguration laden und Engine starten.
     pub fn new(ctx: &egui::Context) -> Self {
         let cfg = load_config();
@@ -201,7 +201,7 @@ impl TarnkappeApp {
             let (r, _) = ui.allocate_exact_size(vec2(18.0, 8.0), Sense::hover());
             ui.painter().rect_filled(r, CornerRadius::same(1), p.text1);
             ui.add_space(2.0);
-            ui.label(RichText::new("Tarnkappe").font(strong(18.0)).color(p.text1));
+            ui.label(RichText::new("Tacita").font(strong(18.0)).color(p.text1));
         });
         ui.add_space(28.0);
         let fragen = self.model.open_questions();
@@ -365,7 +365,7 @@ impl TarnkappeApp {
         ui.label(RichText::new(format!("Eingang: {} Dokumente", thousands(n))).font(strong(33.0)).color(p.text1));
         ui.add_space(12.0);
         ui.label(RichText::new(
-            "Tarnkappe liest jedes Dokument, schwärzt Namen, Adressen, Nummern und sehr seltene Erkrankungen \
+            "Tacita liest jedes Dokument, schwärzt Namen, Adressen, Nummern und sehr seltene Erkrankungen \
              und liest das Ergebnis zur Kontrolle noch einmal. Unsichere Stellen werden vorsorglich geschwärzt \
              und unter Rückfragen gesammelt.").font(sans(16.0)).color(p.text2));
         ui.add_space(8.0);
@@ -604,7 +604,7 @@ impl TarnkappeApp {
             ui.label(RichText::new("Alle Dokumente sind automatisch fertig geworden").font(strong(17.0)).color(p.text1));
             return;
         }
-        ui.label(RichText::new("Hier konnte Tarnkappe nicht alles sicher lesen. Bitte das Ergebnis ansehen und \
+        ui.label(RichText::new("Hier konnte Tacita nicht alles sicher lesen. Bitte das Ergebnis ansehen und \
             fehlende Stellen als Begriff ergänzen.").color(p.text2));
         ui.add_space(16.0);
         hline(ui, p);
@@ -654,7 +654,7 @@ impl TarnkappeApp {
     }
 }
 
-impl eframe::App for TarnkappeApp {
+impl eframe::App for TacitaApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.show(ui);
     }
@@ -768,7 +768,7 @@ fn short_path(p: &Path) -> String {
 }
 
 fn config_path() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("Tarnkappe").join("app.json"))
+    dirs::config_dir().map(|d| d.join("Tacita").join("app.json"))
 }
 
 fn load_config() -> Config {
@@ -777,5 +777,5 @@ fn load_config() -> Config {
 }
 
 fn default_workspace() -> PathBuf {
-    dirs::document_dir().or_else(dirs::home_dir).unwrap_or_default().join("Tarnkappe")
+    dirs::document_dir().or_else(dirs::home_dir).unwrap_or_default().join("Tacita")
 }

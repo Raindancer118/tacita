@@ -1,4 +1,4 @@
-"""Netzsperre: Tarnkappe darf nur mit dem eigenen Rechner oder dem Heimnetz sprechen.
+"""Netzsperre: Tacita darf nur mit dem eigenen Rechner oder dem Heimnetz sprechen.
 
 Greift auf Socket-Ebene, damit auch Bibliotheken (Modell-Downloads, Telemetrie) nichts nach draußen senden."""
 from __future__ import annotations
@@ -38,7 +38,7 @@ def install():
     def _check(sock, address):
         if sock.family in (socket.AF_INET, socket.AF_INET6) and isinstance(address, tuple):
             if not is_local(str(address[0])):
-                raise BlockedConnection(f"Tarnkappe-Netzsperre: Verbindung zu {address[0]} blockiert")
+                raise BlockedConnection(f"Tacita-Netzsperre: Verbindung zu {address[0]} blockiert")
 
     def connect(self, address):
         _check(self, address)

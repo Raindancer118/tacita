@@ -1,12 +1,12 @@
 //! Oberfläche ohne Engine: Ereignisse werden eingespielt, Klicks geprüft, Vorschaubilder gerendert.
-//! TARNKAPPE_VORSCHAU=<ordner> speichert die Bilder als PNG.
+//! TACITA_VORSCHAU=<ordner> speichert die Bilder als PNG.
 
 use std::path::PathBuf;
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use tarnkappe_app::app::{Page, TarnkappeApp};
-use tarnkappe_app::model::Event;
+use tacita_app::app::{Page, TacitaApp};
+use tacita_app::model::Event;
 
 fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
@@ -16,8 +16,8 @@ fn ev(json: &str) -> Event {
     serde_json::from_str(json).unwrap()
 }
 
-fn app(page: Page, dark: bool) -> TarnkappeApp {
-    let mut a = TarnkappeApp::detached(PathBuf::from("/home/tom/Dokumente/Tarnkappe"), dark)
+fn app(page: Page, dark: bool) -> TacitaApp {
+    let mut a = TacitaApp::detached(PathBuf::from("/home/tom/Dokumente/Tacita"), dark)
         .with_image_base(fixtures());
     a.page = page;
     a.feed(ev(r#"{"event":"ready","version":"0.1.0"}"#), 0.0);
@@ -53,18 +53,18 @@ fn app(page: Page, dark: bool) -> TarnkappeApp {
     a
 }
 
-fn harness(a: TarnkappeApp) -> Harness<'static, TarnkappeApp> {
+fn harness(a: TacitaApp) -> Harness<'static, TacitaApp> {
     let mut builder = Harness::builder().with_size(egui::vec2(1280.0, 820.0)).with_pixels_per_point(1.0);
-    if std::env::var("TARNKAPPE_VORSCHAU").is_ok() {
+    if std::env::var("TACITA_VORSCHAU").is_ok() {
         builder = builder.wgpu(); // Bilder nur bei Bedarf, CI-Runner haben oft keine GPU
     }
-    let mut h = builder.build_ui_state(|ui, app: &mut TarnkappeApp| app.show(ui), a);
+    let mut h = builder.build_ui_state(|ui, app: &mut TacitaApp| app.show(ui), a);
     h.run_steps(3);
     h
 }
 
-fn save(h: &mut Harness<'static, TarnkappeApp>, name: &str) {
-    if let Ok(dir) = std::env::var("TARNKAPPE_VORSCHAU") {
+fn save(h: &mut Harness<'static, TacitaApp>, name: &str) {
+    if let Ok(dir) = std::env::var("TACITA_VORSCHAU") {
         let img = h.render().expect("Rendern fehlgeschlagen");
         std::fs::create_dir_all(&dir).unwrap();
         img.save(PathBuf::from(dir).join(format!("{name}.png"))).unwrap();

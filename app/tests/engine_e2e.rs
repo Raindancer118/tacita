@@ -1,17 +1,17 @@
-//! Echte Engine: läuft, wenn TARNKAPPE_ENGINE auf das `tarnkappe`-Programm zeigt.
+//! Echte Engine: läuft, wenn TACITA_ENGINE auf das `tacita`-Programm zeigt.
 
 use std::time::{Duration, Instant};
 
-use tarnkappe_app::engine::Engine;
-use tarnkappe_app::model::{Event, Model};
+use tacita_app::engine::Engine;
+use tacita_app::model::{Event, Model};
 
 #[test]
 fn client_drives_real_engine() {
-    if std::env::var("TARNKAPPE_ENGINE").is_err() {
-        eprintln!("übersprungen: TARNKAPPE_ENGINE nicht gesetzt");
+    if std::env::var("TACITA_ENGINE").is_err() {
+        eprintln!("übersprungen: TACITA_ENGINE nicht gesetzt");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("tarnkappe-e2e-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("tacita-e2e-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("Eingang")).unwrap();
     std::fs::write(dir.join("einstellungen.yaml"), "optionen:\n  ki_erkennung: false\n  prozesse: 1\n").unwrap();

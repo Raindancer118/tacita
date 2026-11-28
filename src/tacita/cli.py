@@ -1,4 +1,4 @@
-"""Kommandozeile. Ohne Ordnerangabe gilt der aktuelle Ordner bzw. TARNKAPPE_ORDNER."""
+"""Kommandozeile. Ohne Ordnerangabe gilt der aktuelle Ordner bzw. TACITA_ORDNER."""
 from __future__ import annotations
 
 import argparse
@@ -11,12 +11,12 @@ from .config import append_line, init_workspace, load_settings, parse_term_line
 
 
 def _ws(arg: str | None) -> Path:
-    return Path(arg or os.environ.get("TARNKAPPE_ORDNER") or ".").resolve()
+    return Path(arg or os.environ.get("TACITA_ORDNER") or ".").resolve()
 
 
 def _require(ws: Path) -> Path:
     if not (ws / "einstellungen.yaml").exists():
-        sys.exit(f"{ws} ist kein Tarnkappe-Arbeitsordner. Zuerst: tarnkappe einrichten \"{ws}\"")
+        sys.exit(f"{ws} ist kein Tacita-Arbeitsordner. Zuerst: tacita einrichten \"{ws}\"")
     return ws
 
 
@@ -25,7 +25,7 @@ def cmd_einrichten(a):
     print(f"Arbeitsordner angelegt: {ws}\n"
           f"1. Daten der Personen in {ws / 'einstellungen.yaml'} eintragen\n"
           f"2. Dokumente nach {ws / 'Eingang'} kopieren (Unterordner erlaubt)\n"
-          f"3. tarnkappe start \"{ws}\"")
+          f"3. tacita start \"{ws}\"")
 
 
 def cmd_start(a):
@@ -41,7 +41,7 @@ def cmd_start(a):
     review = [d for d in result.documents if d.status != "OK"]
     open_suggestions = sum(1 for s in result.suggestions if s.status == "vorschlag")
     if open_suggestions:
-        print(f"{open_suggestions} offene Vorschläge: tarnkappe vorschlaege \"{ws}\"")
+        print(f"{open_suggestions} offene Vorschläge: tacita vorschlaege \"{ws}\"")
     return 1 if any(d.status == "FEHLER" for d in review) else 0
 
 
@@ -50,7 +50,7 @@ def cmd_vorschlaege(a):
     ws = _require(_ws(a.ordner))
     rows = read_suggestions(ws)
     if not rows:
-        print("Noch keine Vorschläge. Zuerst: tarnkappe start")
+        print("Noch keine Vorschläge. Zuerst: tacita start")
         return 0
     if a.schwaerzen or a.nie:
         by_nr = {r["nr"]: r for r in rows}
@@ -59,7 +59,7 @@ def cmd_vorschlaege(a):
             append_line(ws / "begriffe.txt", f"{r['kategorie'].capitalize()}: {r['text']}")
         for nr in _numbers(a.nie):
             append_line(ws / "ausnahmen.txt", by_nr[nr]["text"])
-        print("Übernommen. Mit 'tarnkappe start' anwenden (geht schnell, OCR ist zwischengespeichert).")
+        print("Übernommen. Mit 'tacita start' anwenden (geht schnell, OCR ist zwischengespeichert).")
         return 0
     shown = [r for r in rows if a.alle or r["status"] == "vorschlag"]
     if not shown:
@@ -81,7 +81,7 @@ def cmd_vorschlaege(a):
         elif ans == "n":
             changed |= append_line(ws / "ausnahmen.txt", r["text"])
     if changed:
-        print("Gespeichert. Mit 'tarnkappe start' anwenden.")
+        print("Gespeichert. Mit 'tacita start' anwenden.")
     return 0
 
 
@@ -138,7 +138,7 @@ def cmd_check(a):
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(prog="tarnkappe", description="Schwärzt medizinische Dokumente lokal für die "
+    p = argparse.ArgumentParser(prog="tacita", description="Schwärzt medizinische Dokumente lokal für die "
                                 "Nutzung in KI-Systemen. Nichts verlässt den Rechner.")
     p.add_argument("--version", action="version", version=__version__)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -173,9 +173,9 @@ def main(argv=None):
     s.add_argument("ordner", nargs="?")
     s.set_defaults(fn=cmd_modell_laden)
 
-    s = sub.add_parser("engine", help="Schnittstelle für die Tarnkappe-App (JSON über stdin/stdout)")
+    s = sub.add_parser("engine", help="Schnittstelle für die Tacita-App (JSON über stdin/stdout)")
     s.add_argument("ordner", nargs="?")
-    s.set_defaults(fn=lambda a: __import__("tarnkappe.engine", fromlist=["main"]).main([str(_ws(a.ordner))]))
+    s.set_defaults(fn=lambda a: __import__("tacita.engine", fromlist=["main"]).main([str(_ws(a.ordner))]))
 
     s = sub.add_parser("check", help="Prüfen, ob OCR und KI-Modell bereit sind")
     s.add_argument("ordner", nargs="?")

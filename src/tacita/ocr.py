@@ -41,7 +41,7 @@ _WINDOWS_DEFAULTS = [r"C:\Program Files\Tesseract-OCR\tesseract.exe",
 
 
 def tesseract_binary(configured: str | None = None) -> str:
-    for cand in [configured, os.environ.get("TARNKAPPE_TESSERACT"), shutil.which("tesseract"), *_WINDOWS_DEFAULTS]:
+    for cand in [configured, os.environ.get("TACITA_TESSERACT"), shutil.which("tesseract"), *_WINDOWS_DEFAULTS]:
         if cand and (shutil.which(cand) or os.path.isfile(cand)):
             return cand
     raise OcrMissing("Tesseract wurde nicht gefunden. Windows: 'winget install UB-Mannheim.TesseractOCR', "

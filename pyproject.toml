@@ -1,6 +1,6 @@
 [project]
-name = "tarnkappe"
-version = "0.1.0"
+name = "tacita"
+version = "0.2.0"
 description = "Lokale, regelbasierte Schwärzung medizinischer Dokumente vor der Nutzung in KI-Systemen"
 requires-python = ">=3.11"
 dependencies = [
@@ -15,7 +15,7 @@ ner = ["gliner>=0.2.13"]
 dev = ["pytest>=8", "pillow>=10"]
 
 [project.scripts]
-tarnkappe = "tarnkappe.cli:main"
+tacita = "tacita.cli:main"
 
 [build-system]
 requires = ["hatchling"]

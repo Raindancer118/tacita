@@ -1,7 +1,7 @@
-# Tarnkappe unter Windows installieren (Doppelklick auf Installieren.bat im Release-Paket).
+# Tacita unter Windows installieren (Doppelklick auf Installieren.bat im Release-Paket).
 # Braucht einmalig Internet: Texterkennung, Python-Laufzeit und KI-Modell. Danach läuft alles offline.
 param(
-    [string]$Ordner = "$([Environment]::GetFolderPath('MyDocuments'))\Tarnkappe"
+    [string]$Ordner = "$([Environment]::GetFolderPath('MyDocuments'))\Tacita"
 )
 $ErrorActionPreference = "Stop"
 $hier = $PSScriptRoot
@@ -24,29 +24,29 @@ if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
 }
 $env:Path = "$env:USERPROFILE\.local\bin;$env:Path"
 
-Write-Host "3/5 Tarnkappe-Engine ..."
-$wheel = Get-ChildItem $hier -Filter "tarnkappe-*.whl" | Select-Object -First 1
+Write-Host "3/5 Tacita-Engine ..."
+$wheel = Get-ChildItem $hier -Filter "tacita-*.whl" | Select-Object -First 1
 $quelle = if ($wheel) { $wheel.FullName } else { Split-Path -Parent $hier }
-uv tool install --force --python 3.12 "tarnkappe[ner] @ $quelle"
+uv tool install --force --python 3.12 "tacita[ner] @ $quelle"
 uv tool update-shell | Out-Null
 
 Write-Host "4/5 KI-Modell (einmalig, ca. 1 GB) ..."
-tarnkappe modell-laden
-tarnkappe einrichten "$Ordner"
-tarnkappe check "$Ordner"
+tacita modell-laden
+tacita einrichten "$Ordner"
+tacita check "$Ordner"
 
 Write-Host "5/5 App und Verknüpfungen ..."
-$exe = Join-Path $hier "Tarnkappe.exe"
+$exe = Join-Path $hier "Tacita.exe"
 if (Test-Path $exe) {
-    $ziel = "$env:LOCALAPPDATA\Programs\Tarnkappe"
+    $ziel = "$env:LOCALAPPDATA\Programs\Tacita"
     New-Item -ItemType Directory -Force $ziel | Out-Null
-    Copy-Item $exe "$ziel\Tarnkappe.exe" -Force
+    Copy-Item $exe "$ziel\Tacita.exe" -Force
     $shell = New-Object -ComObject WScript.Shell
     foreach ($ort in @([Environment]::GetFolderPath('Desktop'), "$env:APPDATA\Microsoft\Windows\Start Menu\Programs")) {
-        $lnk = $shell.CreateShortcut("$ort\Tarnkappe.lnk")
-        $lnk.TargetPath = "$ziel\Tarnkappe.exe"
+        $lnk = $shell.CreateShortcut("$ort\Tacita.lnk")
+        $lnk.TargetPath = "$ziel\Tacita.exe"
         $lnk.Save()
     }
-    Start-Process "$ziel\Tarnkappe.exe"
+    Start-Process "$ziel\Tacita.exe"
 }
 Write-Host "Fertig. Arbeitsordner: $Ordner"

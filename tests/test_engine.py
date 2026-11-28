@@ -12,7 +12,7 @@ class Engine:
     def __init__(self, ws: Path):
         # stderr in eine Datei: eine ungelesene Pipe läuft voll und blockiert die Engine (unter Windows schneller)
         self.log = (ws.parent / "engine-stderr.log").open("w+", encoding="utf-8")
-        self.p = subprocess.Popen([sys.executable, "-m", "tarnkappe.engine", str(ws)], stdin=subprocess.PIPE,
+        self.p = subprocess.Popen([sys.executable, "-m", "tacita.engine", str(ws)], stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, stderr=self.log, text=True, encoding="utf-8")
         self.events: list[dict] = []
 
