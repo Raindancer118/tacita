@@ -27,8 +27,10 @@ jobs:
           New-Item -ItemType Directory -Force "$d" | Out-Null
           Copy-Item app/target/release/tacita-app.exe "$d/Tacita.exe"
           uv python install 3.12 --install-dir build/py
-          $py = Get-ChildItem build/py -Directory | Select-Object -First 1
+          # uv legt dort auch Hilfsordner an, deshalb gezielt die Laufzeit nehmen
+          $py = Get-ChildItem build/py -Directory -Filter "cpython-*" | Select-Object -First 1
           Move-Item $py.FullName "$d/engine"
+          if (-not (Test-Path "$d/engine/python.exe")) { Get-ChildItem -Recurse -Depth 2 build/py, "$d/engine" | Out-String | Write-Host; throw "python.exe fehlt" }
           $wheel = (Get-ChildItem dist/wheel -Filter "*.whl" | Select-Object -First 1).FullName
           uv pip install --python "$d/engine/python.exe" --break-system-packages "tacita[ner] @ $wheel"
           & "$d/engine/python.exe" -I -m tacita.cli --version
