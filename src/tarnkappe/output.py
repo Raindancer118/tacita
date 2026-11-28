@@ -9,7 +9,7 @@ import pymupdf
 
 from .detect import Finding, pattern_findings, stream_text
 from .document import PageData, open_document
-from .ocr import Word, ocr_image
+from .ocr import Word, ocr_pixmap
 from .terms import TermMatcher
 
 PAD = 1.5
@@ -76,25 +76,36 @@ def render_pdf(src: Path, dst: Path, boxes: list[Box], dpi: int, verify: bool, l
     with open_document(src) as doc:
         for page in doc:
             page_boxes = [b for b in boxes if b.page == page.number]
-            pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
+            # Quer eingescannte Seiten kommen aufrecht heraus, damit Bild-KIs sie direkt lesen können
+            mat = pymupdf.Matrix(scale, scale).prerotate((rotations or {}).get(page.number, 0))
+            shift = (page.rect * mat).irect.tl
+            pix = page.get_pixmap(matrix=mat, alpha=False)
+            leaks = set()
             for _ in range(3):
                 for b in page_boxes:
-                    pix.set_rect((b.rect * scale).irect & pix.irect, (0, 0, 0))
+                    px = (b.rect * mat).normalize()
+                    pix.set_rect(pymupdf.Rect(px.x0 - shift.x, px.y0 - shift.y, px.x1 - shift.x,
+                                              px.y1 - shift.y).irect & pix.irect, (0, 0, 0))
                 if not verify:
                     break
-                words = ocr_image(pix, page.rect.width, page.rect.height, lang, 300, tesseract,
-                                  (rotations or {}).get(page.number, 0))
+                words = ocr_pixmap(pix, lang, dpi, tesseract)
                 leaks = leak_check(words, matcher, dates_redacted)
                 if not leaks:
                     break
-                new = [Box(page.number, (words[i].rect + (-PAD, -PAD, PAD, PAD)), "GESCHWAERZT")
-                       for i in sorted(leaks)]
+                new = []
+                for i in sorted(leaks):
+                    w = words[i]
+                    px = pymupdf.Rect(w.x0 * scale + shift.x, w.y0 * scale + shift.y, w.x1 * scale + shift.x,
+                                      w.y1 * scale + shift.y)
+                    r = (px * ~mat).normalize()
+                    new.append(Box(page.number, r + (-PAD, -PAD, PAD, PAD), "GESCHWAERZT"))
                 page_boxes += new
                 extra += new
                 result.healed += len(new)
-            else:
+            if verify and leaks:
                 result.leaks_left.append(f"Seite {page.number + 1}: Reste nach Nachschwärzen")
-            target = out.new_page(width=page.rect.width, height=page.rect.height)
+            w_pt, h_pt = pix.width / scale, pix.height / scale
+            target = out.new_page(width=w_pt, height=h_pt)
             target.insert_image(target.rect, stream=pix.tobytes("jpg", jpg_quality=82))
     out.set_metadata({})
     out.del_xml_metadata()

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from .ocr import Word
 from .patterns import find_patterns
 from .terms import TermMatcher
-from .textnorm import fold, is_numeric, plain
+from .textnorm import fold, is_exception, is_numeric, plain
 
 # Reihenfolge = Vorrang bei Überschneidungen (kleiner gewinnt)
 SOURCE_PRIORITY = {"profil": 0, "begriff": 1, "regel": 2, "gelernt": 3, "hinweiswort": 4, "sprachmodell": 5,
@@ -115,7 +115,7 @@ def cue_findings(page: int, stream: str, words: list[Word], exceptions: frozense
 
     def add(category, start, end, value, conf):
         value = value.strip(" ,")
-        if not value or plain(value) in exceptions or all(plain(p) in exceptions for p in value.split()):
+        if not value or is_exception(value, exceptions):
             return
         idx = words_in_span(offsets, start, start + len(value))
         if idx:

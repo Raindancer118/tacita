@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import multiprocessing
 import os
 import re
 from collections import Counter, defaultdict
@@ -24,7 +25,7 @@ from .document import ANALYSE_VERSION, SUPPORTED, PageData, analyse
 from .output import boxes_for, heal_text, render_pdf, render_text
 from .placeholders import Registry
 from .terms import Term, TermMatcher
-from .textnorm import common_words, fold, plain
+from .textnorm import common_words, fold, is_exception, plain
 
 AUTO_SOURCES = {"hinweiswort", "sprachmodell", "ki"}
 
@@ -148,7 +149,7 @@ def _doc_findings(sha: str) -> list[Finding]:
                 continue
             if f.source == "ki" and f.confidence < threshold:
                 continue
-            if plain(f.text) in s.exceptions:
+            if is_exception(f.text, s.exceptions):
                 continue
         kept.append(f)
     kept.sort(key=lambda f: (SOURCE_PRIORITY.get(f.source, 9), -len(f.words), f.page, f.stream, f.words))
@@ -250,7 +251,10 @@ def _map(fn, items, settings, terms, workers):
         _init_worker(settings, terms)
         yield from map(fn, items)
         return
-    with ProcessPoolExecutor(max_workers=workers, initializer=_init_worker, initargs=(settings, terms)) as ex:
+    # spawn wie unter Windows: kein fork eines Prozesses, der schon KI-Threads hat
+    ctx = multiprocessing.get_context("spawn")
+    with ProcessPoolExecutor(max_workers=workers, mp_context=ctx, initializer=_init_worker,
+                             initargs=(settings, terms)) as ex:
         yield from ex.map(fn, items, chunksize=1)
 
 
@@ -409,7 +413,7 @@ def _run_models(s: Settings, analysed: list[dict], base_terms: list[Term], say) 
                 else:
                     from .llm import ask
                     hits = ask(llm_cfg.get("adresse", "http://127.0.0.1:11434"), llm_cfg.get("modell"), text)
-                    terms = [Term(t, c, "sprachmodell") for t, c in hits if plain(t) not in s.exceptions]
+                    terms = [Term(t, c, "sprachmodell") for t, c in hits if not is_exception(t, s.exceptions)]
                     for stn, ws_ in p.streams.items():
                         found += [Finding(f.page, f.stream, f.words, f.category, entity_key(f.category, f.text),
                                           "sprachmodell", 0.8, f.text)
@@ -441,7 +445,7 @@ def _learn(s: Settings, analysed: list[dict], extra: dict[str, list[Finding]], b
             if f.category not in ("PERSON", "ORGANISATION") or f.source not in AUTO_SOURCES:
                 continue
             text = re.sub(r"\s+", " ", f.text).strip(" ,.;:")
-            if len(plain(text)) < 3 or plain(text) in s.exceptions:
+            if len(plain(text)) < 3 or is_exception(text, s.exceptions):
                 continue
             if known.find(text.split()):
                 continue
@@ -456,7 +460,6 @@ def _learn(s: Settings, analysed: list[dict], extra: dict[str, list[Finding]], b
             g["sources"].add(f.source)
             g["conf"] = max(g["conf"], f.confidence)
             g["auto"] |= auto
-    rejected = {plain(x) for x in s.exceptions}
     suggestions, learned = [], []
     multi_by_surname: dict[str, list[str]] = defaultdict(list)
     for (cat, key), g in groups.items():
@@ -467,7 +470,7 @@ def _learn(s: Settings, analysed: list[dict], extra: dict[str, list[Finding]], b
         text = g["texts"].most_common(1)[0][0]
         suggestions.append(Suggestion(len(suggestions) + 1, "automatisch" if g["auto"] else "vorschlag", cat, text,
                                       len(g["docs"]), ",".join(sorted(g["sources"])), round(g["conf"], 2)))
-        if not g["auto"] or plain(text) in rejected:
+        if not g["auto"]:
             continue
         entity = f"{cat}:{key}"
         if cat == "PERSON" and len(text.split()) == 1 and len(multi_by_surname.get(key, [])) == 1:
@@ -475,7 +478,7 @@ def _learn(s: Settings, analysed: list[dict], extra: dict[str, list[Finding]], b
         learned.append(Term(text, cat, "gelernt", entity))
         if cat == "PERSON" and len(text.split()) > 1:
             surname = text.split()[-1].strip(",")
-            if len(fold(surname, False)) >= 4 and plain(surname) not in s.exceptions and not known.find([surname]):
+            if len(fold(surname, False)) >= 4 and not is_exception(surname, s.exceptions) and not known.find([surname]):
                 learned.append(Term(surname, cat, "gelernt", entity,
                                     capital_only=surname.lower() in common_words()))
     return suggestions, learned

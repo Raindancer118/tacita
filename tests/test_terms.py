@@ -62,3 +62,13 @@ def test_digits_inside_text_terms_must_match_exactly():
     assert hits(m, "wohnhaft Lindenalee 7 in") == ["Lindenalee 7"]
     assert hits(m, "wohnhaft Lindenallee 9 in") == []
     assert hits(m, "Praxis 26122 Oldenburg") == []
+
+
+def test_eponym_combinations_count_as_exceptions():
+    from tarnkappe.textnorm import is_exception
+    ex = frozenset({"parkinson", "hashimoto", "weserland"})
+    assert is_exception("Morbus Parkinson", ex)
+    assert is_exception("Hashimoto-Thyreoiditis", ex)
+    assert is_exception("Weserland", ex)
+    assert not is_exception("Dr. Parkinson Meier", ex)
+    assert not is_exception("Morbus", ex)

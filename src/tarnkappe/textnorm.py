@@ -58,3 +58,18 @@ def allowed_edits(length: int, numeric: bool) -> int:
 def common_words() -> frozenset[str]:
     from wordfreq import top_n_list
     return frozenset(top_n_list("de", 30000))
+
+
+# Wörter, die zusammen mit einem Eponym einen Krankheits- oder Verfahrensnamen bilden ("Morbus Parkinson")
+MEDIZIN_KONTEXT = frozenset({"morbus", "m", "syndrom", "krankheit", "erkrankung", "typ", "zeichen", "test",
+                             "score", "skala", "klassifikation", "stadium", "op", "operation", "reflex", "zyste",
+                             "thyreoiditis", "lymphom", "sarkom", "zeichen", "manoever", "probe", "z", "n"})
+
+
+def is_exception(text: str, exceptions: frozenset[str]) -> bool:
+    """Steht der Text (oder bestehen alle seine Wörter aus Ausnahmen und Kontextwörtern) auf der Ausnahmeliste?"""
+    if plain(text) in exceptions:
+        return True
+    parts = [plain(p) for p in re.split(r"[\s\-/]+", text) if plain(p)]
+    return bool(parts) and any(p in exceptions for p in parts) and all(
+        p in exceptions or p in MEDIZIN_KONTEXT for p in parts)

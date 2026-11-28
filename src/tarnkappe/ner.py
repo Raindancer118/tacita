@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 from .detect import Finding, entity_key, words_in_span
-from .textnorm import plain
+from .textnorm import is_exception, plain
 
 LABELS = {
     "person": "PERSON",
     "organization": "ORGANISATION",
     "hospital or medical practice": "ORGANISATION",
     "street address": "ADRESSE",
+    "city": "ORT",
     "phone number": "TELEFON",
     "email": "EMAIL",
     "date of birth": "GEBURTSDATUM",
@@ -25,6 +26,10 @@ class NerUnavailable(RuntimeError):
 class NerModel:
     def __init__(self, model_name: str):
         try:
+            import warnings
+            warnings.filterwarnings("ignore")
+            from transformers.utils import logging as hf_logging
+            hf_logging.set_verbosity_error()
             from gliner import GLiNER
         except ImportError as e:
             raise NerUnavailable("KI-Erkennung ist nicht installiert (pip install 'tarnkappe[ner]').") from e
@@ -61,9 +66,7 @@ def ner_findings(model: NerModel, page: int, stream: str, text: str, offsets, th
     out = []
     for s, e, cat, score in model.entities(text, threshold):
         value = text[s:e].strip()
-        if len(plain(value)) < 2 or plain(value) in exceptions:
-            continue
-        if all(plain(w) in exceptions for w in value.split()):
+        if len(plain(value)) < 2 or is_exception(value, exceptions):
             continue
         idx = words_in_span(offsets, s, e)
         if idx:

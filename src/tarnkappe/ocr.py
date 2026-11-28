@@ -98,15 +98,6 @@ def ocr_page(page: pymupdf.Page, lang: str, dpi: int = 300, binary: str | None =
     return best_words or [], best_rot
 
 
-def ocr_image(pix: pymupdf.Pixmap, width: float, height: float, lang: str, dpi: int, binary: str | None = None,
-              first_rotation: int = 0) -> list[Word]:
-    """OCR eines fertigen Seitenbildes (z. B. nach dem Schwärzen) in Seitenkoordinaten."""
-    with pymupdf.open() as tmp:
-        page = tmp.new_page(width=width, height=height)
-        page.insert_image(page.rect, pixmap=pix)
-        return ocr_page(page, lang, dpi, binary, first_rotation)[0]
-
-
 def _to_page_coords(words: list[Word], page: pymupdf.Page, mat: pymupdf.Matrix, dpi: int) -> list[Word]:
     if mat.b == 0 and mat.c == 0:
         return words
