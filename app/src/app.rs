@@ -156,6 +156,7 @@ impl TacitaApp {
         if !self.fonts_ready {
             // Schriften wirken erst ab dem nächsten Frame, bis dahin nichts zeichnen
             crate::theme::install_fonts(&ctx);
+            egui_extras::install_image_loaders(&ctx);
             crate::theme::apply(&ctx, self.dark);
             self.fonts_ready = true;
             ctx.request_repaint();
@@ -242,9 +243,23 @@ impl TacitaApp {
         for (page, label, count) in items {
             self.nav_item(ui, p, page, label, count);
         }
-        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-            self.nav_item(ui, p, Page::Einstellungen, "Einstellungen", None);
-        });
+        ui.with_layout(Layout::bottom_up(Align::Min), |ui| self.settings_button(ui, p));
+    }
+
+    /// Zahnrad statt ausgeschriebenem Wort, mit Tooltip und Namen für Bildschirmleser.
+    fn settings_button(&mut self, ui: &mut Ui, p: &Palette) {
+        let active = self.page == Page::Einstellungen;
+        let (rect, resp) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click());
+        if resp.hovered() || active {
+            ui.painter().rect_filled(rect, CornerRadius::same(4), p.surface2);
+        }
+        let color = if resp.hovered() || active { p.text1 } else { p.text2 };
+        egui::Image::new(egui::include_image!("../assets/icons/settings.svg")).tint(color)
+            .paint_at(ui, rect.shrink(8.0));
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, "Einstellungen"));
+        if resp.on_hover_text("Einstellungen").clicked() {
+            self.page = Page::Einstellungen;
+        }
     }
 
     fn nav_item(&mut self, ui: &mut Ui, p: &Palette, page: Page, label: &str, count: Option<usize>) {
@@ -775,50 +790,59 @@ impl TacitaApp {
                 let opts = prof["options"].as_object().cloned().unwrap_or_default();
                 let active = opts.iter().all(|(k, v)| self.model.state.options.get(k) == Some(v)
                     || (k == "sprachmodell.modell" && opts.get("sprachmodell.aktiv") == Some(&json!(false))));
-                Frame::NONE.fill(p.surface).stroke(Stroke::new(1.0, if active { p.text2 } else { p.line }))
-                    .corner_radius(6).inner_margin(Margin::same(20)).show(ui, |ui| ui.vertical(|ui| {
-                        ui.set_width(w - 42.0);
-                        ui.set_min_height(214.0);
-                        if name == recommended {
-                            ui.label(RichText::new("Empfohlen für diesen Rechner").font(strong(12.0)).color(p.text2));
-                            ui.add_space(4.0);
-                        }
-                        ui.label(RichText::new(prof["title"].as_str().unwrap_or("")).font(strong(17.0)).color(p.text1));
-                        ui.add_space(4.0);
-                        ui.add(egui::Label::new(RichText::new(prof["description"].as_str().unwrap_or(""))
-                            .font(sans(13.0)).color(p.text2)).wrap());
-                        ui.add_space(8.0);
-                        let n = opts.get("prozesse").and_then(|v| v.as_i64()).unwrap_or(0);
-                        let llm = if opts.get("sprachmodell.aktiv") == Some(&json!(true)) {
-                            format!("Sprachmodell {}", opts.get("sprachmodell.modell").and_then(|v| v.as_str()).unwrap_or(""))
+                // Feste Kartenhöhe, Aktion in einem festen Streifen unten: alle Buttons stehen auf einer Linie
+                let (card, _) = ui.allocate_exact_size(vec2(w, 260.0), Sense::hover());
+                ui.painter().rect(card, CornerRadius::same(6), p.surface,
+                                  Stroke::new(1.0, if active { p.text2 } else { p.line }), egui::StrokeKind::Inside);
+                let inner = card.shrink(20.0);
+                let mut top = ui.new_child(egui::UiBuilder::new()
+                    .max_rect(Rect::from_min_max(inner.min, pos2(inner.max.x, inner.max.y - 52.0)))
+                    .layout(Layout::top_down(Align::Min)));
+                {
+                    let ui = &mut top;
+                    // Die Zeile gibt es in jeder Karte, damit alle Titel auf einer Höhe stehen
+                    let tag = if name == recommended { "Empfohlen für diesen Rechner" } else { " " };
+                    ui.label(RichText::new(tag).font(strong(12.0)).color(p.text2));
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(prof["title"].as_str().unwrap_or("")).font(strong(17.0)).color(p.text1));
+                    ui.add_space(4.0);
+                    ui.add(egui::Label::new(RichText::new(prof["description"].as_str().unwrap_or(""))
+                        .font(sans(13.0)).color(p.text2)).wrap());
+                    ui.add_space(8.0);
+                    let n = opts.get("prozesse").and_then(|v| v.as_i64()).unwrap_or(0);
+                    let llm = if opts.get("sprachmodell.aktiv") == Some(&json!(true)) {
+                        format!("Sprachmodell {}", opts.get("sprachmodell.modell").and_then(|v| v.as_str()).unwrap_or(""))
+                    } else {
+                        "ohne Sprachmodell".into()
+                    };
+                    ui.label(RichText::new(format!("{n} Prozesse · {llm}")).font(sans(13.0)).color(p.text3));
+                    for h in prof["hints"].as_array().into_iter().flatten() {
+                        ui.add(egui::Label::new(RichText::new(h.as_str().unwrap_or("")).font(sans(13.0))
+                            .color(p.text3)).wrap());
+                    }
+                }
+                let mut bottom = ui.new_child(egui::UiBuilder::new()
+                    .max_rect(Rect::from_min_max(pos2(inner.min.x, inner.max.y - 40.0), inner.max))
+                    .layout(Layout::left_to_right(Align::Center)));
+                {
+                    let ui = &mut bottom;
+                    if active {
+                        dot(ui, p.ok);
+                        ui.label(RichText::new("Aktiv").font(sans(14.0)).color(p.text2));
+                    } else {
+                        let clicked = if name == recommended {
+                            primary(ui, p, "Übernehmen").clicked()
                         } else {
-                            "ohne Sprachmodell".into()
+                            secondary(ui, p, "Übernehmen").clicked()
                         };
-                        ui.label(RichText::new(format!("{n} Prozesse · {llm}")).font(sans(13.0)).color(p.text3));
-                        for h in prof["hints"].as_array().into_iter().flatten() {
-                            ui.add(egui::Label::new(RichText::new(h.as_str().unwrap_or("")).font(sans(13.0))
-                                .color(p.text3)).wrap());
-                        }
-                        ui.add_space(12.0);
-                        if active {
-                            ui.horizontal(|ui| {
-                                dot(ui, p.ok);
-                                ui.label(RichText::new("Aktiv").font(sans(14.0)).color(p.text2));
-                            });
-                        } else {
-                            let clicked = if name == recommended {
-                                primary(ui, p, "Übernehmen").clicked()
-                            } else {
-                                secondary(ui, p, "Übernehmen").clicked()
-                            };
-                            if clicked {
-                                self.send(json!({"cmd": "apply_profile", "name": name}));
-                                for (k, v) in &opts {
-                                    self.model.state.options.insert(k.clone(), v.clone());
-                                }
+                        if clicked {
+                            self.send(json!({"cmd": "apply_profile", "name": name}));
+                            for (k, v) in &opts {
+                                self.model.state.options.insert(k.clone(), v.clone());
                             }
                         }
-                    }));
+                    }
+                }
             }
         });
         ui.add_space(8.0);

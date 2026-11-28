@@ -167,6 +167,21 @@ class Engine:
         }
 
 
+def _detach_std_handles():
+    """Windows: Arbeitsprozesse erben die Standard-Handles der Engine. Ist das die stdin-Pipe, auf der ein Thread
+    blockierend liest, hängt der Kindprozess schon beim Start (Windows serialisiert synchrone Zugriffe auf
+    dieselbe Pipe). Die Engine liest weiter über ihren Dateideskriptor, nur die Prozess-Handles zeigen woanders hin."""
+    if os.name != "nt":
+        return
+    import ctypes
+    import msvcrt
+    kernel32 = ctypes.windll.kernel32
+    nul = open(os.devnull, "rb")  # bleibt offen, solange die Engine läuft
+    _detach_std_handles.keep = nul
+    kernel32.SetStdHandle(-10, msvcrt.get_osfhandle(nul.fileno()))  # STD_INPUT_HANDLE
+    kernel32.SetStdHandle(-11, msvcrt.get_osfhandle(sys.stderr.fileno()))  # STD_OUTPUT_HANDLE
+
+
 def main(argv=None):
     argv = argv if argv is not None else sys.argv[1:]
     ws = Path(argv[0] if argv else os.environ.get("TACITA_ORDNER", ".")).resolve()
@@ -174,6 +189,7 @@ def main(argv=None):
     proto = os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8", buffering=1)
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
     sys.stdout = sys.stderr
+    _detach_std_handles()
     if os.environ.get("TACITA_HANG_DUMP"):
         import faulthandler  # Diagnose: alle Thread-Stacks regelmäßig nach stderr
         faulthandler.dump_traceback_later(int(os.environ["TACITA_HANG_DUMP"]), repeat=True, file=sys.stderr)
