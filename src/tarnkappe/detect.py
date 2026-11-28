@@ -10,7 +10,7 @@ from .terms import TermMatcher
 from .textnorm import fold, is_exception, is_numeric, plain
 
 # Reihenfolge = Vorrang bei Überschneidungen (kleiner gewinnt)
-SOURCE_PRIORITY = {"profil": 0, "begriff": 1, "regel": 2, "selten": 2, "gelernt": 3, "hinweiswort": 4, "sprachmodell": 5,
+SOURCE_PRIORITY = {"profil": 0, "begriff": 1, "regel": 2, "selten": 2, "gelernt": 3, "dokument": 3, "hinweiswort": 4, "sprachmodell": 5,
                    "ki": 6, "nachpruefung": 7}
 
 
@@ -69,7 +69,7 @@ def pattern_findings(page: int, stream: str, words: list[Word], text_offsets=Non
 
 
 _TITEL = (r"(?:Doctor of Medicine|(?:Dr|Drs|DDr|Prof|med|dent|vet|rer|nat|phil|habil|[Uu]niv|PD|Dipl|MUDr|Doz|Prim|mult|"
-          r"Ing|Mag|Doctor|Professor|Dott|MD|PhD|Mrs|Mr|Ms|Mx)\.?(?:-[\wäöü]+\.?)?|h\.\s?c\.)")
+          r"Ing|Mag|Doctor|Professor|Dott|MD|M\.D|PhD|Mrs|Mr|Ms|Mx|Attending|Physician|Associate|Assistant|Surgeon)\.?(?:-[\wäöü]+\.?)?|h\.\s?c\.)")
 _NAMENSWORT = (r"(?:[A-ZÄÖÜ][a-zäöüßéèáçñ']+(?:-[A-ZÄÖÜ][a-zäöüßéèáçñ']+)?|[A-ZÄÖÜ]{2,}(?:-[A-ZÄÖÜ]{2,})?(?![a-zäöü])|"
                r"[A-ZÄÖÜ]\.(?:-[A-ZÄÖÜ]\.)?)")
 _PARTIKEL = r"(?:von der|van der|von|van|de la|de|der|zu|ten|vom|da|di|del|le|la|O')"
@@ -79,11 +79,11 @@ _ROLLEN = (r"Ehefrau|Ehemann|Ehegattin|Ehegatte|Lebensgefährtin|Lebensgefährte
            r"Assistenzärztin|Assistenzarzt|Stationsärztin|Stationsarzt|Fachärztin|Facharzt|Kollegin|Kollege|"
            r"Pflegerin|Pfleger|Therapeutin|Therapeut|Physiotherapeutin|Physiotherapeut|OA|OÄ|CA|FA|Dr\.|Prof\.|"
            r"wife|husband|daughter|son|mother|father|brother|sister|partner|nurse|physician|surgeon|consultant|"
-           r"Doctor|Professor")
+           r"Doctor|Professor|Physician|Surgeon|Consultant|Nurse|Attending|Resident|Examiner|Chair|MD|M\.D\.")
 # Nach einer Anrede darf der Name in der nächsten Zeile stehen (Anschriftenfeld), nach Rollen nicht.
 _PERSON_CUE = re.compile(
     rf"\b(?:(?:Herrn?|Frau|Fr\.|Hr\.|z\.\s?Hd\.?|Mr\.?|Mrs\.?|Ms\.?|Miss|Mx\.?|Dear)[ \t]*\n?|(?:{_ROLLEN}))"
-    rf"[ \t]*(?:{_TITEL}[ \t]+)*{_NAME}")
+    rf"[ \t]*(?:{_TITEL}(?:[ \t]+|(?<=\.)))*{_NAME}")
 _LABEL_CUE = re.compile(
     r"(?:Patient(?:in)?|Pat\.|Name|Nachname|Vorname|Name,\s?Vorname|Patientenname|Versicherte[r]?|Empfänger|"
     r"Rechnungsempfänger|Absender|Unterschrift|Arzt|Ärztin|Behandler(?:in)?|Untersucher(?:in)?|Befunder(?:in)?|"
@@ -91,6 +91,13 @@ _LABEL_CUE = re.compile(
     r"Attending|Signed|Surgeon|Examiner|Recipient|Next of kin)\s*:[ \t]*"
     rf"(?:(?:{_TITEL}[ \t]+)*)({_NAMENSWORT}(?:[ \t]+{_NAMENSWORT}){{0,2}}(?:,[ \t]*{_NAMENSWORT}(?:[ \t]+{_NAMENSWORT})?)?)",
     re.I)
+# Nachname zuerst in Versalien: "Frau DAMARIS, Dyonisia"
+_VERSAL_ZUERST = re.compile(rf"\b(?:Herrn?|Frau|Fr\.|Hr\.|Mr\.?|Mrs\.?|Ms\.?)[ \t]+([A-ZÄÖÜ]{{2,}}(?:-[A-ZÄÖÜ]{{2,}})?,"
+                            rf"[ \t]*{_NAMENSWORT}(?:[ \t]+{_NAMENSWORT})?)")
+# "Carter, Milo, born on …" / "Weil, Klementine, geb. …"
+_NAME_VOR_GEBURT = re.compile(rf"({_NAMENSWORT},[ \t]*{_NAMENSWORT}(?:[ \t]+{_NAMENSWORT})?),?[ \t]*"
+                              rf"(?:born|geb\.|geboren|\*|DOB|date of birth)", re.I)
+_ORT_NACH_ORG = re.compile(r",[ \t]*((?:St\.[ \t])?[A-Z][a-z]+(?:[ \t][A-Z][a-z]+){0,2})(?:,[ \t]*[A-Z]{2}\b)?")
 _INITIALE = re.compile(r"(?<![\w.])([A-ZÄÖÜ]\.(?:-[A-ZÄÖÜ]\.)?[ \t]?[A-ZÄÖÜ][a-zäöüß]{2,}(?:-[A-ZÄÖÜ][a-zäöüß]+)?)\b")
 _ORG_NAME = r"((?:St\.[ \t]+|Sankt[ \t]+)?[A-ZÄÖÜ][\wäöüß.-]+(?:[ \t]+(?:am|an[ \t]der|im|in|zu|bei)?[ \t]*[A-ZÄÖÜ][\wäöüß-]+){0,2})"
 _ORG_CUE = re.compile(
@@ -101,7 +108,11 @@ _ORG_CUE = re.compile(
 _ORG_COMPOUND = re.compile(r"\b([A-ZÄÖÜ][\wäöüß]+(?:-[A-ZÄÖÜ][\wäöüß]+)*-(?:Krankenhaus|Klinik|Klinikum|Hospital|"
                            r"Stift|Apotheke|Praxis|Kliniken|Heim))\b")
 _ORG_EN = re.compile(r"\b((?:St\.[ \t]+)?[A-Z][\w'-]+(?:[ \t]+[A-Z][\w'-]+){0,3})[ \t]+(?:Medical Cent(?:er|re)|"
-                     r"Hospital|Clinic|Infirmary|Health Cent(?:er|re)|Medical Practice|Healthcare|Surgery)\b")
+                     r"Hospital|Clinic|Infirmary|Health Cent(?:er|re)|Medical Practice|Healthcare|Surgery|"
+                     r"University|College|Institute)\b")
+# Name nach dem Gattungswort: "Hospital St. Andrew in the Woods", "Hospital of Saint Mary"
+_ORG_EN_NACH = re.compile(r"\b(?:Hospital|Clinic|Infirmary|Medical Cent(?:er|re))[ \t]+(?:of[ \t]+)?"
+                          r"((?:St\.|Saint)[ \t]+[A-Z][\w'-]+(?:[ \t]+(?:in|of|on)[ \t]+the[ \t]+[A-Z][\w'-]+)?)")
 
 # Wörter, die an den Rändern eines Personen- oder Organisationsfundes nichts mit dem Namen zu tun haben
 _RAND = frozenset("""frau fr herr herrn hr mr mrs ms miss mx dear sir madam patient patientin patienten pat kollege
@@ -111,7 +122,8 @@ freund mädchen junge kind baby die der das des den dem ihre ihrer ihren ihr ihr
 gemeinsame gemeinsamen gemeinsamer o g og per the our your his her doctor professor of medicine mother father wife
 husband daughter son nurse chefarzt oberarzt oberärztin chefärztin assistenzarzt assistenzärztin hausarzt hausärztin
 stationsarzt stationsärztin facharzt fachärztin team station und and z hd tel telefon fax mail email seite datum
-anlage anlagen betreff rechnung bitte sehr liebe lieber mit für zur zum dank""".split())
+anlage anlagen betreff rechnung bitte sehr liebe lieber mit für zur zum dank attending physician surgeon
+consultant resident examiner chair md m.d associate assistant phd""".split())
 _ORG_GENERISCH = frozenset("""klinik klinikum krankenhaus kliniken abteilung station ambulanz zentrum praxis für fuer
 der die das des den und innere medizin intensivstation normalstation notaufnahme department unit of the and for
 clinic hospital ward center centre service services team bereich sektion institut""".split())
@@ -160,10 +172,13 @@ def cue_findings(page: int, stream: str, words: list[Word], exceptions: frozense
     text, offsets = text_offsets or stream_text(words)
     out = []
 
-    def add(category, start, end, conf):
+    def add(category, start, end, conf, named=False):
         raw = text[start:end]
         value = trim_entity(raw, category)
-        if not value or len(plain(value)) < 2 or is_exception(value, exceptions):
+        if not value or len(plain(value)) < 2:
+            return
+        # "Morbus Bechterew" bleibt, "Dr. Bechterew" ist ein Mensch
+        if is_exception(value, exceptions) and not named:
             return
         s = start + raw.index(value)
         idx = words_in_span(offsets, s, s + len(value))
@@ -171,15 +186,19 @@ def cue_findings(page: int, stream: str, words: list[Word], exceptions: frozense
             out.append(Finding(page, stream, idx, category, entity_key(category, value), "hinweiswort", conf,
                                value))
 
-    for rx, conf in ((_PERSON_CUE, 0.9), (_LABEL_CUE, 0.9), (_INITIALE, 0.75)):
+    for rx, conf in ((_VERSAL_ZUERST, 0.9), (_NAME_VOR_GEBURT, 0.9), (_PERSON_CUE, 0.9), (_LABEL_CUE, 0.9),
+                     (_INITIALE, 0.75)):
         for m in rx.finditer(text):
-            add("PERSON", m.start(1), m.end(1), conf)
+            add("PERSON", m.start(1), m.end(1), conf, named=rx is not _INITIALE)
     if not keep_orgs:
-        for rx in (_ORG_CUE, _ORG_COMPOUND, _ORG_EN):
+        for rx in (_ORG_CUE, _ORG_COMPOUND, _ORG_EN, _ORG_EN_NACH):
             for m in rx.finditer(text):
                 if re.match(_TITEL + r"\s", m.group(1)):
                     continue
                 add("ORGANISATION", m.start(1), m.end(1), 0.8)
+                after = _ORT_NACH_ORG.match(text, m.end())
+                if after:  # "Mount Sinai Hospital, Denver"
+                    add("ORT", after.start(1), after.end(1), 0.8)
     return out
 
 

@@ -32,8 +32,13 @@ MUSS = {"NAME_PATIENT", "NAME_DOCTOR", "NAME_RELATIVE", "NAME_EXT", "NAME_USERNA
 # Gattungswörter in Kliniknamen, die stehen bleiben dürfen ("Klinikum [ORGANISATION_1]")
 ERLAUBT = {"klinik", "klinikum", "krankenhaus", "hospital", "medical", "center", "centre", "university",
            "universität", "universitätsklinikum", "akademisches", "lehrkrankenhaus", "der", "die", "das", "of",
-           "the", "and", "und", "st", "unit", "station", "abteilung", "department", "or", "oder", "für", "for",
+           "the", "and", "und", "st", "des", "dem", "im", "at", "in", "unit", "station", "abteilung", "department", "or", "oder", "für", "for",
            "praxis", "state", "zentrum", "general", "or"}
+
+
+# Gattungswörter in Klinik- und Abteilungsnamen identifizieren niemanden
+GATTUNG = re.compile(r"(?:krankenhaus|krankenhauses|klinik|kliniken|klinikum|zentrum|chirurgie|medizin|logie|"
+                     r"einheit|station|ambulanz|abteilung|hospital|center|centre|unit|iatrie)$")
 
 
 def tokens(text: str) -> list[str]:
@@ -59,14 +64,18 @@ def make_pdf(text: str, path: Path, scan: bool):
 
 
 def is_birthdate(doc_text: str, e: dict) -> bool:
+    if not re.search(r"\d[./]\d|\d{4}-\d|[A-Za-z]{3,}\.? \d", e["text"]):
+        return False  # nur vollständige Daten, kein nacktes Jahr
     before = doc_text[max(0, e["start"] - 20):e["start"]].lower()
     return bool(re.search(r"(\*|geb\.?|geboren|born|birth|dob)(\s*am)?\s*:?\s*(on\s*)?$", before))
 
 
-def leaked(entity: str, out_tokens: set[str], out_digit_lines: list[str]) -> list[str]:
-    """Wörter zählen einzeln, Zahlen als zusammenhängende Ziffernfolge (sonst wäre jede '15' ein Leck)."""
-    words = [t for t in tokens(entity) if t not in ERLAUBT and not t.isdigit()]
-    hits = [w for w in words if len(w) >= 3 and w in out_tokens]
+def leaked(entity: str, out_counts: Counter, allowed: Counter, out_digit_lines: list[str]) -> list[str]:
+    """Ein Wort ist durchgerutscht, wenn es öfter in der Ausgabe steht, als es im Original außerhalb von
+    Personendaten vorkommt ("Alzheimer" als Patientin vs. "Morbus Alzheimer"). Zahlen zählen als
+    zusammenhängende Ziffernfolge, sonst wäre jede '15' ein Leck."""
+    words = [t for t in tokens(entity) if t not in ERLAUBT and not t.isdigit() and not GATTUNG.search(t)]
+    hits = [w for w in words if len(w) >= 3 and out_counts.get(w, 0) > allowed.get(w, 0)]
     digits = re.sub(r"\D", "", entity)
     if len(digits) >= 4 and any(digits in line for line in out_digit_lines):
         hits.append(digits)
@@ -104,8 +113,11 @@ def main():
         leaks = defaultdict(list)
         for i, d in enumerate(data):
             out = (ws / "Ausgang" / f"brief_{i:03d}.txt").read_text(encoding="utf-8")
-            out_tokens = set(tokens(out))
+            out_counts = Counter(tokens(out))
             out_digit_lines = [re.sub(r"\D", "", ln) for ln in out.splitlines()]
+            all_spans = [(e["start"], e["end"]) for e in d["entities"]]
+            allowed = Counter(m.group().casefold() for m in re.finditer(r"[\wäöüÄÖÜß]+", d["text"])
+                              if not any(s <= m.start() < e for s, e in all_spans))
             phi_spans = []
             for e in d["entities"]:
                 typ = e["type"]
@@ -119,7 +131,7 @@ def main():
                 if not [t for t in tokens(e["text"]) if t not in ERLAUBT]:
                     continue
                 total[typ] += 1
-                if leaked(e["text"], out_tokens, out_digit_lines):
+                if leaked(e["text"], out_counts, allowed, out_digit_lines):
                     leaks[typ].append(f"{e['text']!r} in brief_{i:03d}")
                     dirty_docs.add(i)
                 else:

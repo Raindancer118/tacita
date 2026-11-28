@@ -10,8 +10,10 @@ from conftest import ARZTBRIEF, RECHNUNG, make_digital, make_scan
 
 class Engine:
     def __init__(self, ws: Path):
+        # stderr in eine Datei: eine ungelesene Pipe läuft voll und blockiert die Engine (unter Windows schneller)
+        self.log = (ws.parent / "engine-stderr.log").open("w+", encoding="utf-8")
         self.p = subprocess.Popen([sys.executable, "-m", "tarnkappe.engine", str(ws)], stdin=subprocess.PIPE,
-                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
+                                  stdout=subprocess.PIPE, stderr=self.log, text=True, encoding="utf-8")
         self.events: list[dict] = []
 
     def send(self, **cmd):
@@ -23,7 +25,8 @@ class Engine:
         while time.time() < end:
             line = self.p.stdout.readline()
             if not line:
-                raise AssertionError(f"Engine beendet: {self.p.stderr.read()[-2000:]}")
+                self.log.seek(0)
+                raise AssertionError(f"Engine beendet: {self.log.read()[-2000:]}")
             ev = json.loads(line)  # jede Zeile auf stdout muss gültiges JSON sein
             self.events.append(ev)
             if ev["event"] == name:
@@ -34,7 +37,8 @@ class Engine:
 
     def close(self):
         self.send(cmd="quit")
-        self.p.wait(timeout=30)
+        self.p.wait(timeout=60)
+        self.log.close()
 
 
 def test_engine_run_with_live_preview_and_questions(workspace):

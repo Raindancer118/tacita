@@ -83,3 +83,30 @@ def test_person_spans_are_trimmed_to_the_name():
     assert trim_entity("Mrs. Katherine Willis", "PERSON") == "Katherine Willis"
     assert trim_entity("Klinik für Onkologie", "ORGANISATION") == ""
     assert trim_entity("Gesundheitszentrum Rastede", "ORGANISATION") == "Gesundheitszentrum Rastede"
+
+
+def test_surname_first_in_caps_after_salutation():
+    assert "DAMARIS, Dyonisia" in persons("Aufenthalt von Frau DAMARIS, Dyonisia, vom 2.5.2018")
+
+
+def test_glued_titles_and_name_before_birthdate():
+    assert "Theodor" in persons("unseren Patienten, Herrn Mag.Theodor, der sich")
+    assert "Leitner" in persons("Mobilisation von Fr. Dr.Leitner unter TB")
+    assert "Carter, Milo" in persons("Carter, Milo, born on 12/03/1950")
+    assert "Weil, Klementine" in persons("Weil, Klementine, geb. 16.01.1993, PIZ: 1822544")
+
+
+def test_city_after_hospital_name():
+    found = {(f.category, f.text) for f in cue_findings(0, "ocr", words_of(
+        "General Surgery Department, Mount Sinai Hospital, Denver\nUCLA Medical Center, Los Angeles"), EX, False)}
+    assert ("ORT", "Denver") in found and ("ORT", "Los Angeles") in found
+
+
+def test_english_titles_roles_and_hospitals():
+    assert "Gregory Lee" in persons("Examiner: Attending Physician MD Gregory Lee / Attending")
+    assert "Stephanie Cartwright" in persons("M.D. Stephanie Cartwright,\nAttending Physician")
+    assert "Bechterew" in persons("GKCT-Befund (Dr. Bechterew): Keine Thrombosen")
+    assert persons("Verdacht auf Morbus Bechterew") == set()
+    o = orgs("Rehabilitation Hospital St. Andrew in the Woods, Portland, ME 04102")
+    assert any("Andrew" in x for x in o), o
+    assert any("Stony Brook" in x for x in orgs("Clinic at Stony Brook University School of Medicine"))

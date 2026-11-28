@@ -65,6 +65,8 @@ class TermMatcher:
         digit = [fold(s, True) for s, _ in subs]
         raw_digits = ["".join(c for c in plain(s) if c.isdigit()) for s, _ in subs]
         has_alpha = [any(c.isalpha() for c in s) for s, _ in subs]
+        first_sub = [k == 0 or subs[k - 1][1] != subs[k][1] for k in range(len(subs))]
+        last_sub = [k == len(subs) - 1 or subs[k + 1][1] != subs[k][1] for k in range(len(subs))]
         # Großgeschriebene Fundstellen nur gegen deutsche Wörter prüfen, sonst wäre "Muller" (englisch) gesperrt
         common_lower, common_upper = common_words(True), common_words(False)
         candidates: list[TermMatch] = []
@@ -88,8 +90,9 @@ class TermMatcher:
                                     continue
                             if p.term.capital_only and not subs[a][0][:1].isupper():
                                 continue
-                            if p.term.word_guard and not _name_context(tokens, subs[a][1], subs[b][1]):
-                                continue
+                            if p.term.word_guard and (not first_sub[a] or not last_sub[b]
+                                                      or not _name_context(tokens, subs[a][1], subs[b][1])):
+                                continue  # "Alzheimer-Demenz", "Morbus Alzheimer", "der Leber"
                             if p.digits and "".join(raw_digits[a:b + 1]) != p.digits:
                                 continue
                             if not numeric and not any(has_alpha[a:b + 1]):
@@ -100,6 +103,7 @@ class TermMatcher:
 
 _ARTIKEL = frozenset("""der die das den dem des ein eine einen einem einer eines kein keine keinen keinem keiner
 meine meiner seine seiner ihre ihrer ihrem ihren unsere unserer the a an his her its their this that""".split())
+_MEDIZIN_DAVOR = frozenset({"morbus", "m.", "mb.", "v.a.", "dd", "typ", "z.n.", "st.p.", "nach"})
 _ADJEKTIV = re.compile(r"[a-zäöüß]{3,}(?:e|en|er|es|em)$")
 
 
@@ -109,6 +113,8 @@ def _name_context(tokens: list[str], first: int, last: int) -> bool:
     if first == 0:
         return True
     prev = tokens[first - 1].strip("(\"'„")
+    if prev.lower() in _MEDIZIN_DAVOR:
+        return False
     if prev.endswith((".", ":", ";")) and not re.fullmatch(r"(?:Dr|Prof|Fr|Hr|med|Mr|Mrs|Ms|[A-ZÄÖÜ])\.", prev):
         return False  # Satz- oder Abschnittsanfang
     low = prev.lower()

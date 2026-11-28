@@ -163,6 +163,7 @@ def _doc_findings(sha: str) -> list[Finding]:
             if is_exception(f.text, s.exceptions):
                 continue
         kept.append(f)
+    kept += _propagate_in_document(pages, kept, s.exceptions)
     kept.sort(key=lambda f: (SOURCE_PRIORITY.get(f.source, 9), -len(f.words), f.page, f.stream, f.words))
     covered: set[tuple[int, str, int]] = set()
     result = []
@@ -174,6 +175,48 @@ def _doc_findings(sha: str) -> list[Finding]:
         result.append(f)
     result.sort(key=lambda f: (f.page, f.stream, f.words))
     return result
+
+
+_PROPAGATE = {"PERSON", "ORGANISATION", "ORT"}
+
+
+def _propagate_in_document(pages: list[PageData], found: list[Finding], exceptions) -> list[Finding]:
+    """Was irgendwo im Dokument als Name erkannt wurde, wird im ganzen Dokument gesucht: der Patient aus der
+    Kopfzeile auch als "Frau X" im Text, als Nachname allein, mit Tippfehlern und in der anderen Textebene."""
+    terms: list[Term] = []
+    seen: set[str] = set()
+
+    def add(text: str, f: Finding, part: bool = False):
+        text = text.strip(" ,.;:")
+        key = fold(text, False)
+        if len(key) < 3 or key in seen or is_numeric(text):
+            return
+        eponym = is_exception(text, exceptions)
+        if eponym and not part:
+            return
+        seen.add(key)
+        # Namensteile, die auch Wörter oder Krankheitsnamen sind (Leber, Alzheimer), nur im Namenskontext
+        guard = len(text.split()) == 1 and (_is_word(text) or eponym)
+        terms.append(Term(text, f.category, "dokument", f.entity, f.label, capital_only=guard, word_guard=guard))
+
+    for f in found:
+        if f.category not in _PROPAGATE or f.source == "dokument":
+            continue
+        add(f.text, f)
+        parts = [w for w in re.split(r"[\s,]+", f.text) if w and not w.endswith(".")]
+        if f.category == "PERSON" and len(parts) > 1:
+            for part in parts:
+                if len(fold(part, False)) >= 3:
+                    add(part, f, part=True)
+    if not terms:
+        return []
+    matcher = TermMatcher(terms)
+    out = []
+    for p in pages:
+        for st, words in p.streams.items():
+            for m in term_findings(p.index, st, words, matcher):
+                out.append(m)
+    return out
 
 
 def _findings_job(item: tuple[str, str]) -> tuple[str, list[list]]:

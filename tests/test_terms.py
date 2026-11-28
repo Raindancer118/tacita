@@ -88,3 +88,11 @@ def test_word_like_surnames_only_in_name_context():
 def test_pure_numbers_never_match_text_terms():
     m = TermMatcher([Term("Ol-lo", "ORGANISATION"), Term("Müller", "PERSON")])
     assert hits(m, "brief 0110 von Mül1er") == ["Mül1er"]
+
+
+def test_word_guard_respects_medical_context_and_compounds():
+    m = TermMatcher([Term("Alzheimer", "PERSON", word_guard=True, capital_only=True)])
+    assert hits(m, "Frau Amanda Alzheimer kam. Mit Alzheimer besprochen") == ["Alzheimer", "Alzheimer"]
+    assert hits(m, "Verdacht auf Morbus Alzheimer") == []
+    assert hits(m, "bei bekannter Alzheimer-Demenz") == []
+    assert hits(m, "V. a. M. Alzheimer") == []

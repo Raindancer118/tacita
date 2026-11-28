@@ -23,6 +23,11 @@ _STRASSE_DE = (r"(?i:stra?(?:ß|ss)e|str\.|weg|allee|platz|ring|gasse|damm|ufer|
                r"markt|hof|berg|kamp|deich|wall|graben|feld|redder|tor|garten|park|zeile|anger|grund|winkel)")
 _STRASSE_EN = r"(?:Street|St\.|Road|Rd\.|Avenue|Ave\.|Lane|Ln\.|Drive|Boulevard|Blvd\.|Way|Court|Ct\.|Place|Square|Terrace|Close|Crescent|Parkway|Highway)"
 _WORT = r"[A-ZÄÖÜ][\wäöüß]*"
+_KALENDER = (r"(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|January|February|March|April|May|June|"
+             r"July|August|September|October|November|December|The|This|That|Dr|Mr|Mrs|Ms)")
+# Ortsname: "Bremen", "Bad Arolsen", "St. Anna im Tale", "Frankfurt am Main", "Oldenburg (Oldb)", "Halle/Saale"
+_ORT = (r"(?:(?:St\.|Sankt|Bad|Klein|Groß|Gross|Neu|Alt)\s)?[A-ZÄÖÜ][\wäöüß-]+"
+        r"(?:\s(?:am|an\sder|an|im|in|ob|bei|unter|vor\sder)\s[A-ZÄÖÜ][\wäöüß-]+|\s\([\wäöü .]+\)|/[A-ZÄÖÜ][\wäöüß]+)?")
 
 _KENN_LABEL = (
     r"Versicherten-?\s?(?:nummer|nr\.?)|Vers\.?-?\s?Nr\.?|Mitglieds-?\s?(?:nummer|nr\.?)|Patienten-?\s?(?:nummer|nr\.?|ID)|"
@@ -37,7 +42,7 @@ _KENN_LABEL = (
     r"Medical Record (?:Number|No\.?)|MRN|Patient (?:ID|Identification Number|Number|No\.?)|Case (?:Number|No\.?|ID)|"
     r"Account (?:Number|No\.?)|Insurance (?:Number|No\.?|ID)|Member (?:ID|Number)|Policy (?:Number|No\.?)|"
     r"Invoice (?:Number|No\.?)|Social Security (?:Number|No\.?)|SSN|NHS (?:Number|No\.?)|Reference (?:Number|No\.?)|"
-    r"Ref\.?\s?No\.?|ID")
+    r"Ref\.?\s?No\.?|Station|Zi\.?|Zimmer|Bett|Room|Ward|Bed|ID")
 _KENN_WERT = r"((?:[A-Z]{1,3}[-\s]?)?\d[\dA-Z/._-]*(?:[ ]\d[\dA-Z/._-]*)*)"
 
 _RULES: list[tuple[str, re.Pattern, int]] = [
@@ -60,8 +65,11 @@ _RULES: list[tuple[str, re.Pattern, int]] = [
         rf"\s?\d{{1,4}}\s?[a-zA-Z]?\b"), 0),
     ("ADRESSE", re.compile(rf"\b\d{{1,5}}\s(?:[A-Z][a-z]+\s){{1,3}}{_STRASSE_EN}(?!\w)"), 0),
     ("ADRESSE", re.compile(rf"\b(?:[A-Z][a-z]+\s){{1,3}}{_STRASSE_EN}\s\d{{1,5}}\b"), 0),
-    ("ADRESSE", re.compile(r"\b(?:(?:D|A|CH|DE|AT)-\d{4,5}|\d{5})\s(?:[A-ZÄÖÜ][\wäöüß.-]+)"
-                           r"(?:\s(?:[a-zA-ZÄÖÜäöü][\wäöüß.()-]+))?(?=[\s,]|$)"), 0),
+    ("ADRESSE", re.compile(rf"\b(?:(?:D|A|CH|DE|AT)-\d{{4,5}}|\d{{5}})\s{_ORT}"), 0),
+    ("ADRESSE", re.compile(rf"(?:wohnhaft|wohnt|lebt|gemeldet)\s+(?:in|:)\s*(\d{{4,5}}\s{_ORT})"), 1),
+    ("ORT", re.compile(rf"(?:wohnhaft|wohnt|lebt|gemeldet)\s+(?:in|:)\s*({_ORT})"), 1),
+    ("ORT", re.compile(rf"(?:lives|living|resides|resident)\s+(?:in|of|at)\s+({_ORT})"), 1),
+    ("ORT", re.compile(rf"\bfrom\s+(?!{_KALENDER}\b)({_ORT}(?:\s\([A-Z][\w ]+,\s[A-Z]{{2}}\))?)"), 1),
     ("ADRESSE", re.compile(r"\b[A-Z]{2}\s\d{5}(?:-\d{4})?\b"), 0),
     ("ADRESSE", re.compile(r"(?<=[\s,])[A-Z]{1,2}\d[A-Z\d]?\s\d[A-Z]{2}\b"), 0),
     ("DATUM", re.compile(_DATUM), 0),
@@ -86,7 +94,8 @@ def find_patterns(text: str) -> list[Span]:
                 while end > start and text[end - 1] in "._-/ ":
                     end -= 1
                 value = text[start:end]
-                if sum(c.isdigit() for c in value) < 3:
+                ort_im_haus = re.search(r"(?i)\b(?:station|zi|zimmer|bett|room|ward|bed)\W*$", text[m.start():start])
+                if sum(c.isdigit() for c in value) < (1 if ort_im_haus else 2):
                     continue
             if category == "TELEFON" and not _plausible_phone(value):
                 continue
@@ -94,10 +103,29 @@ def find_patterns(text: str) -> list[Span]:
                 if not _TAUSENDER.fullmatch(value):
                     spans.append(Span(start, end, "KENNUMMER", 0.9))
                 continue
-            if category == "ADRESSE" and re.match(r"(?:[A-Z]{1,2}-)?\d", value):
-                end = _trim_place(text, start, end)
             spans.append(Span(start, end, category))
+    spans += _address_block_lines(text, spans)
     return _dedupe(spans)
+
+
+_PLZ_ZEILE = re.compile(r"^(?:(?:D|A|CH)-)?\d{4,5}\s[A-ZÄÖÜ]", re.M)
+
+
+def _address_block_lines(text: str, spans: list[Span]) -> list[Span]:
+    """Im Anschriftenblock steht über "PLZ Ort" die Straße, auch ohne Hausnummer ("Am Hasenstall")."""
+    out = []
+    for m in _PLZ_ZEILE.finditer(text):
+        end = m.start() - 1
+        if end <= 0:
+            continue
+        start = text.rfind("\n", 0, end) + 1
+        line = text[start:end].strip()
+        if not line or len(line) > 40 or ":" in line or len(line.split()) > 5 or not line[0].isupper():
+            continue
+        s = start + text[start:end].index(line)
+        if not any(x.start <= s < x.end for x in spans):
+            out.append(Span(s, s + len(line), "ADRESSE"))
+    return out
 
 
 def _plausible_phone(s: str) -> bool:
@@ -105,17 +133,9 @@ def _plausible_phone(s: str) -> bool:
     return 6 <= digits <= 16 and not re.fullmatch(r"\d{1,2}[.,]\d+", s.strip())
 
 
-def _trim_place(text: str, start: int, end: int) -> int:
-    # „26122 Oldenburg Tel“ -> nur PLZ + Ort, zweites Wort nur bei Ortszusätzen wie „(Oldb)“, „am Main“
-    words = text[start:end].split()
-    if len(words) == 3 and not (words[2][0].islower() or words[2].startswith("(")):
-        return start + len(" ".join(words[:2]))
-    return end
-
-
 # Kleinere Zahl gewinnt bei Überschneidung. Allgemeine lange Nummern (confidence < 1) kommen zuletzt.
-_PRIORITY = {"GEBURTSDATUM": 0, "KENNUMMER": 1, "IBAN": 1, "EMAIL": 1, "URL": 2, "ADRESSE": 3, "TELEFON": 4,
-             "DATUM": 5}
+_PRIORITY = {"GEBURTSDATUM": 0, "KENNUMMER": 1, "IBAN": 1, "EMAIL": 1, "URL": 2, "ADRESSE": 3, "ORT": 3,
+             "TELEFON": 4, "DATUM": 5}
 
 
 def _dedupe(spans: list[Span]) -> list[Span]:

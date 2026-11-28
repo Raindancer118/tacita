@@ -92,3 +92,36 @@ def test_several_dates_stay_dates_next_to_long_numbers():
     cats = {text[s.start:s.end]: s.category for s in find_patterns(text)}
     assert cats["12345678"] == "KENNUMMER"
     assert cats["09.04.2026"] == "DATUM" and cats["10.05.2026"] == "DATUM"
+
+
+@pytest.mark.parametrize("text,value,category", [
+    ("Albert S., * 3.2.1959, wohnhaft in 9020 Klagenfurt, Alois-Alzheimer-Gasse 21", "9020 Klagenfurt", "ADRESSE"),
+    ("Hauptstraße 3a\nA-3337 St. Anna im Tale\n", "A-3337 St. Anna im Tale", "ADRESSE"),
+    ("60311 Frankfurt am Main", "60311 Frankfurt am Main", "ADRESSE"),
+    ("26122 Oldenburg (Oldb)", "26122 Oldenburg (Oldb)", "ADRESSE"),
+    ("Claudia Dupuytren\nAm Hasenstall\n20223 Klein Haasbeck\n", "Am Hasenstall", "ADRESSE"),
+    ("Station: A31. OG. Viszeralchirurgie", "A31", "KENNUMMER"),
+    ("Zi: 119 ", "119", "KENNUMMER"),
+    ("lives in Lincoln, Nebraska", "Lincoln", "ORT"),
+    ("wohnhaft in Bad Arolsen, verheiratet", "Bad Arolsen", "ORT"),
+])
+def test_patterns_address_blocks(text, value, category):
+    assert (value, category) in found(text)
+
+
+def test_line_before_plz_is_only_taken_when_short():
+    text = "Wir bitten um Rückmeldung zum weiteren Vorgehen und danken für die Überweisung.\n26122 Oldenburg\n"
+    assert not any(c == "ADRESSE" and "Rückmeldung" in v for v, c in found(text))
+
+
+@pytest.mark.parametrize("text,value,category", [
+    ("Klinik - Station PS3 erfolgt", "PS3", "KENNUMMER"),
+    ("scheduled on Ward 1502 at the", "1502", "KENNUMMER"),
+    ("your patient Mr. Adam Carter, from Weston (Boston, MA), who", "Weston (Boston, MA)", "ORT"),
+])
+def test_wards_and_origin(text, value, category):
+    assert (value, category) in found(text)
+
+
+def test_from_weekday_is_no_place():
+    assert not any(c == "ORT" for _, c in found("from Monday to Friday, from March on"))
