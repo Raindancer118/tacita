@@ -21,6 +21,9 @@ impl Engine {
         args.push(workspace.to_string_lossy().into_owned());
         let mut cmd = Command::new(&program);
         cmd.args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        if let Some(tess) = bundled("tesseract", if cfg!(windows) { "tesseract.exe" } else { "tesseract" }) {
+            cmd.env("TACITA_TESSERACT", tess);
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -68,7 +71,14 @@ impl Drop for Engine {
     }
 }
 
-/// TACITA_ENGINE (Programm) und TACITA_ENGINE_ARGS (Vorab-Argumente) überschreiben die Suche,
+/// Datei aus dem Installationsordner neben der Exe (vom Setup mitgeliefert).
+fn bundled(dir: &str, file: &str) -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let p = exe.parent()?.join(dir).join(file);
+    p.is_file().then_some(p)
+}
+
+/// Reihenfolge: TACITA_ENGINE (Entwicklung), die mitgelieferte Python-Laufzeit des Setups,
 /// sonst `tacita` aus PATH oder dem uv-Tool-Ordner.
 fn engine_command() -> (PathBuf, Vec<String>) {
     if let Ok(p) = std::env::var("TACITA_ENGINE") {
@@ -76,6 +86,9 @@ fn engine_command() -> (PathBuf, Vec<String>) {
             .map(|a| a.split_whitespace().map(String::from).collect())
             .unwrap_or_default();
         return (PathBuf::from(p), args);
+    }
+    if let Some(py) = bundled("engine", if cfg!(windows) { "python.exe" } else { "bin/python3" }) {
+        return (py, vec!["-I".into(), "-m".into(), "tacita.cli".into()]);
     }
     let exe = if cfg!(windows) { "tacita.exe" } else { "tacita" };
     let mut candidates: Vec<PathBuf> = std::env::var_os("PATH")

@@ -99,7 +99,7 @@ def main():
         data = data[:a.limit]
     tmp = Path(a.ordner) if a.ordner else Path(tempfile.mkdtemp(prefix="grascco-"))
     try:
-        ws = init_workspace(tmp / "ws", windows=False)
+        ws = init_workspace(tmp / "ws")
         (ws / "einstellungen.yaml").write_text(
             f"optionen:\n  ki_erkennung: {str(a.ki).lower()}\n  ki_modell: {a.modell}\n  prozesse: 0\n",
             encoding="utf-8")

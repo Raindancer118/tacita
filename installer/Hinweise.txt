@@ -1,0 +1,13 @@
+Tacita schwärzt medizinische Dokumente auf diesem Rechner, bevor sie in KI-Systeme gehen.
+
+Datenschutz
+- Alle Dokumente werden ausschließlich auf diesem Rechner verarbeitet. Eine Netzsperre blockiert Verbindungen nach außen.
+- Einzige Ausnahme ist der einmalige Download des KI-Modells, den Sie in der App selbst starten. Dabei werden keine Dokumente übertragen.
+- Keine Schwärzung ist fehlerfrei. Ergebnisse vor der Weitergabe stichprobenartig prüfen, besonders Dokumente auf der Prüfliste.
+
+Enthaltene Software und Lizenzen
+- Tacita: siehe https://github.com/Raindancer118/tacita
+- Python (PSF-Lizenz), PyMuPDF (AGPL-3.0), PyTorch (BSD), GLiNER (Apache 2.0) und weitere Python-Bibliotheken
+- Tesseract OCR (Apache 2.0), Sprachdaten tessdata (Apache 2.0)
+- Plus Jakarta Sans (SIL Open Font License 1.1), Lucide-Symbole (ISC)
+- Seltene Erkrankungen: Orphanet/Orphadata (CC BY 4.0)

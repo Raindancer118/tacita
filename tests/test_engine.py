@@ -156,3 +156,17 @@ def test_hardware_and_profiles_via_engine(workspace):
         assert e.next_event()["event"] == "error"
     finally:
         e.close()
+
+
+def test_state_reports_whether_the_ki_model_is_ready(workspace):
+    e = Engine(workspace)
+    try:
+        e.until("ready")
+        e.send(cmd="state")
+        assert e.until("state")["ki_ready"] is True  # Testordner: KI aus
+        e.send(cmd="set_option", key="ki_erkennung", value=True)
+        e.send(cmd="set_option", key="ki_modell", value="niemand/gibt-es-nicht")
+        e.until("state")
+        assert e.until("state")["ki_ready"] is False
+    finally:
+        e.close()

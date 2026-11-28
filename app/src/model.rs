@@ -31,7 +31,7 @@ pub struct Summary {
     pub fragen: usize,
 }
 
-#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct StateEv {
     pub workspace: String,
     pub running: bool,
@@ -44,6 +44,22 @@ pub struct StateEv {
     pub documents: Vec<DocEntry>,
     #[serde(default)]
     pub options: std::collections::HashMap<String, serde_json::Value>,
+    /// Ist das eingestellte KI-Modell schon geladen? Sonst zeigt die App die Ersteinrichtung.
+    #[serde(default = "ja")]
+    pub ki_ready: bool,
+}
+
+fn ja() -> bool {
+    true
+}
+
+impl Default for StateEv {
+    fn default() -> Self {
+        Self {
+            workspace: String::new(), running: false, inbox: 0, persons: vec![], terms: vec![], exceptions: vec![],
+            questions: vec![], documents: vec![], options: Default::default(), ki_ready: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]

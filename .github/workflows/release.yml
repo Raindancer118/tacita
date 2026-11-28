@@ -2,11 +2,15 @@ name: Release
 on:
   push:
     tags: ['[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
 permissions:
   contents: write
 jobs:
-  windows:
+  setup:
     runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      TACITA_VERSION: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '0.0.0-test' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -15,18 +19,67 @@ jobs:
         working-directory: app
         run: cargo build --release
       - name: Engine-Paket bauen
-        run: uv build --wheel --out-dir dist
-      - name: Paket zusammenstellen
+        run: uv build --wheel --out-dir dist/wheel
+      - name: Programmordner mit eigener Python-Laufzeit
         shell: pwsh
         run: |
-          $d = "Tacita-${{ github.ref_name }}"
-          New-Item -ItemType Directory $d | Out-Null
+          $d = "dist/Tacita"
+          New-Item -ItemType Directory -Force "$d" | Out-Null
           Copy-Item app/target/release/tacita-app.exe "$d/Tacita.exe"
-          Copy-Item dist/*.whl $d
-          Copy-Item scripts/install-windows.ps1, README.md $d
-          Set-Content "$d/Installieren.bat" "@echo off`r`npowershell -ExecutionPolicy Bypass -File `"%~dp0install-windows.ps1`"`r`npause"
-          Compress-Archive -Path $d -DestinationPath "$d-windows.zip"
-      - uses: softprops/action-gh-release@v2
+          uv python install 3.12 --install-dir build/py
+          $py = Get-ChildItem build/py -Directory | Select-Object -First 1
+          Move-Item $py.FullName "$d/engine"
+          $wheel = (Get-ChildItem dist/wheel -Filter "*.whl" | Select-Object -First 1).FullName
+          uv pip install --python "$d/engine/python.exe" --break-system-packages "tacita[ner] @ $wheel"
+          & "$d/engine/python.exe" -I -m tacita.cli --version
+      - name: Texterkennung beilegen
+        shell: pwsh
+        run: |
+          $src = "C:\Program Files\Tesseract-OCR"
+          for ($i = 1; $i -le 3 -and -not (Test-Path "$src\tessdata"); $i++) {
+            choco install tesseract -y --no-progress --force
+            if (-not (Test-Path "$src\tessdata")) { Start-Sleep -Seconds 20 }
+          }
+          if (-not (Test-Path "$src\tessdata")) { throw "Tesseract wurde nicht installiert" }
+          Copy-Item -Recurse $src "dist/Tacita/tesseract"
+          Remove-Item "dist/Tacita/tesseract/unins*" -ErrorAction SilentlyContinue
+          Invoke-WebRequest "https://github.com/tesseract-ocr/tessdata/raw/main/deu.traineddata" -OutFile "dist/Tacita/tesseract/tessdata/deu.traineddata"
+      - name: Setup bauen
+        shell: pwsh
+        run: |
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) { choco install innosetup -y --no-progress }
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" }
+          & $iscc installer/tacita.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup fehlgeschlagen" }
+          Get-ChildItem dist/*.exe | ForEach-Object { "{0} {1:N0} MB" -f $_.Name, ($_.Length / 1MB) }
+      - name: Selbsttest - still installieren, schwärzen, deinstallieren
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist/Tacita-Setup-*.exe).FullName
+          Start-Process -Wait $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER"
+          $app = "$env:LOCALAPPDATA\Programs\Tacita"
+          if (-not (Test-Path "$app\Tacita.exe")) { throw "App fehlt nach der Installation" }
+          $env:TACITA_TESSERACT = "$app\tesseract\tesseract.exe"
+          $ws = Join-Path $env:RUNNER_TEMP "tacita-test"
+          & "$app\engine\python.exe" -I -m tacita.cli einrichten $ws
+          Set-Content "$ws\einstellungen.yaml" "optionen:`n  ki_erkennung: false`n  prozesse: 2`n"
+          Copy-Item app/tests/fixtures/preview.png "$ws\Eingang\brief.png"
+          & "$app\engine\python.exe" -I -m tacita.cli start $ws
+          if ($LASTEXITCODE -ne 0) { throw "Lauf fehlgeschlagen" }
+          if (-not (Test-Path "$ws\Ausgang\brief.pdf")) { throw "Kein Ergebnis" }
+          $text = Get-Content "$ws\Ausgang\brief.txt" -Raw
+          if ($text -notmatch "Diabetes" -or $text -notmatch "\[PATIENT|\[PERSON") { throw "Ergebnis unplausibel: $text" }
+          Start-Process -Wait "$app\unins000.exe" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES"
+          if (Test-Path "$app\engine") { throw "Deinstallation unvollständig" }
+          if (-not (Test-Path "$ws\Ausgang\brief.pdf")) { throw "Deinstallation hat Nutzerdaten gelöscht" }
+      - uses: actions/upload-artifact@v4
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         with:
-          files: Tacita-${{ github.ref_name }}-windows.zip
+          name: Tacita-Setup
+          path: dist/Tacita-Setup-*.exe
+      - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          files: dist/Tacita-Setup-*.exe
           generate_release_notes: true

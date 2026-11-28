@@ -164,6 +164,8 @@ class Engine:
             "questions": [q for q in suggestions if q["status"] == "vorschlag" and not q["answered"]],
             "documents": documents,
             "options": options_flat(s),
+            # Für die Ersteinrichtung in der App: ist das eingestellte KI-Modell schon auf dem Rechner?
+            "ki_ready": not s.opt("ki_erkennung") or s.opt("ki_modell") in installed_models(),
         }
 
 

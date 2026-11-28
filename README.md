@@ -8,7 +8,7 @@ Ergebnis je Dokument im Ordner `Ausgang`:
 
 ## Installation
 
-Windows: Release-Zip von GitHub entpacken, `Installieren.bat` doppelklicken. Das installiert Tesseract mit Deutsch, die Engine über uv, das KI-Modell und die App mit Verknüpfung auf dem Desktop. Arbeitsordner ist `Dokumente\Tacita`.
+Windows: `Tacita-Setup-<version>.exe` aus den GitHub-Releases ausführen. Das Setup bringt alles mit (App, Python-Laufzeit, Engine, Texterkennung mit Deutsch), braucht keine Adminrechte und legt einen Startmenü-Eintrag an. Beim ersten Start lädt die App einmalig das KI-Modell (etwa 1,2 GB). Arbeitsordner ist `Dokumente\Tacita`, die Deinstallation lässt ihn unangetastet. Das Setup ist noch nicht signiert, Windows fragt deshalb beim ersten Start einmal nach.
 Linux: Tesseract mit Deutsch über die Paketverwaltung, dann `scripts/install-linux.sh`, die App mit `cargo build --release` in `app/`.
 
 ## Benutzung

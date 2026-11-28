@@ -62,12 +62,11 @@ def test_network_guard_blocks_internet_but_allows_localhost():
     srv.close()
 
 
-def test_windows_starters_are_created(tmp_path):
+def test_no_script_files_in_workspace(tmp_path):
+    """Die App ersetzt Doppelklick-Skripte. .bat-Dateien wirken auf Praxisrechnern wie Schadsoftware."""
     from tacita.config import init_workspace
-    ws = init_workspace(tmp_path / "w", windows=True)
-    bat = (ws / "1 Schwaerzen starten.bat").read_bytes()
-    assert b'tacita start "%~dp0."\r\n' in bat and bat.startswith(b"@echo off\r\n")
-    assert not list((init_workspace(tmp_path / "l", windows=False)).glob("*.bat"))
+    ws = init_workspace(tmp_path / "w")
+    assert not [p for p in ws.iterdir() if p.suffix.lower() in {".bat", ".cmd", ".ps1"}]
 
 
 def test_options_are_written_without_losing_comments(workspace):
@@ -91,7 +90,7 @@ def test_options_are_written_without_losing_comments(workspace):
 
 def test_options_in_fresh_template_keep_comments(tmp_path):
     from tacita.config import init_workspace, set_option
-    ws = init_workspace(tmp_path / "w", windows=False)
+    ws = init_workspace(tmp_path / "w")
     set_option(ws, "organisationen", "behalten")
     text = (ws / "einstellungen.yaml").read_text(encoding="utf-8")
     assert "organisationen: behalten" in text and "# Kliniken, Praxen" in text

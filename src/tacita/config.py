@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 from dataclasses import dataclass, field
 from importlib import resources
@@ -113,22 +112,12 @@ DEFAULTS = {
 }
 
 
-# Doppelklick-Starter für Windows. "%~dp0." statt "%~dp0", weil ein Backslash vor dem Anführungszeichen es maskiert.
-WINDOWS_STARTER = {
-    "1 Schwaerzen starten.bat": 'tacita start "%~dp0."\r\nif exist "%~dp0bericht.html" start "" "%~dp0bericht.html"',
-    "2 Vorschlaege pruefen.bat": 'tacita vorschlaege "%~dp0."',
-    "3 Einstellungen bearbeiten.bat": 'notepad "%~dp0einstellungen.yaml"',
-}
-
-
-def init_workspace(ws: Path, windows: bool | None = None) -> Path:
+def init_workspace(ws: Path) -> Path:
     ws.mkdir(parents=True, exist_ok=True)
     for d in (EINGANG, AUSGANG, INTERN):
         (ws / d).mkdir(exist_ok=True)
     files = {"einstellungen.yaml": VORLAGE_EINSTELLUNGEN, "begriffe.txt": VORLAGE_BEGRIFFE,
              "ausnahmen.txt": VORLAGE_AUSNAHMEN}
-    if windows if windows is not None else os.name == "nt":
-        files.update({k: f"@echo off\r\ncd /d \"%~dp0\"\r\n{v}\r\npause\r\n" for k, v in WINDOWS_STARTER.items()})
     for name, text in files.items():
         if not (ws / name).exists():
             (ws / name).write_bytes(text.encode("utf-8"))
