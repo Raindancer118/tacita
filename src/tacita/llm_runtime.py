@@ -207,6 +207,11 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
+def gb(model_id: str) -> float:
+    """Dateigröße des Modells in GB, ungefähr der Bedarf an Grafikspeicher."""
+    return next((m["size"] for m in MODELLE if m["id"] == model_id), 0) / 1e9
+
+
 def server_args(model: Path, port: int, threads: int | None, full_gpu: bool = True) -> list[str]:
     """Erster Versuch: alle Schichten auf die GPU, 4096 Token (eine Seite plus Anweisung passt locker). Auf einer
     Quadro T1000 mit 4 GB dauert eine Seite so 16 s statt 2 Minuten. Passt das nicht, teilt --fit selbst auf.

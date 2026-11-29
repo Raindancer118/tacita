@@ -24,7 +24,7 @@ class NerUnavailable(RuntimeError):
 
 
 class NerModel:
-    def __init__(self, model_name: str):
+    def __init__(self, model_name: str, device: str = "cpu"):
         try:
             import warnings
             warnings.filterwarnings("ignore")
@@ -39,6 +39,9 @@ class NerModel:
             raise NerUnavailable(f"KI-Modell {model_name} ist nicht heruntergeladen. Einmalig mit Internet: "
                                  f"'tacita modell-laden'.") from e
         self.model_name = model_name
+        self.device = device
+        if device != "cpu":
+            self.model.to(device)
 
     def entities(self, text: str, threshold: float) -> list[tuple[int, int, str, float]]:
         best: dict[tuple[int, int, str], float] = {}

@@ -664,6 +664,10 @@ def _run_kind(s, kind, analysed, extra, llm_cfg, say, emit, check, stack):
         _emit_focus(s, emit, kind, a, found)
         say(f"[{i}/{len(analysed)}] {'KI' if kind == 'ki' else 'Sprachmodell'}: {a['rel']}")
         emit({"event": "progress", "phase": kind, "done": i, "total": len(analysed), "doc": a["rel"]})
+    if getattr(model, "device", "cpu") != "cpu":
+        del model  # Grafikspeicher für das nächste Modell und das Gegenlesen freigeben
+        import torch
+        torch.cuda.empty_cache()
 
 
 def _emit_focus(s: Settings, emit, kind: str, a: dict, found: list[Finding]):
@@ -680,13 +684,15 @@ def _emit_focus(s: Settings, emit, kind: str, a: dict, found: list[Finding]):
 
 def _load_model(s: Settings, kind: str, stack: contextlib.ExitStack | None = None):
     if kind == "ki":
+        from .beschleunigung import ki_device
         from .ner import NerModel
-        return NerModel(str(s.opt("ki_modell")))
+        return NerModel(str(s.opt("ki_modell")), ki_device(s))
     if kind == "deid":
         from .deid_model import DeidModel, DeidUnavailable
         from .ner import NerUnavailable
         try:
-            return DeidModel(str(s.opt("ki_zweitmodell")))
+            from .beschleunigung import ki_device
+            return DeidModel(str(s.opt("ki_zweitmodell")), device=ki_device(s))
         except DeidUnavailable as e:
             raise NerUnavailable(str(e)) from e
     cfg = s.opt("sprachmodell") or {}

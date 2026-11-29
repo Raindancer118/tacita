@@ -122,7 +122,7 @@ DEFAULTS = {
     "sprachmodell": {"aktiv": False, "quelle": "tacita", "stufe": "qwen3-4b", "adresse": "http://127.0.0.1:11434",
                      "modell": "qwen3:8b"}, "datumsangaben": "behalten",
     "organisationen": "schwaerzen", "seltene_erkrankungen": "sehr_selten", "ersetzen": "platzhalter", "pruefung": "voll", "prozesse": 0,
-    "gegenlesen": True, "turbo": False,
+    "gegenlesen": True, "turbo": False, "ki_gpu": True,
 }
 
 
@@ -196,6 +196,7 @@ OPTIONEN = {
     "pruefung": _choice("voll", "aus"),
     "gegenlesen": _bool,
     "turbo": _bool,
+    "ki_gpu": _bool,
     "prozesse": _int(0, 128),
     "sprachmodell.aktiv": _bool,
     "sprachmodell.quelle": _choice("tacita", "extern"),

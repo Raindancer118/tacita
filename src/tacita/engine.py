@@ -3,7 +3,7 @@
     python -m tacita.engine <arbeitsordner>
 
 Befehle: start, stop, state, inbox(limit), add_term(text, category), remove_term(text), add_exception(text),
-remove_exception(text), answer(text, category, decision=schwaerzen|behalten), set_option(key, value), hardware, apply_profile(name), download_model(model), install_llm(model),
+remove_exception(text), answer(text, category, decision=schwaerzen|behalten), set_option(key, value), hardware, apply_profile(name), download_model(model), install_llm(model), install_ki_gpu, remove_ki_gpu,
 remove_llm(model), quit
 Ereignisse: ready, phase, progress, detail, focus, inbox, preview, doc_done, done, stopped, state, hardware, download, error
 """
@@ -112,6 +112,8 @@ class Engine:
             if stufe not in {m["id"] for m in llm_runtime.MODELLE}:
                 return self.emit({"event": "error", "message": f"Unbekanntes Sprachmodell: {stufe}"})
             threading.Thread(target=self._install_llm, args=(stufe,), daemon=True).start()
+        elif name in ("install_ki_gpu", "remove_ki_gpu"):
+            threading.Thread(target=self._install_ki_gpu, args=(name == "remove_ki_gpu",), daemon=True).start()
         elif name == "remove_llm":
             llm_runtime.entfernen(str(cmd.get("model", "")))
             threading.Thread(target=self._hardware, daemon=True).start()
@@ -164,7 +166,36 @@ class Engine:
                    "ki_modelle": [{**m, "installed": m["id"] in installed} for m in KI_MODELLE],
                    "ki_stufen": [{**st, "installed": all(m in installed for m in st["modelle"]),
                                   "size_mb": sum(_size_mb(m) for m in st["modelle"])} for st in KI_STUFEN],
-                   "sprachstufen": llm_runtime.stufen(hw), "sprach_empfehlung": llm_runtime.empfehlung(hw)})
+                   "sprachstufen": llm_runtime.stufen(hw), "sprach_empfehlung": llm_runtime.empfehlung(hw),
+                   "ki_gpu": self._ki_gpu(hw)})
+
+    def _ki_gpu(self, hw) -> dict:
+        from .beschleunigung import ki_device, status
+        nvidia = any("nvidia" in g["name"].lower() for g in hw.gpus)
+        info = status() if nvidia else {"paket": False, "karte": False}
+        geraet = ki_device(load_settings(self.ws)) if info.get("karte") else "cpu"
+        return {**info, "nvidia": nvidia, "geraet": geraet}
+
+    def _install_ki_gpu(self, remove: bool):
+        """CUDA-Fassung von torch nachinstallieren (oder zurück zur Prozessor-Fassung). Eigener Prozess."""
+        self.emit({"event": "download", "model": "ki_gpu", "status": "läuft"})
+        env = {k: v for k, v in os.environ.items() if k not in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")}
+        flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        proc = subprocess.Popen([sys.executable, "-m", "tacita.beschleunigung", "remove" if remove else "install"],
+                                env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                creationflags=flags)
+        error = ""
+        for line in proc.stdout:
+            try:
+                msg = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if "was" in msg:
+                self.emit({"event": "download", "model": "ki_gpu", "status": "läuft", "was": msg["was"]})
+            error = msg.get("fehler", error)
+        ok = proc.wait() == 0
+        # torch ist im laufenden Prozess womöglich schon geladen: die App startet die Engine danach neu
+        self.emit({"event": "download", "model": "ki_gpu", "status": "fertig" if ok else "fehler", "message": error})
 
     def _install_llm(self, stufe: str):
         """Eigener Prozess ohne Netzsperre, lädt nur Laufzeit und Modell (mit Prüfsumme)."""

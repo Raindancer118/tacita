@@ -24,7 +24,7 @@ class DeidUnavailable(RuntimeError):
 
 
 class DeidModel:
-    def __init__(self, name: str = STANDARD, threshold: float = 0.01):
+    def __init__(self, name: str = STANDARD, threshold: float = 0.01, device: str = "cpu"):
         try:
             import warnings
             warnings.filterwarnings("ignore")
@@ -40,6 +40,9 @@ class DeidModel:
         except Exception as e:
             raise DeidUnavailable(f"KI-Modell {name} ist nicht heruntergeladen.") from e
         self.torch = torch
+        self.device = device
+        if device != "cpu":
+            self.model.to(device)
         self.threshold = threshold
         self.id2label = self.model.config.id2label
 
@@ -51,7 +54,8 @@ class DeidModel:
         offsets = enc.pop("offset_mapping").tolist()
         enc.pop("overflow_to_sample_mapping", None)
         with self.torch.no_grad():
-            probs = self.torch.softmax(self.model(**enc).logits, dim=-1)
+            enc = {k: v.to(self.device) for k, v in enc.items()}
+            probs = self.torch.softmax(self.model(**enc).logits, dim=-1).cpu()
         # Fenster überlappen: pro Zeichenbereich die höchste Wahrscheinlichkeit behalten
         best: dict[tuple[int, int], tuple[float, str]] = {}
         for w, window in enumerate(offsets):
