@@ -149,3 +149,11 @@ def test_abbreviations_are_no_domains():
 ])
 def test_birthdates_with_birth_name_and_more_streets(text, value, category):
     assert (value, category) in found(text)
+
+
+@pytest.mark.parametrize("text,value", [
+    ("Pat.-ID 533396 | Fall", "533396"),
+    ("Betriebsstätten-Nr. 531122566", "531122566"),
+])
+def test_more_id_labels(text, value):
+    assert (value, "KENNUMMER") in found(text)

@@ -29,8 +29,6 @@ ZWEITMODELL = {"id": "LukasKunhardt/german-clinical-deid-base", "name": "German 
                "languages": "Deutsch", "min_ram_gb": 4,
                "note": "Zweiter Detektor, auf deutsche Klinikbriefe trainiert"}
 
-# Sprachmodelle über Ollama, nach Größe. (Name, benötigter Grafikspeicher in GB)
-SPRACHMODELLE = [("qwen3:32b", 24.0), ("qwen3:14b", 12.0), ("qwen3:8b", 8.0), ("qwen3:4b", 5.0)]
 
 GB_PRO_PROZESS = 0.6  # Seite bei 300 dpi rendern plus Tesseract
 GB_GRUNDLAST = 3.0  # System, Engine, KI-Modell
@@ -129,18 +127,22 @@ def _workers(hw: Hardware, share: float) -> int:
     return max(1, min(wanted, by_ram))
 
 
-def _language_model(hw: Hardware, max_vram: float) -> tuple[str | None, str | None]:
-    """Größtes passendes Ollama-Modell. Zweiter Wert: Hinweis, falls es erst geladen werden muss."""
-    if not hw.ollama or hw.vram_gb < 5:
-        return None, None
-    budget = min(hw.vram_gb, max_vram)
-    for name, need in SPRACHMODELLE:
-        if need <= budget:
-            if name in hw.ollama_models:
-                return name, None
-            installed = [m for m, n in SPRACHMODELLE if n <= budget and m in hw.ollama_models]
-            return (installed[0] if installed else None), f"Für mehr Genauigkeit: ollama pull {name}"
-    return None, None
+def _language_model(hw: Hardware, level: str) -> tuple[str | None, list[str]]:
+    """Stufe der eingebauten Modellleiter für ein Profil. Zweiter Wert: Hinweise (z. B. noch nicht installiert)."""
+    from . import llm_runtime as rt
+    best = rt.empfehlung(hw)
+    if best is None or level == "sparsam":
+        return None, []
+    ids = [m["id"] for m in rt.MODELLE]
+    choice = best
+    if level == "ausgewogen":  # eine Stufe kleiner, die ebenfalls zügig läuft
+        ok = [s["id"] for s in rt.stufen(hw) if s["tempo"] in ("schnell", "mittel")]
+        smaller = [i for i in ok if ids.index(i) < ids.index(best)]
+        choice = smaller[-1] if smaller else best
+    name = next(m["name"] for m in rt.MODELLE if m["id"] == choice)
+    if rt.installiert(choice):
+        return choice, []
+    return None, [f"Mit Sprachmodell {name} noch gründlicher (in den Einstellungen per Klick installierbar)"]
 
 
 def suggest(hw: Hardware) -> dict:
@@ -154,10 +156,7 @@ def suggest(hw: Hardware) -> dict:
         ("sparsam", "Energiesparend", 0.25, 0.0,
          "Ein Viertel der Kerne, kein Sprachmodell. Gut für Akkubetrieb oder Läufe über Nacht."),
     ):
-        hints = []
-        llm, hint = _language_model(hw, vram_cap) if vram_cap > 0 else (None, None)
-        if hint:
-            hints.append(hint)
+        llm, hints = _language_model(hw, name)
         options = {
             "prozesse": _workers(hw, share),
             "ki_erkennung": True,
@@ -166,7 +165,8 @@ def suggest(hw: Hardware) -> dict:
             "sprachmodell.aktiv": llm is not None,
         }
         if llm:
-            options["sprachmodell.modell"] = llm
+            options["sprachmodell.quelle"] = "tacita"
+            options["sprachmodell.stufe"] = llm
         if name == "leistung" and not big_model_ok:
             hints.append("Für das größere KI-Modell fehlt Arbeitsspeicher (ab 16 GB)")
         profiles.append({"name": name, "title": title, "description": desc, "options": options, "hints": hints})

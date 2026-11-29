@@ -170,3 +170,17 @@ def test_state_reports_whether_the_ki_model_is_ready(workspace):
         assert e.until("state")["ki_ready"] is False
     finally:
         e.close()
+
+
+def test_language_model_steps_in_hardware_event(workspace):
+    e = Engine(workspace)
+    try:
+        e.until("ready")
+        e.send(cmd="hardware")
+        hw = e.until("hardware")
+        assert [s["id"] for s in hw["sprachstufen"]][0] == "qwen3-4b"
+        assert all({"passt", "tempo", "gb", "installiert"} <= set(s) for s in hw["sprachstufen"])
+        e.send(cmd="install_llm", model="nicht-im-katalog")
+        assert e.next_event()["event"] == "error"
+    finally:
+        e.close()

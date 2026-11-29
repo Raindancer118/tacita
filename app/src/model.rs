@@ -17,7 +17,18 @@ pub enum Event {
     State(Box<StateEv>),
     Error { message: String },
     Hardware(serde_json::Map<String, serde_json::Value>),
-    Download { model: String, status: String, #[serde(default)] message: String },
+    Download {
+        model: String,
+        status: String,
+        #[serde(default)]
+        message: String,
+        #[serde(default)]
+        was: String,
+        #[serde(default)]
+        erledigt: u64,
+        #[serde(default)]
+        gesamt: u64,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -129,6 +140,8 @@ pub struct Model {
     pub hardware: Option<serde_json::Map<String, serde_json::Value>>,
     /// Modell -> Status des Downloads ("läuft", "fertig", "fehler")
     pub downloads: std::collections::HashMap<String, String>,
+    /// Modell -> (erledigt, gesamt, was gerade lädt)
+    pub download_progress: std::collections::HashMap<String, (u64, u64, String)>,
 }
 
 impl Model {
@@ -181,7 +194,10 @@ impl Model {
             }
             Event::Error { message } => self.error = Some(message),
             Event::Hardware(h) => self.hardware = Some(h),
-            Event::Download { model, status, message } => {
+            Event::Download { model, status, message, was, erledigt, gesamt } => {
+                if gesamt > 0 {
+                    self.download_progress.insert(model.clone(), (erledigt, gesamt, was));
+                }
                 if status == "fehler" {
                     self.error = Some(format!("Download von {model} fehlgeschlagen: {message}"));
                 }

@@ -1,0 +1,101 @@
+import json
+import stat
+import sys
+from pathlib import Path
+
+import pytest
+
+from tacita import llm_runtime as rt
+from tacita.hardware import Hardware
+
+
+def hw(**kw):
+    base = dict(cpu_name="x", cores_logical=16, cores_physical=8, ram_gb=32.0, gpus=[], battery=False,
+                on_battery=False, ollama=False, ollama_models=[])
+    base.update(kw)
+    return Hardware(**base)
+
+
+def test_catalog_is_pinned_and_ordered_fast_to_strong():
+    assert [m["id"] for m in rt.MODELLE][0] == "qwen3-4b"
+    for m in rt.MODELLE:
+        assert len(m["sha256"]) == 64 and len(m["revision"]) == 40 and m["size"] > 10**9
+    assert all(len(v["sha256"]) == 64 for v in rt.LAUFZEITEN.values())
+
+
+def test_steps_follow_hardware():
+    assert not any(s["passt"] for s in rt.stufen(hw(ram_gb=8.0))), "8 GB RAM ohne GPU: kein Platz"
+    small = rt.stufen(hw(ram_gb=12.0))
+    assert [s["id"] for s in small if s["passt"]] == ["qwen3-4b", "gemma4-e4b", "qwen3-8b"]
+    laptop = rt.stufen(hw(ram_gb=31.0, gpus=[{"name": "Quadro T1000", "vram_gb": 4.0}]))
+    ids = {s["id"]: s for s in laptop}
+    assert ids["gemma4-26b"]["passt"] and ids["gemma4-26b"]["tempo"] in {"mittel", "langsam"}
+    assert not ids["gemma4-31b"]["passt"] or ids["gemma4-31b"]["tempo"] == "sehr langsam"
+    big = rt.stufen(hw(ram_gb=64.0, gpus=[{"name": "RTX 4090", "vram_gb": 24.0}]))
+    assert all(s["passt"] for s in big) and {s["tempo"] for s in big} == {"schnell"}
+
+
+def test_recommendation():
+    assert rt.empfehlung(hw(ram_gb=8.0)) is None, "ohne Reserve kein Sprachmodell empfehlen"
+    assert rt.empfehlung(hw(ram_gb=31.0, gpus=[{"name": "T1000", "vram_gb": 4.0}])) == "gemma4-26b"
+    assert rt.empfehlung(hw(ram_gb=64.0, gpus=[{"name": "RTX 4090", "vram_gb": 24.0}])) == "gemma4-31b"
+    assert rt.empfehlung(hw(ram_gb=16.0, gpus=[{"name": "RTX 3060", "vram_gb": 12.0}])) == "gemma4-12b"
+
+
+def test_runtime_variant():
+    assert rt.laufzeit_name(windows=True, gpu=True).endswith("win-vulkan-x64.zip")
+    assert rt.laufzeit_name(windows=False, gpu=False).endswith("ubuntu-x64.tar.gz")
+
+
+def test_download_verifies_checksum(tmp_path, monkeypatch):
+    src = tmp_path / "quelle.bin"
+    src.write_bytes(b"abc" * 1000)
+    import hashlib
+    good = hashlib.sha256(src.read_bytes()).hexdigest()
+    target = tmp_path / "ziel.bin"
+    seen = []
+    rt.download(src.as_uri(), target, good, len(src.read_bytes()), lambda d, t: seen.append(d))
+    assert target.read_bytes() == src.read_bytes() and seen
+    with pytest.raises(rt.LlmInstallError):
+        rt.download(src.as_uri(), tmp_path / "x.bin", "0" * 64, 3000, lambda d, t: None)
+    assert not (tmp_path / "x.bin").exists(), "manipulierte Datei wird gelöscht"
+
+
+FAKE_SERVER = """
+import json, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+port = int(sys.argv[sys.argv.index("--port") + 1])
+class H(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200); self.end_headers(); self.wfile.write(b'{"status":"ok"}')
+    def do_POST(self):
+        n = int(self.headers["Content-Length"]); self.rfile.read(n)
+        body = json.dumps({"choices": [{"message": {"content": '{"funde": [{"text": "Kowalczyk", "kategorie": "PERSON"}]}'}}]}).encode()
+        self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    def log_message(self, *a): pass
+HTTPServer(("127.0.0.1", port), H).serve_forever()
+"""
+
+
+def test_server_lifecycle_with_fake_binary(tmp_path, monkeypatch):
+    monkeypatch.setattr(rt, "datenordner", lambda: tmp_path)
+    runtime = tmp_path / "laufzeit" / rt.BUILD
+    runtime.mkdir(parents=True)
+    script = runtime / "fake.py"
+    script.write_text(FAKE_SERVER)
+    exe = runtime / ("llama-server.cmd" if sys.platform == "win32" else "llama-server")
+    if sys.platform == "win32":
+        exe.write_text(f'@"{sys.executable}" "{script}" %*\n')
+    else:
+        exe.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
+        exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
+    model = tmp_path / "modelle" / rt.MODELLE[0]["file"]
+    model.parent.mkdir(parents=True)
+    model.write_bytes(b"gguf")
+    (model.parent / (model.name + ".ok")).write_text(rt.MODELLE[0]["sha256"])
+    assert rt.installiert("qwen3-4b")
+    with rt.Server("qwen3-4b") as url:
+        assert url.startswith("http://127.0.0.1:")
+        from tacita.llm import ask
+        assert ask(url, "egal", "Physiotherapie bei Jens Kowalczyk") == [("Kowalczyk", "PERSON")]
+    assert not rt.installiert("gemma4-31b")

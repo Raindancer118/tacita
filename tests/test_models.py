@@ -63,7 +63,7 @@ def test_local_llm_suggestions_are_applied_fuzzy(workspace):
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     try:
         cfg = (workspace / "einstellungen.yaml").read_text(encoding="utf-8")
-        cfg = cfg.replace("  prozesse: 2\n", f"  prozesse: 2\n  sprachmodell:\n    aktiv: true\n"
+        cfg = cfg.replace("  prozesse: 2\n", f"  prozesse: 2\n  sprachmodell:\n    aktiv: true\n    quelle: extern\n"
                                             f"    adresse: http://127.0.0.1:{srv.server_port}\n    modell: test\n")
         (workspace / "einstellungen.yaml").write_text(cfg, encoding="utf-8")
         make_digital(workspace / "Eingang" / "brief.pdf", BRIEF)

@@ -39,10 +39,18 @@ fn app(page: Page, dark: bool) -> TacitaApp {
            "reasons":["Seite 1: kaum lesbarer Text (Foto, Handschrift oder schlechter Scan)"]},
           {"doc":"2023/Briefe/Entlassbrief_KH.pdf","out":"2023/Briefe/Entlassbrief_KH","status":"OK","reasons":[]}],
         "options":{"datumsangaben":"behalten","organisationen":"schwaerzen","seltene_erkrankungen":"sehr_selten",
-                   "ki_erkennung":true,"pruefung":"voll","prozesse":0,"sprachmodell.aktiv":false,
+                   "ki_erkennung":true,"pruefung":"voll","prozesse":0,"sprachmodell.aktiv":true,"sprachmodell.quelle":"tacita","sprachmodell.stufe":"gemma4-26b",
                    "sprachmodell.adresse":"http://127.0.0.1:11434","sprachmodell.modell":"qwen3:8b","ocr":"auto"}}"#), 0.0);
     a.feed(ev(r#"{"event":"hardware","recommended":"leistung",
-        "hardware":{"summary":"16 Kerne · 31 GB Arbeitsspeicher · NVIDIA RTX 4070 (12 GB)","ollama_models":["qwen3:8b","qwen3:14b"]},
+        "hardware":{"summary":"16 Kerne · 31 GB Arbeitsspeicher · NVIDIA RTX 4070 (12 GB)","ollama_models":[],"cores_logical":16},
+        "sprach_empfehlung":"gemma4-26b",
+        "sprachstufen":[
+          {"id":"qwen3-4b","name":"Qwen3 4B","gb":2.5,"passt":true,"tempo":"schnell","installiert":true},
+          {"id":"gemma4-e4b","name":"Gemma 4 E4B","gb":5.2,"passt":true,"tempo":"schnell","installiert":false},
+          {"id":"qwen3-8b","name":"Qwen3 8B","gb":5.0,"passt":true,"tempo":"schnell","installiert":false},
+          {"id":"gemma4-12b","name":"Gemma 4 12B","gb":7.0,"passt":true,"tempo":"schnell","installiert":false},
+          {"id":"gemma4-26b","name":"Gemma 4 26B (MoE)","gb":14.4,"passt":true,"tempo":"mittel","installiert":false},
+          {"id":"gemma4-31b","name":"Gemma 4 31B","gb":17.7,"passt":false,"tempo":null,"installiert":false}],
         "profiles":[
           {"name":"leistung","title":"Maximale Leistung","description":"Alle Kerne bis auf einen, größtes passendes Sprachmodell. Am schnellsten, braucht am meisten Strom.",
            "options":{"prozesse":15,"ki_erkennung":true,"ki_modell":"urchade/gliner_multi_pii-v1","pruefung":"voll","sprachmodell.aktiv":true,"sprachmodell.modell":"qwen3:14b"},"hints":[]},
@@ -153,6 +161,11 @@ fn settings_change_theme_and_options() {
     h.run_steps(2);
     assert!(h.state().outbox.iter().any(|c| c["cmd"] == "set_option" && c["key"] == "datumsangaben"
         && c["value"] == "schwaerzen"), "{:?}", h.state().outbox);
+    h.get_by_label("Installieren (14,4 GB)").click();
+    h.run_steps(2);
+    assert!(h.state().outbox.iter().any(|c| c["cmd"] == "install_llm" && c["model"] == "gemma4-26b"));
+    let _ = h.get_by_label("Schnell oder gründlich");
+    assert!(h.get_all_by_label("Prozessorkerne").count() >= 2, "Zeile und Regler");
     h.get_all_by_label("Übernehmen").next().unwrap().click();
     h.run_steps(2);
     assert!(h.state().outbox.iter().any(|c| c["cmd"] == "apply_profile"), "{:?}", h.state().outbox);

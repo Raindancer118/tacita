@@ -42,8 +42,10 @@ optionen:
   ki_zweitmodell: LukasKunhardt/german-clinical-deid-base  # deutsches Klinikmodell als zweiter Detektor, leer = aus
   ki_schwelle: 0.5             # ab dieser Sicherheit wird automatisch geschwärzt
   ki_vorschlag_schwelle: 0.3   # darunter ignorieren, dazwischen nur vorschlagen
-  sprachmodell:                # optional: lokales Sprachmodell (z. B. Ollama) als zweite Meinung
+  sprachmodell:                # optional: lokales Sprachmodell als zusätzlicher Detektor
     aktiv: false
+    quelle: tacita             # tacita (eingebaut, per Klick installiert) | extern (Ollama, LM Studio)
+    stufe: qwen3-4b            # qwen3-4b, gemma4-e4b, qwen3-8b, gemma4-12b, gemma4-26b, gemma4-31b
     adresse: http://127.0.0.1:11434
     modell: qwen3:8b
   datumsangaben: behalten      # behalten | schwaerzen (Geburtsdaten werden immer geschwärzt)
@@ -110,7 +112,8 @@ DEFAULTS = {
     "ki_erkennung": True, "ki_modell": "urchade/gliner_multi_pii-v1", "ki_schwelle": 0.5,
     "ki_zweitmodell": "LukasKunhardt/german-clinical-deid-base",
     "ki_vorschlag_schwelle": 0.3,
-    "sprachmodell": {"aktiv": False, "adresse": "http://127.0.0.1:11434", "modell": "qwen3:8b"}, "datumsangaben": "behalten",
+    "sprachmodell": {"aktiv": False, "quelle": "tacita", "stufe": "qwen3-4b", "adresse": "http://127.0.0.1:11434",
+                     "modell": "qwen3:8b"}, "datumsangaben": "behalten",
     "organisationen": "schwaerzen", "seltene_erkrankungen": "sehr_selten", "ersetzen": "platzhalter", "pruefung": "voll", "prozesse": 0,
 }
 
@@ -185,6 +188,8 @@ OPTIONEN = {
     "pruefung": _choice("voll", "aus"),
     "prozesse": _int(0, 128),
     "sprachmodell.aktiv": _bool,
+    "sprachmodell.quelle": _choice("tacita", "extern"),
+    "sprachmodell.stufe": _choice("qwen3-4b", "gemma4-e4b", "qwen3-8b", "gemma4-12b", "gemma4-26b", "gemma4-31b"),
     "sprachmodell.adresse": _local_url,
     "sprachmodell.modell": _text,
 }

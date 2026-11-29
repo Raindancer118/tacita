@@ -27,7 +27,7 @@ def test_desktop_without_gpu():
     assert p["ausgewogen"]["options"]["prozesse"] == 8
     assert p["sparsam"]["options"]["prozesse"] == 4
     assert all(x["options"]["ki_erkennung"] is True for x in p.values()), "KI bleibt an, sie trägt die Qualität"
-    assert all(x["options"]["sprachmodell.aktiv"] is False for x in p.values()), "ohne Ollama kein Sprachmodell"
+    assert all(x["options"]["sprachmodell.aktiv"] is False for x in p.values()), "nicht installiert: aus"
 
 
 def test_small_laptop_on_battery():
@@ -45,20 +45,23 @@ def test_workers_are_limited_by_ram():
     assert by_name(res["profiles"])["leistung"]["options"]["prozesse"] <= 8
 
 
-def test_gpu_and_ollama_enable_the_language_model():
-    res = suggest(hw(gpus=[{"name": "NVIDIA RTX 4070", "vram_gb": 12.0}], ollama=True,
-                     ollama_models=["qwen3:8b", "qwen3:14b", "llama3.2:3b"]))
+def test_profiles_use_the_builtin_model_ladder(monkeypatch):
+    from tacita import llm_runtime as rt
+    monkeypatch.setattr(rt, "installiert", lambda _id: True)
+    res = suggest(hw(gpus=[{"name": "NVIDIA RTX 4070", "vram_gb": 12.0}]))
     p = by_name(res["profiles"])
     assert p["leistung"]["options"]["sprachmodell.aktiv"] is True
-    assert p["leistung"]["options"]["sprachmodell.modell"] == "qwen3:14b"
+    assert p["leistung"]["options"]["sprachmodell.stufe"] == "gemma4-26b"
+    assert p["ausgewogen"]["options"]["sprachmodell.stufe"] == "gemma4-12b"
     assert p["sparsam"]["options"]["sprachmodell.aktiv"] is False
 
 
-def test_gpu_without_installed_model_gives_a_hint():
-    res = suggest(hw(gpus=[{"name": "NVIDIA RTX 3060", "vram_gb": 12.0}], ollama=True, ollama_models=[]))
-    lei = by_name(res["profiles"])["leistung"]
+def test_missing_model_gives_a_one_click_hint(monkeypatch):
+    from tacita import llm_runtime as rt
+    monkeypatch.setattr(rt, "installiert", lambda _id: False)
+    lei = by_name(suggest(hw(gpus=[{"name": "NVIDIA RTX 3060", "vram_gb": 12.0}]))["profiles"])["leistung"]
     assert lei["options"]["sprachmodell.aktiv"] is False
-    assert any("ollama pull" in h for h in lei["hints"])
+    assert any("per Klick installierbar" in h for h in lei["hints"])
 
 
 def test_catalog():

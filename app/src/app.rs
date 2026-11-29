@@ -935,73 +935,108 @@ impl TacitaApp {
         });
 
         // Sprachmodell
-        setting_row(ui, p, "Lokales Sprachmodell", "Zweite Meinung über Ollama, nur auf diesem Rechner oder im Heimnetz", |ui| {
+        setting_row(ui, p, "Lokales Sprachmodell",
+                    "Dritter Detektor, versteht den Satzzusammenhang. Läuft nur auf diesem Rechner", |ui| {
             self.choice(ui, p, "sprachmodell.aktiv", &[("true", "An"), ("false", "Aus")]);
         });
         if self.option_str("sprachmodell.aktiv") == "true" {
-            let installed: Vec<String> = hw.get("hardware").and_then(|h| h["ollama_models"].as_array())
-                .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
-            let current = self.option_str("sprachmodell.modell");
-            if installed.is_empty() {
-                let mut value = current.clone();
-                let mut commit = false;
-                setting_row(ui, p, "Modell", "Kein laufendes Ollama gefunden. Name von Hand eintragen", |ui| {
-                    let r = ui.add_sized(vec2(280.0, 36.0), egui::TextEdit::singleline(&mut value)
-                        .margin(Margin::symmetric(10, 8)));
-                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Modell"));
-                    commit = r.lost_focus();
-                });
-                if value != current {
-                    self.model.state.options.insert("sprachmodell.modell".into(), json!(value.clone()));
-                }
-                if commit {
-                    self.send(json!({"cmd": "set_option", "key": "sprachmodell.modell", "value": value}));
-                }
-            } else {
-                setting_row(ui, p, "Modell", "In Ollama installierte Modelle", |ui| {
-                    let mut picked = None;
-                    let combo = egui::ComboBox::from_id_salt("llm").selected_text(&current).width(260.0)
-                        .show_ui(ui, |ui| {
-                            for m in &installed {
-                                if ui.selectable_label(*m == current, m).clicked() {
-                                    picked = Some(m.clone());
-                                }
-                            }
-                        });
-                    combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Sprachmodell"));
-                    if let Some(m) = picked {
-                        self.set_option("sprachmodell.modell", json!(m));
-                    }
-                });
-            }
-            let mut addr = self.option_str("sprachmodell.adresse");
-            let before = addr.clone();
-            let mut commit = false;
-            setting_row(ui, p, "Adresse", "", |ui| {
-                let r = ui.add_sized(vec2(280.0, 36.0), egui::TextEdit::singleline(&mut addr).margin(Margin::symmetric(10, 8)));
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Adresse"));
-                commit = r.lost_focus();
+            setting_row(ui, p, "Quelle", "Eigener Server für ein schon vorhandenes Ollama oder LM Studio", |ui| {
+                self.choice(ui, p, "sprachmodell.quelle", &[("tacita", "In Tacita"), ("extern", "Eigener Server")]);
             });
-            if addr != before {
-                self.model.state.options.insert("sprachmodell.adresse".into(), json!(addr.clone()));
-            }
-            if commit {
-                self.send(json!({"cmd": "set_option", "key": "sprachmodell.adresse", "value": addr}));
+            if self.option_str("sprachmodell.quelle") == "extern" {
+                self.extern_llm(ui, p);
+            } else {
+                self.llm_ladder(ui, p, &hw);
             }
         }
 
-        setting_row(ui, p, "Prozessorkerne", "Wie viele Dokumente gleichzeitig gelesen werden. 0 heißt automatisch", |ui| {
-            let mut n = self.model.state.options.get("prozesse").and_then(|v| v.as_i64()).unwrap_or(0);
-            let r = ui.add(egui::DragValue::new(&mut n).range(0..=128)
-                .custom_formatter(|v, _| if v == 0.0 { "Automatisch".into() } else { format!("{v}") }));
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, "Prozessorkerne"));
+        let cores = hw.get("hardware").and_then(|h| h["cores_logical"].as_i64()).unwrap_or(16).max(1);
+        setting_row(ui, p, "Prozessorkerne", "Wie viele Dokumente gleichzeitig gelesen werden", |ui| {
+            let mut n = self.model.state.options.get("prozesse").and_then(|v| v.as_i64()).unwrap_or(0).clamp(0, cores);
+            let text = if n == 0 { "Automatisch".to_string() } else { format!("{n} von {cores}") };
+            ui.label(RichText::new(text).font(sans(14.0)).color(p.text2));
+            ui.spacing_mut().slider_width = 260.0;
+            let r = ui.add(egui::Slider::new(&mut n, 0..=cores).show_value(false));
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, "Prozessorkerne"));
             if r.changed() {
                 self.model.state.options.insert("prozesse".into(), json!(n));
             }
-            if r.drag_stopped() || r.lost_focus() {
+            if r.drag_stopped() || (r.changed() && !r.dragged()) {
                 self.set_option("prozesse", json!(n));
             }
         });
+    }
+
+    /// Regler über die Modellleiter: nur Stufen, die auf diesen Rechner passen. Ein Klick installiert.
+    fn llm_ladder(&mut self, ui: &mut Ui, p: &Palette, hw: &serde_json::Map<String, serde_json::Value>) {
+        let steps: Vec<serde_json::Value> = hw.get("sprachstufen").and_then(|v| v.as_array()).cloned()
+            .unwrap_or_default().into_iter().filter(|s| s["passt"] == json!(true)).collect();
+        let recommended = hw.get("sprach_empfehlung").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        if steps.is_empty() {
+            setting_row(ui, p, "Modell", "Für ein eingebautes Sprachmodell fehlt auf diesem Rechner der Speicher", |_| {});
+            return;
+        }
+        let current = self.option_str("sprachmodell.stufe");
+        let mut idx = steps.iter().position(|s| s["id"] == current.as_str()).unwrap_or(0);
+        let step = steps[idx].clone();
+        let id = step["id"].as_str().unwrap_or("").to_string();
+        let tempo = step["tempo"].as_str().unwrap_or("");
+        let mut desc = format!("{} GB · läuft hier {}", de_num(step["gb"].as_f64().unwrap_or(0.0)), tempo);
+        if id == recommended {
+            desc.push_str(" · empfohlen für diesen Rechner");
+        }
+        let title = step["name"].as_str().unwrap_or("").to_string();
+        setting_row(ui, p, &title, &desc, |ui| {
+            ui.label(RichText::new("Gründlich").font(sans(13.0)).color(p.text3));
+            ui.spacing_mut().slider_width = 260.0;
+            let r = ui.add(egui::Slider::new(&mut idx, 0..=steps.len() - 1).show_value(false));
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, "Schnell oder gründlich"));
+            ui.label(RichText::new("Schnell").font(sans(13.0)).color(p.text3));
+            if r.changed() {
+                let new = steps[idx]["id"].as_str().unwrap_or("").to_string();
+                self.set_option("sprachmodell.stufe", json!(new));
+            }
+        });
+        let installed = step["installiert"] == json!(true);
+        let status = self.model.downloads.get(&id).cloned().unwrap_or_default();
+        setting_row(ui, p, if installed { "Installiert" } else { "Noch nicht installiert" },
+                    "Einmaliger Download mit Prüfsumme, danach ohne Internet", |ui| {
+            if status == "läuft" {
+                let (done, total, what) = self.model.download_progress.get(&id).cloned().unwrap_or((0, 0, String::new()));
+                let frac = if total > 0 { done as f32 / total as f32 } else { 0.0 };
+                ui.add(egui::ProgressBar::new(frac).desired_width(220.0).desired_height(6.0).fill(p.live));
+                ui.label(RichText::new(format!("{what} {:.0} %", frac * 100.0)).font(sans(13.0)).color(p.text2));
+            } else if installed {
+                if link(ui, p, "Entfernen").clicked() {
+                    self.send(json!({"cmd": "remove_llm", "model": id}));
+                }
+            } else {
+                let gb = step["gb"].as_f64().unwrap_or(0.0);
+                if primary(ui, p, &format!("Installieren ({} GB)", de_num(gb))).clicked() {
+                    self.send(json!({"cmd": "install_llm", "model": id}));
+                    self.model.downloads.insert(id.clone(), "läuft".into());
+                }
+            }
+        });
+    }
+
+    fn extern_llm(&mut self, ui: &mut Ui, p: &Palette) {
+        for (key, label) in [("sprachmodell.adresse", "Adresse"), ("sprachmodell.modell", "Modell")] {
+            let mut value = self.option_str(key);
+            let before = value.clone();
+            let mut commit = false;
+            setting_row(ui, p, label, "", |ui| {
+                let r = ui.add_sized(vec2(280.0, 36.0), egui::TextEdit::singleline(&mut value).margin(Margin::symmetric(10, 8)));
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, label));
+                commit = r.lost_focus();
+            });
+            if value != before {
+                self.model.state.options.insert(key.into(), json!(value.clone()));
+            }
+            if commit {
+                self.send(json!({"cmd": "set_option", "key": key, "value": value}));
+            }
+        }
     }
 
     fn texture(&mut self, ctx: &egui::Context, path: &str) -> Option<TextureHandle> {
@@ -1103,6 +1138,11 @@ fn segmented<'a>(ui: &mut Ui, p: &Palette, options: &[(&'a str, &str)], current:
         }
     }
     picked
+}
+
+/// 14.4 -> "14,4"
+fn de_num(v: f64) -> String {
+    format!("{v:.1}").replace('.', ",")
 }
 
 fn dot(ui: &mut Ui, color: Color32) {

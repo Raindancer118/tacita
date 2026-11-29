@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import shutil
@@ -308,7 +309,8 @@ def _model_key(s: Settings, kind: str) -> str:
         name = f"{s.opt('ki_zweitmodell')}-{s.opt('datumsangaben')}"
     else:
         llm = s.opt("sprachmodell") or {}
-        name = f"{llm.get('modell')}-{llm.get('adresse')}"
+        name = (f"tacita-{llm.get('stufe')}" if llm.get("quelle", "tacita") == "tacita"
+                else f"{llm.get('modell')}-{llm.get('adresse')}")
     return hashlib.sha256(f"{name}-{ANALYSE_VERSION}".encode()).hexdigest()[:12]
 
 
@@ -512,51 +514,56 @@ def _run_models(s: Settings, analysed: list[dict], base_terms: list[Term], say, 
     kinds = [k for k, on in (("ki", bool(s.opt("ki_erkennung"))),
                              ("deid", bool(s.opt("ki_erkennung")) and bool(s.opt("ki_zweitmodell"))),
                              ("sprachmodell", bool(llm_cfg.get("aktiv")))) if on]
-    for kind in kinds:
-        model = None
-        emit({"event": "phase", "name": kind, "total": len(analysed)})
-        for i, a in enumerate(analysed, 1):
-            check()
-            cache = _cache_path(s, kind, f"{a['sha']}-{_model_key(s, kind)}")
-            if cache.exists():
-                extra[a["rel"]] += [Finding.from_list(v) for v in json.loads(cache.read_text(encoding="utf-8"))]
-                continue
-            if model is None:
-                model = _load_model(s, kind)
-            found = []
-            for p in load_pages(s, a["sha"]):
-                st = p.text_stream()
-                words = p.streams.get(st, [])
-                if not words:
-                    continue
-                text, offsets = stream_text(words)
-                if kind == "deid":
-                    from .deid_model import deid_findings
-                    found += deid_findings(model, p.index, st, text, offsets, s.exceptions,
-                                           keep_dates=s.opt("datumsangaben") != "schwaerzen")
-                elif kind == "ki":
-                    from .ner import ner_findings
-                    found += ner_findings(model, p.index, st, text, offsets, float(s.opt("ki_vorschlag_schwelle")),
-                                          s.exceptions)
-                else:
-                    from .llm import ask
-                    hits = ask(llm_cfg.get("adresse", "http://127.0.0.1:11434"), llm_cfg.get("modell"), text)
-                    hits = [(trim_entity(t, c), c) for t, c in hits]
-                    terms = [Term(t, c, "sprachmodell") for t, c in hits
-                             if len(plain(t)) >= 2 and not is_exception(t, s.exceptions)]
-                    for stn, ws_ in p.streams.items():
-                        found += [Finding(f.page, f.stream, f.words, f.category, entity_key(f.category, f.text),
-                                          "sprachmodell", 0.8, f.text)
-                                  for f in term_findings(p.index, stn, ws_, TermMatcher(terms))]
-            cache.parent.mkdir(parents=True, exist_ok=True)
-            cache.write_text(json.dumps([f.to_list() for f in found], ensure_ascii=False), encoding="utf-8")
-            extra[a["rel"]] += found
-            say(f"[{i}/{len(analysed)}] {'KI' if kind == 'ki' else 'Sprachmodell'}: {a['rel']}")
-            emit({"event": "progress", "phase": kind, "done": i, "total": len(analysed), "doc": a["rel"]})
+    with contextlib.ExitStack() as stack:  # beendet einen gestarteten Sprachmodell-Server sicher
+        for kind in kinds:
+            _run_kind(s, kind, analysed, extra, llm_cfg, say, emit, check, stack)
     return extra
 
 
-def _load_model(s: Settings, kind: str):
+def _run_kind(s, kind, analysed, extra, llm_cfg, say, emit, check, stack):
+    model = None
+    emit({"event": "phase", "name": kind, "total": len(analysed)})
+    for i, a in enumerate(analysed, 1):
+        check()
+        cache = _cache_path(s, kind, f"{a['sha']}-{_model_key(s, kind)}")
+        if cache.exists():
+            extra[a["rel"]] += [Finding.from_list(v) for v in json.loads(cache.read_text(encoding="utf-8"))]
+            continue
+        if model is None:
+            model = _load_model(s, kind, stack)
+        found = []
+        for p in load_pages(s, a["sha"]):
+            st = p.text_stream()
+            words = p.streams.get(st, [])
+            if not words:
+                continue
+            text, offsets = stream_text(words)
+            if kind == "deid":
+                from .deid_model import deid_findings
+                found += deid_findings(model, p.index, st, text, offsets, s.exceptions,
+                                       keep_dates=s.opt("datumsangaben") != "schwaerzen")
+            elif kind == "ki":
+                from .ner import ner_findings
+                found += ner_findings(model, p.index, st, text, offsets, float(s.opt("ki_vorschlag_schwelle")),
+                                      s.exceptions)
+            else:
+                from .llm import ask
+                hits = ask(model, llm_cfg.get("modell") or "lokal", text)
+                hits = [(trim_entity(t, c), c) for t, c in hits]
+                terms = [Term(t, c, "sprachmodell") for t, c in hits
+                         if len(plain(t)) >= 2 and not is_exception(t, s.exceptions)]
+                for stn, ws_ in p.streams.items():
+                    found += [Finding(f.page, f.stream, f.words, f.category, entity_key(f.category, f.text),
+                                      "sprachmodell", 0.8, f.text)
+                              for f in term_findings(p.index, stn, ws_, TermMatcher(terms))]
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps([f.to_list() for f in found], ensure_ascii=False), encoding="utf-8")
+        extra[a["rel"]] += found
+        say(f"[{i}/{len(analysed)}] {'KI' if kind == 'ki' else 'Sprachmodell'}: {a['rel']}")
+        emit({"event": "progress", "phase": kind, "done": i, "total": len(analysed), "doc": a["rel"]})
+
+
+def _load_model(s: Settings, kind: str, stack: contextlib.ExitStack | None = None):
     if kind == "ki":
         from .ner import NerModel
         return NerModel(str(s.opt("ki_modell")))
@@ -567,9 +574,19 @@ def _load_model(s: Settings, kind: str):
             return DeidModel(str(s.opt("ki_zweitmodell")))
         except DeidUnavailable as e:
             raise NerUnavailable(str(e)) from e
+    cfg = s.opt("sprachmodell") or {}
+    if cfg.get("quelle", "tacita") == "tacita":
+        from . import llm_runtime
+        from .ner import NerUnavailable
+        stufe = cfg.get("stufe") or "qwen3-4b"
+        if not llm_runtime.installiert(stufe):
+            raise NerUnavailable(f"Sprachmodell {stufe} ist nicht installiert (Einstellungen, Sprachmodell)")
+        server = llm_runtime.Server(stufe)
+        return stack.enter_context(server) if stack is not None else server.__enter__()
     from .llm import check_endpoint
-    check_endpoint((s.opt("sprachmodell") or {}).get("adresse", "http://127.0.0.1:11434"))
-    return True
+    url = cfg.get("adresse", "http://127.0.0.1:11434")
+    check_endpoint(url)
+    return url
 
 
 def _add_context(s: Settings, suggestions: list[Suggestion], analysed: list[dict]):

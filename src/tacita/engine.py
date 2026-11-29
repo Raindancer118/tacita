@@ -3,7 +3,8 @@
     python -m tacita.engine <arbeitsordner>
 
 Befehle: start, stop, state, add_term(text, category), remove_term(text), add_exception(text),
-remove_exception(text), answer(text, category, decision=schwaerzen|behalten), set_option(key, value), hardware, apply_profile(name), download_model(model), quit
+remove_exception(text), answer(text, category, decision=schwaerzen|behalten), set_option(key, value), hardware, apply_profile(name), download_model(model), install_llm(model),
+remove_llm(model), quit
 Ereignisse: ready, phase, progress, preview, doc_done, done, stopped, state, error
 """
 from __future__ import annotations
@@ -20,6 +21,7 @@ from pathlib import Path
 from . import __version__
 from .config import (append_line, init_workspace, load_settings, options_flat, parse_term_line, remove_line,
                      set_option)
+from . import llm_runtime
 from .hardware import KI_MODELLE, ZWEITMODELL, detect, installed_models, suggest
 from .report import read_suggestions
 from .textnorm import plain
@@ -99,6 +101,14 @@ class Engine:
             if model not in {m["id"] for m in KI_MODELLE} | {ZWEITMODELL["id"]}:
                 return self.emit({"event": "error", "message": f"Unbekanntes Modell: {model}"})
             threading.Thread(target=self._download, args=(model,), daemon=True).start()
+        elif name == "install_llm":
+            stufe = str(cmd.get("model", ""))
+            if stufe not in {m["id"] for m in llm_runtime.MODELLE}:
+                return self.emit({"event": "error", "message": f"Unbekanntes Sprachmodell: {stufe}"})
+            threading.Thread(target=self._install_llm, args=(stufe,), daemon=True).start()
+        elif name == "remove_llm":
+            llm_runtime.entfernen(str(cmd.get("model", "")))
+            threading.Thread(target=self._hardware, daemon=True).start()
         elif name == "debug_print":
             print("Bibliothek schreibt ungefragt auf stdout")
         else:
@@ -106,10 +116,33 @@ class Engine:
 
     def _hardware(self):
         url = (load_settings(self.ws).opt("sprachmodell") or {}).get("adresse", "http://127.0.0.1:11434")
-        self.suggestion = suggest(detect(url))
+        hw = detect(url)
+        self.suggestion = suggest(hw)
         installed = installed_models()
         self.emit({"event": "hardware", **self.suggestion,
-                   "ki_modelle": [{**m, "installed": m["id"] in installed} for m in KI_MODELLE]})
+                   "ki_modelle": [{**m, "installed": m["id"] in installed} for m in KI_MODELLE],
+                   "sprachstufen": llm_runtime.stufen(hw), "sprach_empfehlung": llm_runtime.empfehlung(hw)})
+
+    def _install_llm(self, stufe: str):
+        """Eigener Prozess ohne Netzsperre, lädt nur Laufzeit und Modell (mit Prüfsumme)."""
+        self.emit({"event": "download", "model": stufe, "status": "läuft"})
+        env = {k: v for k, v in os.environ.items() if k not in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")}
+        flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        proc = subprocess.Popen([sys.executable, "-m", "tacita.llm_runtime", stufe], env=env, text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=flags)
+        error = ""
+        for line in proc.stdout:
+            try:
+                msg = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if "erledigt" in msg:
+                self.emit({"event": "download", "model": stufe, "status": "läuft", "was": msg["was"],
+                           "erledigt": msg["erledigt"], "gesamt": msg["gesamt"]})
+            error = msg.get("fehler", error)
+        ok = proc.wait() == 0
+        self.emit({"event": "download", "model": stufe, "status": "fertig" if ok else "fehler", "message": error})
+        self._hardware()
 
     def _download(self, model: str):
         """Einziger Weg ins Internet: eigener Prozess ohne Netzsperre, lädt nur das Modell."""

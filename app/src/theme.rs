@@ -107,6 +107,8 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
     v.widgets.active.weak_bg_fill = p.surface2;
     v.widgets.active.bg_stroke = Stroke::new(2.0, p.ink);
     v.widgets.open = v.widgets.active;
+    v.slider_trailing_fill = true;
+    v.handle_shape = egui::style::HandleShape::Circle;
     ctx.set_visuals_of(theme, v);
     ctx.style_mut_of(theme, |s| {
         s.spacing.item_spacing = egui::vec2(8.0, 8.0);
