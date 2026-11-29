@@ -245,3 +245,19 @@ def test_builtin_word_list_is_readable_and_used():
     assert "*ologie" in words and "klinik" in words and not any(w.startswith("#") for w in words)
     assert harmless_model_text("Neuroradiologie") and harmless_model_text("Oberärztin")
     assert not harmless_model_text("Wacker")
+
+
+@pytest.mark.parametrize("text, category, keep", [
+    ("Nephrologie", "PERSON", False),     # "Leitender Oberarzt Nephrologie" im Scan
+    ("Pädiatrie", "ORGANISATION", False),
+    ("Hypertonie", "PERSON", False),
+    ("Wacker", "PERSON", True),
+    ("Szczepański", "PERSON", True),
+    ("12", "KENNUMMER", True),            # "Zimmer 12": Hinweiswort-Nummern bleiben geschwärzt
+])
+def test_cue_findings_spare_specialties(workspace, text, category, keep):
+    from tacita.config import load_settings
+    from tacita.detect import Finding
+    from tacita.pipeline import _keep
+    s = load_settings(workspace)
+    assert _keep(s, Finding(0, "ocr", (0,), category, "x", "hinweiswort", 0.8, text)) is keep

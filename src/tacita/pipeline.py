@@ -22,8 +22,8 @@ from typing import Callable
 
 from . import netguard
 from .config import Settings, load_settings, profile_terms
-from .detect import (SOURCE_PRIORITY, Finding, cue_findings, entity_key, pattern_findings, stream_text,
-                     plausible_model_finding, term_findings, trim_entity)
+from .detect import (SOURCE_PRIORITY, Finding, cue_findings, entity_key, harmless_model_text, pattern_findings,
+                     stream_text, plausible_model_finding, term_findings, trim_entity)
 from .document import ANALYSE_VERSION, SUPPORTED, PageData, analyse
 from .output import boxes_for, heal_text, render_pdf, render_text
 from .placeholders import Registry
@@ -158,6 +158,11 @@ def _rule_findings(s: Settings, pages: list[PageData], matcher: TermMatcher) -> 
     return found
 
 
+def _fachwort(f: Finding) -> bool:
+    from .diagnoses import common_diagnosis
+    return harmless_model_text(f.text) or common_diagnosis(f.text, f.category)
+
+
 def _keep(s: Settings, f: Finding) -> bool:
     """Gilt der Fund nach den Einstellungen? Begriffe, Profil und seltene Erkrankungen gelten immer."""
     if f.category == "DATUM" and s.opt("datumsangaben") != "schwaerzen":
@@ -170,6 +175,8 @@ def _keep(s: Settings, f: Finding) -> bool:
         return False
     if f.source in ("ki", "deid", "sprachmodell") and not plausible_model_finding(f.text, f.category, f.source):
         return False
+    if f.source == "hinweiswort" and _fachwort(f):
+        return False  # "Oberarzt Nephrologie": das Wort nach der Rolle ist eine Fachrichtung, kein Name
     return not is_exception(f.text, s.exceptions)
 
 
@@ -782,7 +789,8 @@ def _learn(s: Settings, analysed: list[dict], extra: dict[str, list[Finding]], b
             text = re.sub(r"\s+", " ", f.text).strip(" ,.;:")
             if len(plain(text)) < 3 or is_numeric(text) or is_exception(text, s.exceptions) \
                     or (f.source in ("ki", "deid", "sprachmodell")
-                        and not plausible_model_finding(text, f.category, f.source)):
+                        and not plausible_model_finding(text, f.category, f.source)) \
+                    or (f.source == "hinweiswort" and _fachwort(f)):
                 continue
             if known.find(text.split()):
                 continue
