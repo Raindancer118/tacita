@@ -207,6 +207,16 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
+def server_args(model: Path, port: int, threads: int | None) -> list[str]:
+    """Kontextspeicher in 8 Bit und nur ein Anfrage-Platz: so passt ein 4B-Modell samt 8192 Token ganz in 4 GB
+    Grafikspeicher. Teilweise auf der CPU dauerte eine Seite rund zwei Minuten."""
+    args = ["-m", str(model), "--host", "127.0.0.1", "--port", str(port), "--fit", "on", "-c", "8192",
+            "-np", "1", "-ctk", "q8_0", "-ctv", "q8_0", "-fa", "on", "--reasoning-budget", "0", "--offline"]
+    if threads:
+        args += ["--threads", str(threads)]
+    return args
+
+
 class Server:
     """Startet llama-server für die Dauer eines Laufs: `with Server("gemma4-12b") as url: ...`"""
 
@@ -221,10 +231,7 @@ class Server:
     def __enter__(self) -> str:
         exe = _server_exe()
         port = _free_port()
-        args = [str(exe), "-m", str(_model_path(self.model_id)), "--host", "127.0.0.1", "--port", str(port),
-                "--fit", "on", "-c", "8192", "--reasoning-budget", "0", "--offline"]
-        if self.threads:
-            args += ["--threads", str(self.threads)]
+        args = [str(exe)] + server_args(_model_path(self.model_id), port, self.threads)
         env = dict(os.environ)
         if os.name != "nt":
             env["LD_LIBRARY_PATH"] = f"{exe.parent}:{env.get('LD_LIBRARY_PATH', '')}"

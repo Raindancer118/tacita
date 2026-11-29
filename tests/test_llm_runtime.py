@@ -134,3 +134,25 @@ def test_server_closed_during_start_does_not_survive(tmp_path, monkeypatch):
     t.join(10)
     assert not t.is_alive() and errors
     assert server.proc.poll() is not None
+
+
+def test_server_args_keep_the_model_on_small_gpus():
+    """4 GB Grafikspeicher: 8-Bit-Kontextspeicher und ein einziger Platz, damit das Modell ganz auf die GPU passt."""
+    args = rt.server_args(Path("m.gguf"), 4711, None)
+    joined = " ".join(args)
+    for flag in ("-np 1", "-ctk q8_0", "-ctv q8_0", "-fa on", "--fit on", "--offline", "--host 127.0.0.1",
+                 "--port 4711"):
+        assert flag in joined, flag
+    assert "--threads" not in args
+    assert rt.server_args(Path("m.gguf"), 1, 6)[-2:] == ["--threads", "6"]
+
+
+def test_full_pass_only_asks_for_names():
+    """Nummern, Kontaktdaten und Daten finden die Regeln zuverlässiger. Das Modell soll nur schreiben, was nur es
+    kann: jedes gesparte Ausgabewort spart auf schwacher Hardware spürbar Zeit."""
+    from tacita.llm import PROMPT, parse
+    task = PROMPT.split("Antworte")[0]
+    for word in ("Personen", "Einrichtungen", "Orte"):
+        assert word in task
+    assert "TELEFON" not in PROMPT and "GEBURTSDATUM" not in PROMPT
+    assert parse('{"funde": [{"text": "0421 555", "kategorie": "TELEFON"}]}') == [("0421 555", "TELEFON")]

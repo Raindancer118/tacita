@@ -11,13 +11,14 @@ from urllib.parse import urlparse
 from .netguard import is_local
 
 PROMPT = """Du bekommst einen Ausschnitt aus einem deutschen medizinischen Dokument (Arztbrief, Befund, Rechnung).
-Finde ALLE Angaben, mit denen sich eine Person identifizieren lässt: Namen von Patienten, Angehörigen, Ärzten und
-Personal, Namen von Kliniken, Praxen, Laboren, Adressen, Orte, Telefonnummern, E-Mail-Adressen, Geburtsdaten,
-Versicherten-, Patienten-, Fall-, Rechnungs- und Kontonummern.
-Nicht dazu gehören: Diagnosen, Krankheitsnamen (auch Eponyme wie Morbus Parkinson), Medikamente, Laborwerte,
-Fachabteilungen, Beträge, Behandlungsdaten.
-Gib die Fundstellen exakt so zurück, wie sie im Text stehen, auch mit Tippfehlern.
-Antworte nur mit JSON: {"funde": [{"text": "...", "kategorie": "PERSON|ORGANISATION|ADRESSE|ORT|TELEFON|EMAIL|GEBURTSDATUM|KENNUMMER"}]}
+Finde alle NAMEN darin:
+- Personen: Patienten, Angehörige, Ärzte, Personal (auch einzelne Vor- oder Nachnamen)
+- Einrichtungen: Kliniken, Praxen, Labore, Krankenkassen, Firmen
+- Orte: Städte, Stadtteile, Straßennamen
+Telefonnummern, E-Mails, Nummern und Daten erkennt ein anderes Programm, die gehören NICHT in die Antwort.
+Ebenfalls nicht: Diagnosen, Krankheiten (auch Morbus Parkinson), Medikamente, Fachabteilungen, Berufsbezeichnungen.
+Gib jeden Namen genau so zurück, wie er im Text steht, auch mit Tippfehlern, und jeden nur einmal.
+Antworte nur mit JSON: {"funde": [{"text": "...", "kategorie": "PERSON|ORGANISATION|ORT"}]}
 
 Text:
 """
@@ -38,7 +39,7 @@ def check_endpoint(url: str):
 def ask(url: str, model: str, text: str, timeout: float = 300) -> list[tuple[str, str]]:
     check_endpoint(url)
     body = json.dumps({
-        "model": model, "temperature": 0, "stream": False,
+        "model": model, "temperature": 0, "stream": False, "max_tokens": 512,
         "response_format": {"type": "json_object"},
         "messages": [{"role": "user", "content": PROMPT + text}],
     }).encode()
