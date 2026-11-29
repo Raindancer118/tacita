@@ -618,7 +618,8 @@ def _emit_focus(s: Settings, emit, kind: str, a: dict, found: list[Finding]):
         return
     try:
         from .live import finding_boxes, focus_event
-        emit(focus_event(kind, a["rel"], a["live"], finding_boxes(load_pages(s, a["sha"]), found)))
+        shown = [f for f in found if _keep(s, f)]  # nur zeigen, was am Ende auch geschwärzt wird
+        emit(focus_event(kind, a["rel"], a["live"], finding_boxes(load_pages(s, a["sha"]), shown)))
     except Exception:
         pass
 

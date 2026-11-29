@@ -60,6 +60,10 @@ _FACH = re.compile(
     r"klinik|kliniken|klinikum|abteilung|station|ambulanz|zentrum|bereich|fachbereich|sektion|institut|praxis|"
     r"poliklinik|notaufnahme|intensivstation|hno|innere|allgemeine|spezielle|operative|konservative|koronare|"
     r"akute|akuter|chronische|chronischer|arterielle|essentielle|"
+    # Funktionen und Rollen: verraten niemanden, der Name daneben wird eigens geschwärzt
+    r"\w*(?:arzt|ärztin|ärzte)|leitend\w*|stellvertretend\w*|geschäftsführend\w*|komm|kommissarisch\w*|"
+    r"assistenz|pflegekraft|pflegedienstleitung|stationsleitung|krankenschwester|krankenpfleger\w*|"
+    r"psycholog\w*|physiotherapeut\w*|ergotherapeut\w*|logopäd\w*|sozialdienst|mfa|pdl|"
     r"für|und|der|die|das|des|den|dem|f\.)$", re.I)
 # Feldnamen ohne Wert, etwa "KVNR:" oder "Pat.-ID:", der Wert selbst wird über die Muster geschwärzt
 _FELD = re.compile(
@@ -80,6 +84,9 @@ def plausible_model_finding(text: str, category: str, source: str) -> bool:
     """Modelle, vor allem kleine Sprachmodelle, melden auch Diagnosen, Beträge oder Behandlungsdaten. Ein Fund
     zählt nur, wenn er nach dem aussieht, was er sein soll."""
     if harmless_model_text(text):
+        return False
+    from .diagnoses import common_diagnosis
+    if common_diagnosis(text, category):
         return False
     words = [re.sub(r"[^\wÄÖÜäöüß-]", "", w) for w in text.split()]
     words = [w for w in words if w]

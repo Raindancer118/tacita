@@ -140,6 +140,11 @@ def test_short_names_are_followed_through_the_document(workspace):
     ("Klinik für Infektiologie", "ORGANISATION", False),
     ("Intensivmedizin", "ORGANISATION", False),
     ("Kardiologie", "ORT", False),
+    ("Pädiatrie", "ORGANISATION", False),
+    ("Leitender Oberarzt", "PERSON", False),
+    ("Stationsärztin", "PERSON", False),
+    ("Chefarzt der Klinik für Kardiologie", "PERSON", False),
+    ("Oberarzt Dr. Wacker", "PERSON", True),
     ("KVNR:", "KENNUMMER", False),
     ("Fall-Nr.:", "KENNUMMER", False),
     ("Pat.-ID:", "KENNUMMER", False),
@@ -183,6 +188,10 @@ def test_rules_and_own_terms_are_never_overruled_by_the_medical_guard(workspace)
     ("Stephanie Krüger", "PERSON", "ki", True),
     ("Melanie", "PERSON", "deid", True),
     ("Rose", "PERSON", "ki", True),
+    ("Asthma bronchiale", "PERSON", "sprachmodell", False),
+    ("Vorhofflimmern", "ORGANISATION", "deid", False),
+    ("Krebs", "PERSON", "ki", True),  # Nachname, auch wenn es eine Diagnose ist
+    ("Parkinson", "PERSON", "ki", False),  # medizinischer Eigenname (medizin_ausnahmen.txt), Kontextprüfung entscheidet
 ])
 def test_model_findings_must_look_like_what_they_claim(workspace, text, category, source, keep):
     """Kleine Sprachmodelle halluzinieren. Was nicht nach Name oder Nummer aussieht, wird nicht geschwärzt."""
@@ -212,3 +221,19 @@ def test_text_layer_boxes_hug_the_glyphs():
         assert w.y1 - w.y0 <= 11 * 1.1, f"{w.text}: {w.y1 - w.y0:.1f} pt hoch"
         assert w.y0 < 100 - 11 * 0.6 and w.y1 > 100 + 11 * 0.15, "Ober- und Unterlängen bleiben abgedeckt"
     assert pymupdf.TOOLS.set_small_glyph_heights() is False, "globale Einstellung wird zurückgesetzt"
+
+
+def test_live_view_only_frames_what_will_really_be_redacted(workspace, monkeypatch):
+    from tacita import pipeline
+    from tacita.config import load_settings
+    from tacita.detect import Finding
+    s = load_settings(workspace)
+    shown = {}
+    monkeypatch.setattr(pipeline, "load_pages", lambda _s, _sha: [])
+    import tacita.live as live
+    monkeypatch.setattr(live, "finding_boxes", lambda _p, found: {0: [[0, 0, 1, 1, f.text] for f in found]})
+    found = [Finding(0, "ocr", (0,), "ORGANISATION", "x", "ki", 0.9, "Pädiatrie"),
+             Finding(0, "ocr", (1,), "PERSON", "y", "ki", 0.9, "Wigbert Wacker")]
+    pipeline._emit_focus(s, lambda ev: shown.update(ev), "ki", {"rel": "a.pdf", "sha": "x",
+                         "live": [{"page": 0, "image": "i.png", "boxes": [], "rules": []}]}, found)
+    assert [b[4] for b in shown["pages"][0]["boxes"]] == ["Wigbert Wacker"]
