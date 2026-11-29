@@ -137,6 +137,7 @@ def main():
     ap.add_argument("--scan", action="store_true")
     ap.add_argument("--ki", action="store_true")
     ap.add_argument("--modell", default="urchade/gliner_multi_pii-v1")
+    ap.add_argument("--sprachmodell", help="Stufe des eingebauten Sprachmodells, z. B. qwen3-4b")
     ap.add_argument("--details", action="store_true")
     ap.add_argument("--ordner", help="Arbeitsordner behalten statt temporär")
     ap.add_argument("--json", help="Ergebnis zusätzlich als JSON schreiben")
@@ -149,8 +150,9 @@ def main():
     try:
         ws = init_workspace(tmp / "ws")
         (ws / "einstellungen.yaml").write_text(
-            f"optionen:\n  ki_erkennung: {str(a.ki).lower()}\n  ki_modell: {a.modell}\n  prozesse: 0\n",
-            encoding="utf-8")
+            f"optionen:\n  ki_erkennung: {str(a.ki).lower()}\n  ki_modell: {a.modell}\n  prozesse: 0\n"
+            + (f"  sprachmodell:\n    aktiv: true\n    quelle: tacita\n    stufe: {a.sprachmodell}\n"
+               if a.sprachmodell else ""), encoding="utf-8")
         for i, d in enumerate(data):
             make_pdf(d["text"], ws / "Eingang" / f"brief_{i:03d}.pdf", a.scan)
         t0 = time.time()
@@ -203,7 +205,8 @@ def main():
             "je_typ": {t: [found[t], total[t]] for t in total},
         }
         print(f"\n{a.datensatz} {a.split if a.datensatz == 'sparcling' else a.sprache}, "
-              f"{'Scan' if a.scan else 'digital'}, KI {a.modell if a.ki else 'aus'}, {n} Briefe in {dauer:.0f} s")
+              f"{'Scan' if a.scan else 'digital'}, KI {a.modell if a.ki else 'aus'}, "
+              f"Sprachmodell {a.sprachmodell or 'aus'}, {n} Briefe in {dauer:.0f} s")
         print(f"{'Kategorie':<24}{'erkannt':>10}{'gesamt':>8}{'Quote':>8}")
         for typ in sorted(total, key=lambda t: -total[t]):
             print(f"{typ:<24}{found[typ]:>10}{total[typ]:>8}{found[typ] / total[typ]:>8.1%}")

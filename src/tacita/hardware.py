@@ -136,7 +136,7 @@ def _language_model(hw: Hardware, level: str) -> tuple[str | None, list[str]]:
     ids = [m["id"] for m in rt.MODELLE]
     choice = best
     if level == "ausgewogen":  # eine Stufe kleiner, die ebenfalls zügig läuft
-        ok = [s["id"] for s in rt.stufen(hw) if s["tempo"] in ("schnell", "mittel")]
+        ok = [s["id"] for s in rt.stufen(hw) if s["tempo"] == "schnell"]
         smaller = [i for i in ok if ids.index(i) < ids.index(best)]
         choice = smaller[-1] if smaller else best
     name = next(m["name"] for m in rt.MODELLE if m["id"] == choice)
