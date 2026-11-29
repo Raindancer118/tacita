@@ -43,7 +43,13 @@ class RareMatcher:
         self.abbrev: dict[str, str] = {}
         self.icd: dict[str, str] = {}
         common = common_words(True)
-        for code, rank, kind, value in _rows():
+        rows = list(_rows())
+        ranks = {code: rank for code, rank, _, _ in rows}
+        # Deutsche Synonyme aus der Alpha-ID-SE (BfArM), verknüpft über die Orpha-Kennnummer: die Seltenheit
+        # bestimmt weiterhin Orphanet, die Alpha-ID liefert zusätzliche Schreibweisen aus dem ICD-Verzeichnis.
+        from .diagnoses import orpha_terms
+        rows += [(code, ranks[code], "name", text) for code, text in orpha_terms() if code in ranks]
+        for code, rank, kind, value in rows:
             if rank > max_rank:
                 continue
             if kind == "icd10":

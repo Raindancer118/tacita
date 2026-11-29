@@ -36,6 +36,7 @@ Messung an MultiGraSCCo (63 synthetische Arztbriefe je Sprache, `benchmarks/gras
 ## Quellen und Lizenzen
 
 - Seltene Erkrankungen: Orphanet/Orphadata, CC BY 4.0 (`scripts/orphanet_build.py` baut `data/seltene_erkrankungen.tsv`)
+- Diagnosebegriffe: Alpha-ID-SE Version 2027 des BfArM, unverändert mitgeliefert (`src/tacita/data/alphaidse2027.zip`, Downloadbedingungen liegen im Archiv bei). Die Erstellung erfolgt unter Verwendung der maschinenlesbaren Fassung des Bundesinstituts für Arzneimittel und Medizinprodukte (BfArM). Für die in der Alpha-ID-SE enthaltenen Orpha-Kennnummern ist der Inhaber der Nutzungsrechte das INSERM US14 (Institut national de la santé et de la recherche médicale), 96, rue Didot, 75014 Paris, Frankreich.
 - Testdaten: MultiGraSCCo, Modersohn et al., CC BY 4.0, https://zenodo.org/records/18847836
 - KI-Modell: urchade/gliner_multi_pii-v1 (Apache 2.0)
 - Schrift: Plus Jakarta Sans (OFL 1.1), als „Tacita Sans“ mit festen Tabellenziffern (`scripts/font_tabular.py`)
