@@ -353,3 +353,16 @@ fn ki_slider_stays_on_fast_when_the_second_model_is_off() {
     let h = harness_sized(a, 2200.0);
     assert!(h.query_by_label("Ein KI-Modell (GLiNER)").is_some(), "Regler springt nicht auf »Zwei KI-Modelle«");
 }
+
+
+#[test]
+fn finished_parallel_phase_disappears() {
+    let mut a = running_app();
+    a.feed(ev(r#"{"event":"phase","name":"sprachmodell","total":15}"#), 0.0);
+    a.feed(ev(r#"{"event":"phase","name":"ki","total":15}"#), 0.0);
+    a.feed(ev(r#"{"event":"progress","phase":"ki","done":15,"total":15,"doc":"a.pdf"}"#), 0.0);
+    a.feed(ev(r#"{"event":"progress","phase":"sprachmodell","done":7,"total":15,"doc":"b.pdf"}"#), 0.0);
+    let h = harness(a);
+    assert!(h.query_by_label("KI-Erkennung").is_none(), "fertige KI-Zeile ist weg");
+    assert!(h.query_by_label_contains("7 von 15").is_some());
+}

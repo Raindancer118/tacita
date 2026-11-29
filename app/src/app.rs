@@ -513,7 +513,8 @@ impl TacitaApp {
     }
 
     fn progress(&mut self, ui: &mut Ui, p: &Palette, now: f64) {
-        if self.model.lanes.len() > 1 {
+        // Mehrere Zeilen nur, solange wirklich mehrere Phasen gleichzeitig laufen
+        if self.model.lanes.iter().filter(|l| l.done < l.total).count() > 1 {
             return self.lanes(ui, p, now);
         }
         let m = &self.model;
@@ -553,7 +554,7 @@ impl TacitaApp {
 
     /// Mehrere Phasen gleichzeitig: eine Zeile je Phase, darunter die Wartemeldung des Sprachmodells.
     fn lanes(&mut self, ui: &mut Ui, p: &Palette, now: f64) {
-        let lanes = self.model.lanes.clone();
+        let lanes: Vec<_> = self.model.lanes.iter().filter(|l| l.done < l.total).cloned().collect();
         for (i, l) in lanes.iter().enumerate() {
             if i > 0 {
                 ui.add_space(14.0);

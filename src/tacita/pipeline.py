@@ -619,6 +619,7 @@ def _run_kind(s, kind, analysed, extra, llm_cfg, say, emit, check, stack):
             cached = [Finding.from_list(v) for v in json.loads(cache.read_text(encoding="utf-8"))]
             extra[a["rel"]] += cached
             _emit_focus(s, emit, kind, a, cached)
+            emit({"event": "progress", "phase": kind, "done": i, "total": len(analysed), "doc": a["rel"]})
             continue
         if model is None:
             emit({"event": "detail", "text": {"ki": "KI-Modell wird geladen", "deid": "Klinik-Modell wird geladen",

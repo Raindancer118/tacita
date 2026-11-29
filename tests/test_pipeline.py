@@ -360,3 +360,22 @@ def test_errors_and_stop_reach_the_caller_from_both_lanes(workspace, monkeypatch
     with pytest.raises(pipeline.Cancelled):
         pipeline._run_models(s, [{"rel": "a.pdf"}], [], lambda m: None, check=check)
     assert _t.monotonic() - t0 < 2, "beide Fäden hören auf"
+
+
+def test_cached_model_results_count_as_progress(workspace):
+    """Zweiter Lauf: KI-Ergebnisse aus dem Zwischenspeicher. Der Fortschritt muss trotzdem bis zum Ende laufen,
+    sonst steht in der App »0 von 15«, obwohl die KI längst fertig ist."""
+    from collections import defaultdict
+
+    from tacita import pipeline
+    from tacita.config import load_settings
+    s = load_settings(workspace)
+    analysed = [{"rel": f"{i}.pdf", "sha": f"{i:064d}"} for i in range(3)]
+    for a in analysed:
+        cache = pipeline._cache_path(s, "ki", f"{a['sha']}-{pipeline._model_key(s, 'ki')}")
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text("[]", encoding="utf-8")
+    events = []
+    pipeline._run_kind(s, "ki", analysed, defaultdict(list), {}, lambda m: None, events.append, lambda: None, None)
+    done = [e["done"] for e in events if e.get("event") == "progress"]
+    assert done == [1, 2, 3]
