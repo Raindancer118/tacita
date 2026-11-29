@@ -235,10 +235,13 @@ fn live_view_shows_every_phase() {
     // Lesen: Scanlinie
     let mut a = running_app();
     a.feed(ev(r#"{"event":"focus","phase":"lesen","doc":"2025/Arztbrief_Klinikum.pdf",
-                 "pages":[{"page":0,"image":"preview.png","boxes":[]}]}"#), 0.0);
+                 "pages":[{"page":0,"image":"preview.png","boxes":[],
+                           "rules":[[0.083,0.6,0.3,0.62,"TELEFON"],[0.4,0.6,0.7,0.62,"EMAIL"],
+                                    [0.3,0.2,0.42,0.215,"GEBURTSDATUM"]]}]}"#), 0.0);
     let mut h = harness(a);
     h.run_steps(40);
     assert!(h.query_by_label("Wird gelesen").is_some());
+    assert!(h.query_by_label("Feste Regeln: 3 Stellen").is_some());
     assert!(h.query_by_label("Dokument 12 von 61").is_some());
     save(&mut h, "live-lesen");
 

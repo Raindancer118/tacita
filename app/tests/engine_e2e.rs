@@ -19,7 +19,7 @@ fn client_drives_real_engine() {
                   dir.join("Eingang").join("brief.png")).unwrap();
     let mut engine = Engine::spawn(&dir, || {}).expect("Engine startet");
     let mut model = Model::default();
-    let mut wait_for = |engine: &mut Engine, model: &mut Model, want: fn(&Event) -> bool| {
+    let wait_for = |engine: &mut Engine, model: &mut Model, want: fn(&Event) -> bool| {
         let end = Instant::now() + Duration::from_secs(300);
         while Instant::now() < end {
             if let Ok(ev) = engine.events.recv_timeout(Duration::from_millis(200)) {

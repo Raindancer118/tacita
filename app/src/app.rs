@@ -638,25 +638,32 @@ impl TacitaApp {
                                         CornerRadius::ZERO, Color32::from_rgba_unmultiplied(p.live.r(), p.live.g(), p.live.b(), a));
                 }
                 painter.hline(rect.x_range(), y, Stroke::new(2.0, p.live));
+                // Regel-Funde tauchen auf, sobald die Linie sie beim ersten Durchlauf erreicht hat
+                let first_pass = t < 1.6;
+                for b in &pv.rules {
+                    let r = px(b);
+                    if first_pass && r.center().y > y {
+                        continue;
+                    }
+                    finding_frame(&painter, p, r, 1.0);
+                }
             }
             Mode::Found => {
                 // Funde erscheinen nacheinander als grüne Rahmen, sie werden erst am Ende geschwärzt
+                for b in &pv.rules {
+                    finding_frame(&painter, p, px(b), 1.0);
+                }
                 let stagger = (0.9 / pv.boxes.len().max(1) as f64).min(0.08);
                 for (i, b) in pv.boxes.iter().enumerate() {
                     let k = ((t - i as f64 * stagger) / 0.22).clamp(0.0, 1.0) as f32;
                     if k <= 0.0 {
                         continue;
                     }
-                    let r = px(b).expand(2.0 + 4.0 * (1.0 - k));
-                    let a = (k * 255.0) as u8;
-                    let c = Color32::from_rgba_unmultiplied(p.live.r(), p.live.g(), p.live.b(), a);
-                    painter.rect_filled(r, CornerRadius::same(2),
-                                        Color32::from_rgba_unmultiplied(p.live.r(), p.live.g(), p.live.b(), a / 6));
-                    painter.rect_stroke(r, CornerRadius::same(2), Stroke::new(1.5, c), egui::StrokeKind::Outside);
+                    finding_frame(&painter, p, px(b).expand(4.0 * (1.0 - k)), k);
                 }
             }
             Mode::Final => {
-                // Textmarker: ein Strich nach dem anderen, links nach rechts, leicht über die Schrift hinaus
+                // Textmarker: ein Strich nach dem anderen, links nach rechts, genau so groß wie im fertigen PDF
                 for (b, (start, dur)) in pv.boxes.iter().zip(wipe_schedule(&pv.boxes)) {
                     let k = ((t - start) / dur).clamp(0.0, 1.0) as f32;
                     if k <= 0.0 {
@@ -664,8 +671,6 @@ impl TacitaApp {
                     }
                     let eased = if k < 0.5 { 2.0 * k * k } else { 1.0 - (-2.0 * k + 2.0).powi(2) / 2.0 };
                     let full = px(b);
-                    let pad = (full.height() * 0.12).max(1.0);
-                    let full = full.expand2(vec2(pad, pad));
                     let x1 = full.left() + full.width() * eased;
                     painter.rect_filled(Rect::from_min_max(full.min, pos2(x1, full.bottom())), CornerRadius::same(1), p.redact);
                     if k < 1.0 {
@@ -704,12 +709,13 @@ impl TacitaApp {
         ui.add_space(20.0);
         let mut labels: BTreeMap<String, usize> = BTreeMap::new();
         for pv in shown {
-            for b in &pv.boxes {
+            for b in pv.boxes.iter().chain(&pv.rules) {
                 *labels.entry(b.4.clone()).or_default() += 1;
             }
         }
         let heading = match mode {
-            Mode::Scan => String::new(),
+            Mode::Scan if labels.is_empty() => String::new(),
+            Mode::Scan => format!("Feste Regeln: {} Stellen", labels.values().sum::<usize>()),
             Mode::Found if labels.is_empty() => "Hier nichts Neues gefunden".to_string(),
             Mode::Found => format!("{} Stellen gefunden", labels.values().sum::<usize>()),
             Mode::Final => format!("Ersetzt durch {} Platzhalter", labels.len()),
@@ -720,7 +726,7 @@ impl TacitaApp {
         }
         for (label, n) in labels {
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
-            let text = if mode == Mode::Found { category_label(&label).to_string() } else { format!("[{label}]") };
+            let text = if mode == Mode::Final { format!("[{label}]") } else { category_label(&label).to_string() };
             ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, text, sans(13.0), p.text1);
             ui.painter().text(r.right_center(), egui::Align2::RIGHT_CENTER, format!("{n}×"), sans(13.0), p.text3);
         }
@@ -1278,6 +1284,16 @@ fn link(ui: &mut Ui, p: &Palette, text: &str) -> egui::Response {
     ui.add(egui::Button::new(RichText::new(text).font(strong(14.0)).color(p.text1).underline()).frame(false))
 }
 
+/// Grüner Rahmen um eine Stelle, die geschwärzt wird. k blendet ein (0 bis 1).
+fn finding_frame(painter: &egui::Painter, p: &Palette, r: Rect, k: f32) {
+    let r = r.expand(2.0);
+    let a = (k * 255.0) as u8;
+    painter.rect_filled(r, CornerRadius::same(2), Color32::from_rgba_unmultiplied(p.live.r(), p.live.g(), p.live.b(), a / 6));
+    painter.rect_stroke(r, CornerRadius::same(2),
+                        Stroke::new(1.5, Color32::from_rgba_unmultiplied(p.live.r(), p.live.g(), p.live.b(), a)),
+                        egui::StrokeKind::Outside);
+}
+
 fn hline(ui: &mut Ui, p: &Palette) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
     ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, p.line));
@@ -1387,6 +1403,10 @@ fn category_label(cat: &str) -> &str {
         "EMAIL" => "E-Mail",
         "GEBURTSDATUM" => "Geburtsdatum",
         "SELTENE_ERKRANKUNG" => "Seltene Erkrankung",
+        "DATUM" => "Datum",
+        "IBAN" => "Bankverbindung",
+        "NUMMER" => "Nummer",
+        "URL" => "Internetadresse",
         _ => "Begriff",
     }
 }

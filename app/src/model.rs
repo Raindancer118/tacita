@@ -45,6 +45,9 @@ pub struct FocusPage {
     pub image: String,
     #[serde(default)]
     pub boxes: Vec<(f32, f32, f32, f32, String)>,
+    /// Was die festen Regeln schwärzen (Telefon, Nummern, Daten …), steht schon nach dem Lesen fest
+    #[serde(default)]
+    pub rules: Vec<(f32, f32, f32, f32, String)>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -142,6 +145,7 @@ pub struct PagePreview {
     pub pages: usize,
     pub image: String,
     pub boxes: Vec<(f32, f32, f32, f32, String)>,
+    pub rules: Vec<(f32, f32, f32, f32, String)>,
     pub mode: Mode,
     pub phase: String,
 }
@@ -248,7 +252,8 @@ impl Model {
             Event::Preview { doc, page, pages, image, boxes } => {
                 let mut boxes = boxes;
                 reading_order(&mut boxes);
-                let p = PagePreview { doc, page, pages, image, boxes, mode: Mode::Final, phase: "schwaerzen".into() };
+                let p = PagePreview { doc, page, pages, image, boxes, rules: vec![], mode: Mode::Final,
+                                     phase: "schwaerzen".into() };
                 if self.pending.first().is_some_and(|x| x.doc != p.doc || x.mode != Mode::Final) {
                     self.pending.clear(); // ein neueres Dokument ersetzt das wartende
                 }
@@ -263,8 +268,8 @@ impl Model {
                     .map(|fp| {
                         let mut boxes = fp.boxes;
                         reading_order(&mut boxes);
-                        PagePreview { doc: doc.clone(), page: fp.page, pages: n, image: fp.image, boxes, mode,
-                                      phase: phase.clone() }
+                        PagePreview { doc: doc.clone(), page: fp.page, pages: n, image: fp.image, boxes,
+                                      rules: fp.rules, mode, phase: phase.clone() }
                     })
                     .collect();
                 self.promote(now);
@@ -431,12 +436,15 @@ mod tests {
         m.apply(f, 0.0);
         assert_eq!(m.shown.len(), 2);
         assert_eq!(m.shown[0].mode, Mode::Scan);
+        assert!(m.shown[0].rules.is_empty(), "rules fehlen: leer statt Fehler");
         m.apply(ev(r#"{"event":"focus","phase":"ki","doc":"a.pdf",
-                      "pages":[{"page":0,"image":"/l0.png","boxes":[[0.1,0.2,0.3,0.22,"PERSON"]]}]}"#), 2.0);
+                      "pages":[{"page":0,"image":"/l0.png","boxes":[[0.1,0.2,0.3,0.22,"PERSON"]],
+                                  "rules":[[0.5,0.2,0.7,0.22,"TELEFON"]]}]}"#), 2.0);
         assert_eq!(m.shown[0].mode, Mode::Scan, "zwei gelesene Seiten bleiben je 1,6 s stehen");
         m.promote(2.0 * HOLD_SECONDS + 0.1);
         assert_eq!(m.shown[0].mode, Mode::Found);
         assert_eq!(m.shown[0].boxes.len(), 1);
+        assert_eq!(m.shown[0].rules[0].4, "TELEFON");
         m.apply(ev(r#"{"event":"detail","text":"KI-Modell wird geladen"}"#), 2.1);
         assert_eq!(m.detail, "KI-Modell wird geladen");
         m.apply(Event::Stopped, 2.2);

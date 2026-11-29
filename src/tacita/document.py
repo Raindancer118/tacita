@@ -9,7 +9,7 @@ import pymupdf
 from .ocr import Word, ocr_page
 
 SUPPORTED = {".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".gif", ".webp"}
-ANALYSE_VERSION = 4
+ANALYSE_VERSION = 5
 
 
 @dataclass
@@ -66,8 +66,15 @@ def _image_coverage(page: pymupdf.Page) -> float:
 
 
 def _layer_words(page: pymupdf.Page) -> list[Word]:
+    # Knappe Glyphenhöhen: Rahmen so hoch wie die Schrift statt wie die ganze Zeile. Sonst decken die Balken
+    # den Zeilenabstand mit ab. Die Einstellung ist global, deshalb gleich wieder zurück.
+    pymupdf.TOOLS.set_small_glyph_heights(True)
+    try:
+        raw = page.get_text("words")
+    finally:
+        pymupdf.TOOLS.set_small_glyph_heights(False)
     words = []
-    for x0, y0, x1, y1, text, block, line, _ in page.get_text("words"):
+    for x0, y0, x1, y1, text, block, line, _ in raw:
         if text.strip():
             words.append(Word(text, x0, y0, x1, y1, 100.0, f"{block}.0.{line}"))
     return words

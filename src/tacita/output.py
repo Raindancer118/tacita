@@ -12,7 +12,7 @@ from .document import PageData, open_document
 from .ocr import Word, ocr_pixmap
 from .terms import TermMatcher
 
-PAD = 1.5
+PAD = 0.8  # Punkt: deckt Pixelkanten der Buchstaben ab, ohne in die Nachbarzeile zu ragen
 LEAK_CATEGORIES = {"IBAN", "EMAIL", "TELEFON", "KENNUMMER", "GEBURTSDATUM", "URL", "ADRESSE"}
 _PLACEHOLDER = re.compile(r"\[[A-ZÄÖÜ_0-9]+\]")
 
