@@ -258,3 +258,20 @@ def test_live_images_are_throttled_for_large_batches(tmp_path, monkeypatch):
     assert not live.due(), "direkt danach nicht noch einmal"
     clock[0] += live.MIN_INTERVAL + 0.01
     assert live.due()
+
+
+def test_inbox_updates_itself_when_files_change(workspace):
+    """Wer Dateien in den Eingang legt oder löscht, sieht das in der App sofort, ohne Befehl."""
+    e = Engine(workspace)
+    try:
+        e.until("ready")
+        doc = make_scan(workspace / "Eingang" / "neu.pdf", ARZTBRIEF)
+        ev = e.until("inbox", timeout=15)
+        assert [d["doc"] for d in ev["docs"]] == ["neu.pdf"]
+        state = [x for x in e.events if x["event"] == "state"][-1]
+        assert state["inbox"] == 1, "Stand kommt vor den Miniaturen"
+        doc.unlink()
+        ev = e.until("inbox", timeout=15)
+        assert ev["docs"] == [] and ev["total"] == 0
+    finally:
+        e.close()

@@ -35,6 +35,7 @@ class Engine:
         self.cancel = threading.Event()
         self.worker: threading.Thread | None = None
         self.suggestion: dict | None = None
+        self.inbox_limit = 48
 
     def emit(self, ev: dict):
         with self.lock:
@@ -111,6 +112,7 @@ class Engine:
             threading.Thread(target=self._hardware, daemon=True).start()
         elif name == "inbox":
             limit = max(1, min(int(cmd.get("limit") or 48), 200))
+            self.inbox_limit = limit
             threading.Thread(target=self._inbox, args=(limit,), daemon=True).start()
         elif name == "debug_print":
             print("Bibliothek schreibt ungefragt auf stdout")
@@ -125,6 +127,28 @@ class Engine:
             self.emit(inbox_thumbnails(s.eingang, s.intern / "miniaturen", set(SUPPORTED), limit))
         except Exception as e:
             self.emit({"event": "error", "message": f"Miniaturen: {e}"})
+
+    def inbox_signature(self) -> list | None:
+        try:
+            eingang = load_settings(self.ws).eingang
+            return sorted((str(p), st.st_size, st.st_mtime_ns) for p in eingang.rglob("*")
+                          if p.is_file() and (st := p.stat())) if eingang.exists() else []
+        except OSError:
+            return None  # Datei wurde gerade verschoben, nächster Durchgang
+
+    def watch_inbox(self, last: list | None, interval: float = 1.5, stop: threading.Event | None = None):
+        """Beobachtet den Eingang. Ändert sich etwas (neu, gelöscht, geändert), bekommt die App sofort neuen
+        Stand und neue Miniaturen. Während eines Laufs wird gewartet, der Lauf liest den Eingang ohnehin.
+        last ist der Stand beim Start, vor »ready« aufgenommen, damit keine frühe Änderung verloren geht."""
+        stop = stop or threading.Event()
+        while not stop.wait(interval):
+            sig = self.inbox_signature()
+            if sig is None or self.running:
+                continue
+            if sig != last:
+                self.emit(self.state())
+                self._inbox(self.inbox_limit)
+            last = sig
 
     def _hardware(self):
         url = (load_settings(self.ws).opt("sprachmodell") or {}).get("adresse", "http://127.0.0.1:11434")
@@ -247,6 +271,7 @@ def main(argv=None):
     if not (ws / "einstellungen.yaml").exists():
         init_workspace(ws)
     engine = Engine(ws, proto)
+    threading.Thread(target=engine.watch_inbox, args=(engine.inbox_signature(),), daemon=True).start()
     engine.emit({"event": "ready", "version": __version__, "workspace": str(ws)})
     for line in sys.stdin:
         if not line.strip():
