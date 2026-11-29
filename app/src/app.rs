@@ -65,6 +65,8 @@ pub struct TacitaApp {
     new_category: &'static str,
     answers_since_run: usize,
     preview_page: usize,
+    /// Hat jemand selbst eine Seite gewählt? Dann wird nicht mehr automatisch weitergeblättert
+    manual_page: bool,
     persist: bool,
     fonts_ready: bool,
     hardware_requested: bool,
@@ -102,6 +104,7 @@ impl TacitaApp {
             new_category: "",
             answers_since_run: 0,
             preview_page: 0,
+            manual_page: false,
             persist: false,
             fonts_ready: false,
             hardware_requested: false,
@@ -203,8 +206,9 @@ impl TacitaApp {
         self.model.promote(now);
         if self.model.shown_since != before {
             self.preview_page = 0;
+            self.manual_page = false;
         }
-        if self.model.running || now - self.model.shown_since < 3.0 || !self.model.pending.is_empty() {
+        if self.model.running || now - self.model.shown_since < self.model.shown_hold + 0.5 || !self.model.pending.is_empty() {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
 
@@ -433,8 +437,13 @@ impl TacitaApp {
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
                 ui.set_width(avail - side - 48.0); // Abstand plus Zwischenraum des Layouts
-                let idx = self.preview_page.min(shown.len() - 1);
-                self.page_view(ui, p, &shown[idx], now);
+                let (idx, start) = if self.manual_page {
+                    (self.preview_page.min(shown.len() - 1), self.model.shown_since)
+                } else {
+                    self.model.auto_page(now)
+                };
+                let idx = idx.min(shown.len() - 1);
+                self.page_view(ui, p, &shown[idx], now, start);
                 if shown.len() > 1 {
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
@@ -444,6 +453,7 @@ impl TacitaApp {
                                 .color(if sel { p.text1 } else { p.text3 });
                             if ui.add(egui::Button::new(t).frame(false)).clicked() {
                                 self.preview_page = i;
+                                self.manual_page = true;
                             }
                         }
                     });
@@ -595,7 +605,7 @@ impl TacitaApp {
     }
 
     /// Der Moment: die Seite des aktuellen Dokuments, die Balken werden in Lesereihenfolge gezogen.
-    fn page_view(&mut self, ui: &mut Ui, p: &Palette, pv: &PagePreview, now: f64) {
+    fn page_view(&mut self, ui: &mut Ui, p: &Palette, pv: &PagePreview, now: f64, start: f64) {
         let Some(tex) = self.texture(ui.ctx(), &pv.image) else {
             ui.label(RichText::new("Vorschau nicht verfügbar").color(p.text3));
             return;
@@ -608,7 +618,7 @@ impl TacitaApp {
         ui.painter().image(tex.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         ui.painter().rect_stroke(rect, CornerRadius::ZERO, Stroke::new(1.0, p.line), egui::StrokeKind::Outside);
 
-        let t = now - self.model.shown_since;
+        let t = now - start;
         let px = |b: &(f32, f32, f32, f32, String)| {
             Rect::from_min_max(pos2(rect.left() + b.0 * rect.width(), rect.top() + b.1 * rect.height()),
                                pos2(rect.left() + b.2 * rect.width(), rect.top() + b.3 * rect.height()))

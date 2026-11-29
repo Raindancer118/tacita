@@ -155,8 +155,12 @@ pub struct Recent {
 /// Die Live-Ansicht zeigt jedes Dokument mindestens so lange, bis seine Balken gezogen sind. Bei tausenden
 /// Dokumenten wird nur das jeweils neueste nachgezogen, der Rest fließt in Fortschritt und Liste.
 pub const HOLD_SECONDS: f64 = 1.6;
-/// Längste Gesamtdauer der Textmarker-Animation, egal wie viele Balken
-pub const WIPE_MAX_SECONDS: f64 = 2.4;
+/// Längste Textmarker-Animation je Seite, egal wie viele Balken
+pub const WIPE_MAX_SECONDS: f64 = 4.0;
+/// Pause nach dem letzten Strich einer Seite, bevor die nächste Seite oder das nächste Dokument kommt
+pub const PAGE_PAUSE: f64 = 1.4;
+/// So lange bleibt eine Seite mit markierten KI-Funden stehen
+pub const FOUND_HOLD: f64 = 2.0;
 
 /// Start und Dauer je Balken (in Lesereihenfolge): ein Strich nach dem anderen, breite Balken dauern länger,
 /// der nächste setzt kurz vor dem Ende des vorigen an. Viele Balken werden gemeinsam schneller.
@@ -164,9 +168,9 @@ pub fn wipe_schedule(boxes: &[(f32, f32, f32, f32, String)]) -> Vec<(f64, f64)> 
     let mut out = Vec::with_capacity(boxes.len());
     let mut t = 0.0;
     for b in boxes {
-        let d = 0.14 + 0.45 * (b.2 - b.0).clamp(0.0, 1.0) as f64;
+        let d = 0.22 + 0.7 * (b.2 - b.0).clamp(0.0, 1.0) as f64;
         out.push((t, d));
-        t += d * 0.75;
+        t += d * 0.85;
     }
     let total = out.last().map_or(0.0, |(s, d)| s + d);
     if total > WIPE_MAX_SECONDS {
@@ -320,13 +324,34 @@ impl Model {
         if (self.shown.is_empty() || now - self.shown_since >= self.shown_hold) && pending_complete {
             self.shown = std::mem::take(&mut self.pending);
             self.shown_since = now;
-            // Fertige Seiten bleiben stehen, bis der letzte Balken gezogen ist, plus ein Moment zum Ansehen
-            let wipe = match self.shown[0].mode {
-                Mode::Final => wipe_schedule(&self.shown[0].boxes).last().map_or(0.0, |(s, d)| s + d),
-                _ => 0.0,
-            };
-            self.shown_hold = HOLD_SECONDS.max(wipe + 1.0);
+            // Alle Seiten nacheinander zeigen, fertige erst nach dem letzten Strich plus einer Pause
+            self.shown_hold = HOLD_SECONDS.max(self.page_durations().iter().sum());
         }
+    }
+
+    /// Wie lange jede gezeigte Seite stehen bleibt, bevor automatisch weitergeblättert wird.
+    pub fn page_durations(&self) -> Vec<f64> {
+        self.shown
+            .iter()
+            .map(|pv| match pv.mode {
+                Mode::Final => wipe_schedule(&pv.boxes).last().map_or(0.0, |(s, d)| s + d) + PAGE_PAUSE,
+                Mode::Found => FOUND_HOLD,
+                Mode::Scan => HOLD_SECONDS,
+            })
+            .collect()
+    }
+
+    /// Seite, die gerade automatisch gezeigt wird, und seit wann (absolute Zeit).
+    pub fn auto_page(&self, now: f64) -> (usize, f64) {
+        let mut start = self.shown_since;
+        let durations = self.page_durations();
+        for (i, d) in durations.iter().enumerate() {
+            if now < start + d || i + 1 == durations.len() {
+                return (i, start);
+            }
+            start += d;
+        }
+        (0, self.shown_since)
     }
 
     /// Restzeit der laufenden Phase aus der bisherigen Geschwindigkeit.
@@ -408,6 +433,8 @@ mod tests {
         assert_eq!(m.shown[0].mode, Mode::Scan);
         m.apply(ev(r#"{"event":"focus","phase":"ki","doc":"a.pdf",
                       "pages":[{"page":0,"image":"/l0.png","boxes":[[0.1,0.2,0.3,0.22,"PERSON"]]}]}"#), 2.0);
+        assert_eq!(m.shown[0].mode, Mode::Scan, "zwei gelesene Seiten bleiben je 1,6 s stehen");
+        m.promote(2.0 * HOLD_SECONDS + 0.1);
         assert_eq!(m.shown[0].mode, Mode::Found);
         assert_eq!(m.shown[0].boxes.len(), 1);
         m.apply(ev(r#"{"event":"detail","text":"KI-Modell wird geladen"}"#), 2.1);
@@ -445,7 +472,26 @@ mod tests {
         m.apply(preview("b.pdf", 0, 1), 0.1);
         m.promote(HOLD_SECONDS + 0.1);
         assert_eq!(m.shown[0].doc, "a.pdf", "die Balken sind noch nicht alle gezogen");
-        m.promote(WIPE_MAX_SECONDS + 1.1);
+        m.promote(WIPE_MAX_SECONDS + PAGE_PAUSE + 0.1);
+        assert_eq!(m.shown[0].doc, "b.pdf");
+    }
+
+    #[test]
+    fn pages_of_a_document_are_shown_one_after_another() {
+        let mut m = Model::default();
+        for page in 0..2 {
+            m.apply(Event::Preview { doc: "a.pdf".into(), page, pages: 2, image: "x".into(),
+                                     boxes: vec![bx(0.1, 0.1, 0.5)] }, 0.0);
+        }
+        let d = m.page_durations();
+        assert_eq!(d.len(), 2);
+        assert_eq!(m.auto_page(0.1).0, 0);
+        let (page, start) = m.auto_page(d[0] + 0.1);
+        assert_eq!((page, start), (1, d[0]), "Seite 2 kommt nach Strich und Pause von Seite 1");
+        m.apply(preview("b.pdf", 0, 1), 0.2);
+        m.promote(d[0] + 0.1);
+        assert_eq!(m.shown[0].doc, "a.pdf", "erst beide Seiten, dann das nächste Dokument");
+        m.promote(d[0] + d[1] + 0.1);
         assert_eq!(m.shown[0].doc, "b.pdf");
     }
 
