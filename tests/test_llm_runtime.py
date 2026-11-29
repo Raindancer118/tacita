@@ -29,7 +29,8 @@ def test_steps_follow_hardware():
     assert [s["id"] for s in small if s["passt"]] == ["qwen3-4b", "gemma4-e4b", "qwen3-8b"]
     laptop = rt.stufen(hw(ram_gb=31.0, gpus=[{"name": "Quadro T1000", "vram_gb": 4.0}]))
     ids = {s["id"]: s for s in laptop}
-    assert ids["gemma4-26b"]["passt"] and ids["gemma4-26b"]["tempo"] in {"mittel", "langsam"}
+    assert ids["gemma4-26b"]["passt"] and ids["gemma4-26b"]["tempo"] == "langsam"
+    assert ids["qwen3-4b"]["tempo"] == "langsam", "4 GB Grafikspeicher reichen nicht mit Reserve"
     assert not ids["gemma4-31b"]["passt"] or ids["gemma4-31b"]["tempo"] == "sehr langsam"
     big = rt.stufen(hw(ram_gb=64.0, gpus=[{"name": "RTX 4090", "vram_gb": 24.0}]))
     assert all(s["passt"] for s in big) and {s["tempo"] for s in big} == {"schnell"}
@@ -37,9 +38,10 @@ def test_steps_follow_hardware():
 
 def test_recommendation():
     assert rt.empfehlung(hw(ram_gb=8.0)) is None, "ohne Reserve kein Sprachmodell empfehlen"
-    assert rt.empfehlung(hw(ram_gb=31.0, gpus=[{"name": "T1000", "vram_gb": 4.0}])) == "gemma4-26b"
+    assert rt.empfehlung(hw(ram_gb=31.0, gpus=[{"name": "T1000", "vram_gb": 4.0}])) is None, "auf der CPU zu langsam"
     assert rt.empfehlung(hw(ram_gb=64.0, gpus=[{"name": "RTX 4090", "vram_gb": 24.0}])) == "gemma4-31b"
     assert rt.empfehlung(hw(ram_gb=16.0, gpus=[{"name": "RTX 3060", "vram_gb": 12.0}])) == "gemma4-12b"
+    assert rt.empfehlung(hw(ram_gb=32.0, gpus=[{"name": "RTX 4070 Ti", "vram_gb": 16.0}])) == "gemma4-26b"
 
 
 def test_runtime_variant():
@@ -99,3 +101,36 @@ def test_server_lifecycle_with_fake_binary(tmp_path, monkeypatch):
         from tacita.llm import ask
         assert ask(url, "egal", "Physiotherapie bei Jens Kowalczyk") == [("Kowalczyk", "PERSON")]
     assert not rt.installiert("gemma4-31b")
+
+
+def test_server_closed_during_start_does_not_survive(tmp_path, monkeypatch):
+    """Anhalten während das Modell lädt: der Server-Prozess darf nicht als Waise weiterlaufen."""
+    import threading
+    monkeypatch.setattr(rt, "datenordner", lambda: tmp_path)
+    runtime = tmp_path / "laufzeit" / rt.BUILD
+    runtime.mkdir(parents=True)
+    exe = runtime / ("llama-server.cmd" if sys.platform == "win32" else "llama-server")
+    script = runtime / "slow.py"
+    script.write_text("import time\ntime.sleep(60)\n")  # antwortet nie auf /health
+    if sys.platform == "win32":
+        exe.write_text(f'@"{sys.executable}" "{script}" %*\n')
+    else:
+        exe.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
+        exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
+    model = tmp_path / "modelle" / rt.MODELLE[0]["file"]
+    model.parent.mkdir(parents=True)
+    model.write_bytes(b"gguf")
+    (model.parent / (model.name + ".ok")).write_text(rt.MODELLE[0]["sha256"])
+    server = rt.Server("qwen3-4b")
+    errors = []
+    t = threading.Thread(target=lambda: errors.append(pytest.raises(rt.LlmInstallError, server.__enter__)))
+    t.start()
+    import time
+    for _ in range(50):
+        if server.proc is not None:
+            break
+        time.sleep(0.1)
+    server.__exit__(None, None, None)
+    t.join(10)
+    assert not t.is_alive() and errors
+    assert server.proc.poll() is not None

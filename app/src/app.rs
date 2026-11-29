@@ -209,7 +209,14 @@ impl TacitaApp {
             .show(ui, |ui| {
                 self.topbar(ui, &p);
                 self.banner(ui, &p);
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                // Die Leiste sitzt ganz rechts am Fensterrand statt direkt neben dem Inhalt.
+                let gutter = 32.0;
+                let mut area = ui.available_rect_before_wrap();
+                area.max.x += gutter;
+                let mut outer = ui.new_child(egui::UiBuilder::new().max_rect(area));
+                outer.spacing_mut().scroll.bar_outer_margin = 6.0;
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut outer, |ui| {
+                    ui.set_max_width(ui.available_width() - gutter);
                     ui.add_space(24.0);
                     match self.page {
                         Page::Live => self.live(ui, &p, now),
@@ -301,8 +308,15 @@ impl TacitaApp {
         ui.painter().text(rect.left_center(), egui::Align2::LEFT_CENTER, title, strong(24.0), p.text1);
         ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, p.line));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(Layout::right_to_left(Align::Center)));
-        if self.model.running {
+        if self.model.running && self.model.stopping {
+            child.add_enabled_ui(false, |ui| secondary(ui, p, "Hält an …"))
+                .inner
+                .on_disabled_hover_text("Die gerade bearbeiteten Dokumente werden noch fertig, das dauert nur Sekunden");
+            child.add_space(12.0);
+            child.add(egui::Spinner::new().size(14.0).color(p.text2));
+        } else if self.model.running {
             if secondary(&mut child, p, "Anhalten").clicked() {
+                self.model.stopping = true;
                 self.send(json!({"cmd": "stop"}));
             }
             child.add_space(12.0);

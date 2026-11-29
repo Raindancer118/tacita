@@ -62,6 +62,7 @@ MODELLE = [
 _BY_ID = {m["id"]: m for m in MODELLE}
 RESERVE_GB = 4.5  # Betriebssystem, Tacita-Engine, Erkennungsmodelle
 KONTEXT_GB = 1.5
+GPU_RESERVE_GB = 1.0  # Treiber und Bildschirm belegen einen Teil des Grafikspeichers
 
 
 class LlmInstallError(RuntimeError):
@@ -85,13 +86,14 @@ def stufen(hw) -> list[dict]:
     out = []
     for m in MODELLE:
         need = _need_gb(m)
-        on_gpu = hw.vram_gb >= need
+        on_gpu = hw.vram_gb - GPU_RESERVE_GB >= need
         in_ram = hw.ram_gb - RESERVE_GB >= need
         if on_gpu:
             tempo = "schnell"
         elif in_ram:
-            # Auf der CPU entscheidet die Zahl der aktiven Parameter (MoE rechnet nur einen Teil)
-            tempo = "mittel" if m["aktiv"] <= 4 else ("langsam" if m["aktiv"] <= 12 else "sehr langsam")
+            # Gemessen auf einem 16-Thread-Laptop: Qwen3 4B auf der CPU braucht rund 4 Minuten pro Brief.
+            # MoE (wenige aktive Parameter) hilft, bleibt aber langsam.
+            tempo = "langsam" if m["aktiv"] <= 4 else "sehr langsam"
         else:
             tempo = None
         out.append({**{k: m[k] for k in ("id", "name", "size", "aktiv", "lizenz")}, "passt": tempo is not None,
@@ -100,8 +102,9 @@ def stufen(hw) -> list[dict]:
 
 
 def empfehlung(hw) -> str | None:
-    """Stärkstes Modell, das zügig läuft: ganz auf der GPU oder, als MoE, auf der CPU."""
-    ok = [s for s in stufen(hw) if s["tempo"] in ("schnell", "mittel")]
+    """Stärkstes Modell, das ganz auf die Grafikkarte passt. Auf der CPU ist ein Sprachmodell für große
+    Bestände zu langsam, dann keine Empfehlung."""
+    ok = [s for s in stufen(hw) if s["tempo"] == "schnell"]
     return ok[-1]["id"] if ok else None
 
 
@@ -213,6 +216,7 @@ class Server:
         self.model_id = model_id
         self.threads = threads
         self.proc: subprocess.Popen | None = None
+        self.closed = False  # Anhalten während des Starts: der Server darf danach nicht weiterlaufen
 
     def __enter__(self) -> str:
         exe = _server_exe()
@@ -227,9 +231,14 @@ class Server:
         flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
         self.proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
                                      creationflags=flags, shell=str(exe).endswith(".cmd"))
+        if self.closed:
+            self.__exit__(None, None, None)
+            raise LlmInstallError("Start abgebrochen")
         url = f"http://127.0.0.1:{port}"
         deadline = time.time() + 600  # große Modelle brauchen zum Laden eine Weile
         while time.time() < deadline:
+            if self.closed:
+                raise LlmInstallError("Start abgebrochen")
             if self.proc.poll() is not None:
                 raise LlmInstallError("Sprachmodell-Server ist beim Start abgestürzt")
             try:
@@ -242,6 +251,7 @@ class Server:
         raise LlmInstallError("Sprachmodell-Server antwortet nicht")
 
     def __exit__(self, *exc):
+        self.closed = True
         if self.proc and self.proc.poll() is None:
             self.proc.terminate()
             try:

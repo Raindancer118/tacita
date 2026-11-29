@@ -10,6 +10,7 @@ import contextlib
 import hashlib
 import json
 import shutil
+import threading
 import multiprocessing
 import os
 import re
@@ -123,7 +124,12 @@ def _analyse_job(path: Path) -> dict:
         keep_orgs = s.opt("organisationen") == "behalten"
         cues = [f.to_list() for p in pages for st, words in p.streams.items()
                 for f in cue_findings(p.index, st, words, s.exceptions, keep_orgs)]
-        return {"rel": rel, "sha": sha, "hit": hit, "cues": cues, "pages": len(pages)}
+        try:
+            from .live import page_images
+            live = page_images(path, pages, s.intern / "vorschau" / sha[:16])
+        except Exception:
+            live = []  # die Live-Ansicht ist nur Anzeige und darf den Lauf nie stören
+        return {"rel": rel, "sha": sha, "hit": hit, "cues": cues, "pages": len(pages), "live": live}
     except Exception as e:  # ein kaputtes Dokument darf den Lauf nicht stoppen
         return {"rel": rel, "error": f"{type(e).__name__}: {e}"}
 
@@ -333,6 +339,26 @@ class Cancelled(Exception):
     pass
 
 
+def _interruptible(fn, check, poll: float = 0.2):
+    """Führt fn in einem Hilfsthread aus und fragt währenddessen check() ab. Bei Anhalten kehrt der Lauf
+    sofort zurück; der Hilfsthread läuft ins Leere (der Sprachmodell-Server wird ohnehin beendet)."""
+    box: dict = {}
+
+    def target():
+        try:
+            box["value"] = fn()
+        except BaseException as e:  # noqa: BLE001 - wird im aufrufenden Thread erneut geworfen
+            box["error"] = e
+    t = threading.Thread(target=target, daemon=True)
+    t.start()
+    while t.is_alive():
+        check()
+        t.join(poll)
+    if "error" in box:
+        raise box["error"]
+    return box.get("value")
+
+
 def run(ws: Path, progress: Callable[[str], None] | None = None,
         on_event: Callable[[dict], None] | None = None, cancel=None) -> RunResult:
     """progress bekommt Textzeilen (Kommandozeile), on_event strukturierte Ereignisse (App), cancel ist ein
@@ -354,7 +380,8 @@ def run(ws: Path, progress: Callable[[str], None] | None = None,
                      if p.is_file() and p.suffix.lower() not in SUPPORTED and not p.name.startswith("."))
     base_terms = profile_terms(s) + s.user_terms
 
-    # 1. Lesen + OCR
+    # 1. Lesen + OCR (alte Live-Bilder vorher weg, sie sind nur Anzeige)
+    shutil.rmtree(s.intern / "vorschau", ignore_errors=True)
     analysed, errors, hits = [], {}, 0
     emit({"event": "phase", "name": "lesen", "total": len(files)})
     for i, r in enumerate(_map(_analyse_job, files, s, base_terms, workers), 1):
@@ -365,12 +392,15 @@ def run(ws: Path, progress: Callable[[str], None] | None = None,
             hits += r["hit"]
         say(f"[{i}/{len(files)}] gelesen: {r['rel']}")
         emit({"event": "progress", "phase": "lesen", "done": i, "total": len(files), "doc": r["rel"]})
+        if r.get("live"):
+            emit({"event": "focus", "phase": "lesen", "doc": r["rel"], "pages": r["live"]})
         check()
 
     # 2. KI und Sprachmodell
     extra = _run_models(s, analysed, base_terms, say, emit, check)
 
     # 3. Lernen
+    check()
     emit({"event": "phase", "name": "lernen", "total": len(analysed)})
     suggestions, learned = _learn(s, analysed, extra, base_terms)
     _add_context(s, suggestions, analysed)
@@ -385,6 +415,7 @@ def run(ws: Path, progress: Callable[[str], None] | None = None,
             errors[rel] = flist[0][1]
         else:
             findings[rel] = flist
+        check()
 
     # 5. Platzhalter und sichere Ausgabenamen
     registry = Registry(s.intern / "zuordnung.json")
@@ -425,9 +456,6 @@ def run(ws: Path, progress: Callable[[str], None] | None = None,
                 (s.ausgang / f"{old}{ext}").unlink(missing_ok=True)
     fps = {j["rel"]: j["fp"] for j in jobs}
     emit({"event": "phase", "name": "schwaerzen", "total": len(jobs)})
-    preview_root = s.intern / "vorschau"
-    if preview_root.exists():
-        shutil.rmtree(preview_root, ignore_errors=True)
     try:
         for i, r in enumerate(_map(_render_job, jobs, s, all_terms, workers), 1):
             previews = r.pop("previews", [])
@@ -527,12 +555,18 @@ def _run_kind(s, kind, analysed, extra, llm_cfg, say, emit, check, stack):
         check()
         cache = _cache_path(s, kind, f"{a['sha']}-{_model_key(s, kind)}")
         if cache.exists():
-            extra[a["rel"]] += [Finding.from_list(v) for v in json.loads(cache.read_text(encoding="utf-8"))]
+            cached = [Finding.from_list(v) for v in json.loads(cache.read_text(encoding="utf-8"))]
+            extra[a["rel"]] += cached
+            _emit_focus(s, emit, kind, a, cached)
             continue
         if model is None:
-            model = _load_model(s, kind, stack)
+            emit({"event": "detail", "text": {"ki": "KI-Modell wird geladen", "deid": "Klinik-Modell wird geladen",
+                                              "sprachmodell": "Sprachmodell wird gestartet"}.get(kind, "")})
+            model = _interruptible(lambda: _load_model(s, kind, stack), check)
+            emit({"event": "detail", "text": ""})
         found = []
         for p in load_pages(s, a["sha"]):
+            check()
             st = p.text_stream()
             words = p.streams.get(st, [])
             if not words:
@@ -548,7 +582,7 @@ def _run_kind(s, kind, analysed, extra, llm_cfg, say, emit, check, stack):
                                       s.exceptions)
             else:
                 from .llm import ask
-                hits = ask(model, llm_cfg.get("modell") or "lokal", text)
+                hits = _interruptible(lambda: ask(model, llm_cfg.get("modell") or "lokal", text), check)
                 hits = [(trim_entity(t, c), c) for t, c in hits]
                 terms = [Term(t, c, "sprachmodell") for t, c in hits
                          if len(plain(t)) >= 2 and not is_exception(t, s.exceptions)]
@@ -559,8 +593,20 @@ def _run_kind(s, kind, analysed, extra, llm_cfg, say, emit, check, stack):
         cache.parent.mkdir(parents=True, exist_ok=True)
         cache.write_text(json.dumps([f.to_list() for f in found], ensure_ascii=False), encoding="utf-8")
         extra[a["rel"]] += found
+        _emit_focus(s, emit, kind, a, found)
         say(f"[{i}/{len(analysed)}] {'KI' if kind == 'ki' else 'Sprachmodell'}: {a['rel']}")
         emit({"event": "progress", "phase": kind, "done": i, "total": len(analysed), "doc": a["rel"]})
+
+
+def _emit_focus(s: Settings, emit, kind: str, a: dict, found: list[Finding]):
+    """Live-Ansicht: die Seite des Dokuments mit den Stellen, die dieser Detektor gerade gefunden hat."""
+    if not a.get("live"):
+        return
+    try:
+        from .live import finding_boxes, focus_event
+        emit(focus_event(kind, a["rel"], a["live"], finding_boxes(load_pages(s, a["sha"]), found)))
+    except Exception:
+        pass
 
 
 def _load_model(s: Settings, kind: str, stack: contextlib.ExitStack | None = None):
@@ -582,7 +628,10 @@ def _load_model(s: Settings, kind: str, stack: contextlib.ExitStack | None = Non
         if not llm_runtime.installiert(stufe):
             raise NerUnavailable(f"Sprachmodell {stufe} ist nicht installiert (Einstellungen, Sprachmodell)")
         server = llm_runtime.Server(stufe)
-        return stack.enter_context(server) if stack is not None else server.__enter__()
+        if stack is None:
+            return server.__enter__()
+        stack.callback(server.__exit__, None, None, None)  # schon vor dem Start, damit Anhalten ihn sicher beendet
+        return server.__enter__()
     from .llm import check_endpoint
     url = cfg.get("adresse", "http://127.0.0.1:11434")
     check_endpoint(url)

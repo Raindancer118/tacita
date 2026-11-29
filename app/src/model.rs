@@ -137,6 +137,8 @@ pub struct Model {
     pub summary: Option<Summary>,
     pub error: Option<String>,
     pub stopped: bool,
+    /// Anhalten ist angefordert, die Engine beendet noch die laufenden Dokumente
+    pub stopping: bool,
     pub hardware: Option<serde_json::Map<String, serde_json::Value>>,
     /// Modell -> Status des Downloads ("läuft", "fertig", "fehler")
     pub downloads: std::collections::HashMap<String, String>,
@@ -151,6 +153,7 @@ impl Model {
             Event::Phase { name, total } => {
                 if !self.running {
                     self.recent.clear();
+                    self.stopping = false;
                 }
                 self.running = true;
                 self.summary = None;
@@ -180,11 +183,13 @@ impl Model {
             }
             Event::Done { summary } => {
                 self.running = false;
+                self.stopping = false;
                 self.phase = None;
                 self.summary = Some(summary);
             }
             Event::Stopped => {
                 self.running = false;
+                self.stopping = false;
                 self.phase = None;
                 self.stopped = true;
             }
@@ -192,7 +197,10 @@ impl Model {
                 self.running = s.running || self.running && self.phase.is_some();
                 self.state = *s;
             }
-            Event::Error { message } => self.error = Some(message),
+            Event::Error { message } => {
+                self.stopping = false;
+                self.error = Some(message);
+            }
             Event::Hardware(h) => self.hardware = Some(h),
             Event::Download { model, status, message, was, erledigt, gesamt } => {
                 if gesamt > 0 {
@@ -300,6 +308,19 @@ mod tests {
                        "doc":"a.pdf","context":"in »Rastede« behandelt","confidence":0.4,
                        "status":"vorschlag","answered":false}],"documents":[]}"#);
         assert!(matches!(s, Event::State(ref st) if st.questions[0].docs == 4 && st.terms.len() == 1));
+    }
+
+    #[test]
+    fn stopping_lasts_until_the_engine_confirms() {
+        let mut m = Model::default();
+        m.apply(Event::Phase { name: "ki".into(), total: 10 }, 0.0);
+        m.stopping = true;
+        m.apply(Event::Progress { phase: "ki".into(), done: 3, total: 10, doc: "a.pdf".into() }, 1.0);
+        assert!(m.stopping && m.running, "bis zur Bestätigung bleibt »Hält an …« stehen");
+        m.apply(Event::Stopped, 2.0);
+        assert!(!m.stopping && !m.running && m.stopped);
+        m.apply(Event::Phase { name: "lesen".into(), total: 10 }, 3.0);
+        assert!(!m.stopping && !m.stopped);
     }
 
     #[test]

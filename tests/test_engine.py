@@ -184,3 +184,41 @@ def test_language_model_steps_in_hardware_event(workspace):
         assert e.next_event()["event"] == "error"
     finally:
         e.close()
+
+
+def test_focus_events_show_documents_from_the_first_phase(workspace):
+    make_scan(workspace / "Eingang" / "scan.pdf", ARZTBRIEF)
+    e = Engine(workspace)
+    try:
+        e.until("ready")
+        e.send(cmd="start")
+        e.until("done")
+        focus = [ev for ev in e.events if ev["event"] == "focus"]
+        assert focus and focus[0]["phase"] == "lesen" and focus[0]["doc"] == "scan.pdf"
+        assert Path(focus[0]["pages"][0]["image"]).exists()
+        assert focus[0]["pages"][0]["boxes"] == [], "beim Lesen noch keine Funde"
+    finally:
+        e.close()
+
+
+def test_stop_interrupts_a_blocking_model_call():
+    """Eine Sprachmodell-Anfrage kann Minuten dauern, Anhalten darf darauf nicht warten."""
+    import threading
+    import time as _t
+
+    import pytest
+
+    from tacita.pipeline import Cancelled, _interruptible
+    cancel = threading.Event()
+
+    def check():
+        if cancel.is_set():
+            raise Cancelled()
+    threading.Timer(0.2, cancel.set).start()
+    t0 = _t.monotonic()
+    with pytest.raises(Cancelled):
+        _interruptible(lambda: _t.sleep(30), check)
+    assert _t.monotonic() - t0 < 2
+    assert _interruptible(lambda: 42, lambda: None) == 42
+    with pytest.raises(ValueError):
+        _interruptible(lambda: (_ for _ in ()).throw(ValueError("x")), lambda: None)

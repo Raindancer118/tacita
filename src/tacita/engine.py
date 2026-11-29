@@ -5,7 +5,7 @@
 Befehle: start, stop, state, add_term(text, category), remove_term(text), add_exception(text),
 remove_exception(text), answer(text, category, decision=schwaerzen|behalten), set_option(key, value), hardware, apply_profile(name), download_model(model), install_llm(model),
 remove_llm(model), quit
-Ereignisse: ready, phase, progress, preview, doc_done, done, stopped, state, error
+Ereignisse: ready, phase, progress, detail, focus, preview, doc_done, done, stopped, state, hardware, download, error
 """
 from __future__ import annotations
 
