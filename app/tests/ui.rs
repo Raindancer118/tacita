@@ -144,6 +144,8 @@ fn navigation_and_stop() {
     h.get_by_label("Anhalten").click();
     h.run_steps(2);
     assert!(h.state().outbox.iter().any(|c| c["cmd"] == "stop"));
+    assert!(h.query_by_label("Hält an …").is_some(), "sichtbare Rückmeldung bis die Engine bestätigt");
+    assert!(h.query_by_label("Anhalten").is_none(), "kein zweiter Klick");
     h.get_by_label("Prüfliste").click();
     h.run_steps(2);
     assert_eq!(h.state().page, Page::Pruefliste);
@@ -188,4 +190,85 @@ fn first_start_offers_the_model_download_and_blocks_start() {
     let dl: Vec<_> = h.state().outbox.iter().filter(|c| c["cmd"] == "download_model").map(|c| c["model"].clone()).collect();
     assert_eq!(dl.len(), 2, "beide Modelle");
     assert!(h.query_by_label("KI-Modelle laden").is_none(), "während des Downloads kein zweiter Klick");
+}
+
+
+fn idle_app(dark: bool) -> TacitaApp {
+    let mut a = TacitaApp::detached(PathBuf::from("/home/tom/Dokumente/Tacita"), dark).with_image_base(fixtures());
+    a.feed(ev(r#"{"event":"ready","version":"0.4.0"}"#), 0.0);
+    a.feed(ev(r#"{"event":"state","workspace":"/w","running":false,"inbox":61,"terms":[],"exceptions":[],
+                 "questions":[],"documents":[{"doc":"2025/Arztbrief_Klinikum.pdf","out":"x","status":"OK"}]}"#), 0.0);
+    a
+}
+
+#[test]
+fn start_page_shows_page_thumbnails() {
+    let mut a = idle_app(true);
+    assert!(a.outbox.iter().any(|c| c["cmd"] == "inbox"), "{:?}", a.outbox);
+    let docs: Vec<String> = ["2025/Arztbrief_Klinikum.pdf", "2025/Befund_Labor.pdf", "Rechnung_Praxis.pdf",
+                             "Entlassbrief.pdf", "MRT_Knie.pdf", "Ueberweisung.pdf", "Kaputt.pdf"]
+        .iter().enumerate()
+        .map(|(i, d)| format!(r#"{{"doc":"{d}","image":"{}","pages":{}}}"#,
+                              if *d == "Kaputt.pdf" { "" } else { "preview.png" }, i % 3 + 1))
+        .collect();
+    a.feed(ev(&format!(r#"{{"event":"inbox","docs":[{}],"total":61,"more":54}}"#, docs.join(","))), 0.0);
+    let mut h = harness(a);
+    save(&mut h, "startseite-dunkel");
+    assert!(h.query_by_label("Im Eingang").is_some());
+    assert!(h.query_by_label("Rechnung_Praxis.pdf").is_some());
+    assert!(h.query_by_label("und 54 weitere").is_some());
+    let mut light = harness(idle_app(false));
+    light.state_mut().feed(ev(&format!(r#"{{"event":"inbox","docs":[{}],"total":61,"more":54}}"#, docs.join(","))), 0.0);
+    light.run_steps(2);
+    save(&mut light, "startseite-hell");
+}
+
+fn running_app() -> TacitaApp {
+    let mut a = idle_app(true);
+    a.feed(ev(r#"{"event":"phase","name":"lesen","total":61}"#), 0.0);
+    a.feed(ev(r#"{"event":"progress","phase":"lesen","done":12,"total":61,"doc":"2025/Arztbrief_Klinikum.pdf"}"#), 0.0);
+    a
+}
+
+#[test]
+fn live_view_shows_every_phase() {
+    // Lesen: Scanlinie
+    let mut a = running_app();
+    a.feed(ev(r#"{"event":"focus","phase":"lesen","doc":"2025/Arztbrief_Klinikum.pdf",
+                 "pages":[{"page":0,"image":"preview.png","boxes":[]}]}"#), 0.0);
+    let mut h = harness(a);
+    h.run_steps(40);
+    assert!(h.query_by_label("Wird gelesen").is_some());
+    assert!(h.query_by_label("Dokument 12 von 61").is_some());
+    save(&mut h, "live-lesen");
+
+    // KI: grüne Rahmen, dazu »Modell wird geladen«
+    let preview: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(fixtures().join("preview.json")).unwrap()).unwrap();
+    let mut a = running_app();
+    a.feed(ev(r#"{"event":"phase","name":"ki","total":61}"#), 0.0);
+    a.feed(ev(r#"{"event":"progress","phase":"ki","done":30,"total":61,"doc":"2025/Arztbrief_Klinikum.pdf"}"#), 0.0);
+    a.feed(ev(r#"{"event":"detail","text":"Klinik-Modell wird geladen"}"#), 0.0);
+    let boxes: Vec<serde_json::Value> = preview["boxes"].as_array().unwrap().iter()
+        .map(|b| serde_json::json!([b[0], b[1], b[2], b[3], "PERSON"])).collect();
+    a.feed(serde_json::from_value(serde_json::json!({"event":"focus","phase":"ki","doc":"2025/Arztbrief_Klinikum.pdf",
+        "pages":[{"page":0,"image":"preview.png","boxes":boxes}]})).unwrap(), -10.0);
+    let mut h = harness(a);
+    assert!(h.query_by_label("Klinik-Modell wird geladen").is_some());
+    assert!(h.query_all_by_label("KI-Erkennung").count() >= 2, "Fortschritt und Seitenleiste");
+    save(&mut h, "live-ki");
+
+    // Schwärzen: mitten im Textmarker-Strich
+    let mut a = running_app();
+    a.feed(ev(r#"{"event":"phase","name":"schwaerzen","total":61}"#), 0.0);
+    let mut pv = preview.clone();
+    pv["doc"] = "2025/Arztbrief_Klinikum.pdf".into();
+    a.feed(serde_json::from_value(pv).unwrap(), 0.0);
+    let mut h = harness(a);
+    save(&mut h, "live-textmarker-anfang");
+    h.run_steps(6);
+    save(&mut h, "live-textmarker-mitte");
+    h.run_steps(35);
+    assert!(h.query_by_label("Geschwärzt").is_some());
+    save(&mut h, "live-textmarker");
 }

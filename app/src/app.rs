@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::engine::Engine;
-use crate::model::{Event, Model, PagePreview, duration_label, phase_label, thousands};
+use crate::model::{Event, Mode, Model, PagePreview, duration_label, phase_label, thousands, wipe_schedule};
 use crate::theme::{Palette, palette, sans, strong};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -56,6 +56,10 @@ pub struct TacitaApp {
     engine: Option<Engine>,
     engine_error: Option<String>,
     textures: HashMap<String, TextureHandle>,
+    /// Miniaturen bleiben über Frames geladen, getrennt von den kurzlebigen Live-Seiten
+    thumbs: HashMap<String, TextureHandle>,
+    /// Für welche Eingangszahl zuletzt Miniaturen angefragt wurden
+    inbox_requested: Option<usize>,
     image_base: PathBuf,
     new_term: String,
     new_category: &'static str,
@@ -91,6 +95,8 @@ impl TacitaApp {
             engine: None,
             engine_error: None,
             textures: HashMap::new(),
+            thumbs: HashMap::new(),
+            inbox_requested: None,
             image_base: PathBuf::new(),
             new_term: String::new(),
             new_category: "",
@@ -138,6 +144,13 @@ impl TacitaApp {
         self.model.apply(ev, now);
         if refresh {
             self.send(json!({"cmd": "state"}));
+        }
+        // Miniaturen nachladen, wenn sich der Eingang verändert hat
+        let inbox = self.model.state.inbox;
+        if !self.model.running && self.inbox_requested != Some(inbox)
+            && self.model.version.is_some() {
+            self.inbox_requested = Some(inbox);
+            self.send(json!({"cmd": "inbox", "limit": 48}));
         }
     }
 
@@ -403,9 +416,15 @@ impl TacitaApp {
             ui.add_space(24.0);
         } else if self.model.shown.is_empty() {
             self.empty_live(ui, p);
+            ui.add_space(32.0);
+            self.inbox_grid(ui, p);
             return;
         }
         if self.model.shown.is_empty() {
+            if !self.model.running {
+                ui.add_space(8.0);
+                self.inbox_grid(ui, p);
+            }
             return;
         }
         let shown = self.model.shown.clone();
@@ -470,7 +489,79 @@ impl TacitaApp {
         let frac = if m.total > 0 { m.done as f32 / m.total as f32 } else { 0.0 };
         ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(r.width() * frac, 4.0)), CornerRadius::same(2), p.live);
         ui.add_space(6.0);
-        ui.label(RichText::new(&m.current_doc).font(sans(12.0)).color(p.text3));
+        let detail = m.detail.clone();
+        let doc = m.current_doc.clone();
+        if detail.is_empty() {
+            ui.label(RichText::new(doc).font(sans(12.0)).color(p.text3));
+        } else {
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new().size(12.0).color(p.text2));
+                ui.label(RichText::new(detail).font(sans(12.0)).color(p.text2));
+            });
+        }
+    }
+
+    /// Startseite: die ersten Seiten der Dokumente im Eingang, neueste zuerst.
+    fn inbox_grid(&mut self, ui: &mut Ui, p: &Palette) {
+        if self.model.inbox.is_empty() {
+            return;
+        }
+        let docs = self.model.inbox.clone();
+        let status: HashMap<String, String> =
+            self.model.state.documents.iter().map(|d| (d.doc.clone(), d.status.clone())).collect();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Im Eingang").font(strong(13.0)).color(p.text2));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(RichText::new("neueste zuerst").font(sans(12.0)).color(p.text3));
+            });
+        });
+        ui.add_space(12.0);
+        let card_w = 140.0;
+        let gap = 20.0;
+        let cols = (((ui.available_width() + gap) / (card_w + gap)).floor() as usize).max(1);
+        let img_h = card_w * 1.414; // A4 hoch
+        for row in docs.chunks(cols) {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for d in row {
+                    let (rect, resp) = ui.allocate_exact_size(vec2(card_w, img_h + 54.0), Sense::hover());
+                    let img_rect = Rect::from_min_size(rect.min, vec2(card_w, img_h));
+                    ui.painter().rect_filled(img_rect, CornerRadius::same(2), p.surface);
+                    if let Some(tex) = self.thumb(ui.ctx(), &d.image) {
+                        let sz = tex.size_vec2();
+                        let k = (card_w / sz.x).min(img_h / sz.y);
+                        let r = Rect::from_center_size(img_rect.center(), sz * k);
+                        // Seiten oben bündig, so wirkt die Reihe ruhig
+                        let r = r.translate(vec2(0.0, img_rect.top() - r.top()));
+                        ui.painter().image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                    } else {
+                        ui.painter().text(img_rect.center(), egui::Align2::CENTER_CENTER, "keine Vorschau",
+                                          sans(12.0), p.text3);
+                    }
+                    let line = if resp.hovered() { p.line_strong } else { p.line };
+                    ui.painter().rect_stroke(img_rect, CornerRadius::same(2), Stroke::new(1.0, line),
+                                             egui::StrokeKind::Outside);
+                    let name = d.doc.rsplit('/').next().unwrap_or(&d.doc).to_string();
+                    let name_rect = Rect::from_min_size(pos2(rect.left(), img_rect.bottom() + 8.0), vec2(card_w, 18.0));
+                    let mut name_ui = ui.new_child(egui::UiBuilder::new().max_rect(name_rect));
+                    name_ui.horizontal(|ui| {
+                        if let Some(st) = status.get(&d.doc) {
+                            dot(ui, status_color(p, st));
+                        }
+                        ui.add(egui::Label::new(RichText::new(&name).font(sans(13.0)).color(p.text1)).truncate());
+                    });
+                    let pages = if d.pages == 1 { "1 Seite".to_string() } else { format!("{} Seiten", d.pages) };
+                    ui.painter().text(pos2(rect.left(), img_rect.bottom() + 34.0), egui::Align2::LEFT_TOP, pages,
+                                      sans(12.0), p.text3);
+                    resp.on_hover_text(&d.doc);
+                }
+            });
+            ui.add_space(16.0);
+        }
+        if self.model.inbox_more > 0 {
+            ui.label(RichText::new(format!("und {} weitere", thousands(self.model.inbox_more)))
+                .font(sans(13.0)).color(p.text3));
+        }
     }
 
     fn summary(&mut self, ui: &mut Ui, p: &Palette, s: &crate::model::Summary) {
@@ -517,27 +608,85 @@ impl TacitaApp {
         ui.painter().image(tex.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         ui.painter().rect_stroke(rect, CornerRadius::ZERO, Stroke::new(1.0, p.line), egui::StrokeKind::Outside);
 
-        let mut boxes = pv.boxes.clone();
-        boxes.sort_by(|a, b| (a.1, a.0).partial_cmp(&(b.1, b.0)).unwrap_or(std::cmp::Ordering::Equal));
-        let stagger = (1.0 / boxes.len().max(1) as f64).min(0.06);
-        for (i, b) in boxes.iter().enumerate() {
-            let t = ((now - self.model.shown_since - i as f64 * stagger) / 0.18).clamp(0.0, 1.0);
-            if t <= 0.0 {
-                continue;
+        let t = now - self.model.shown_since;
+        let px = |b: &(f32, f32, f32, f32, String)| {
+            Rect::from_min_max(pos2(rect.left() + b.0 * rect.width(), rect.top() + b.1 * rect.height()),
+                               pos2(rect.left() + b.2 * rect.width(), rect.top() + b.3 * rect.height()))
+        };
+        let painter = ui.painter().with_clip_rect(rect);
+        match pv.mode {
+            Mode::Scan => {
+                // Scanlinie von oben nach unten, darüber ein leichter Schleier: hier wurde schon gelesen
+                let k = ((t % 1.6) / 1.6) as f32;
+                let y = rect.top() + rect.height() * (1.0 - (1.0 - k).powi(2));
+                let band = 48.0;
+                let steps = 12;
+                for i in 0..steps {
+                    let y0 = y - band * (i + 1) as f32 / steps as f32;
+                    let a = (0.16 * (1.0 - i as f32 / steps as f32) * 255.0) as u8;
+                    painter.rect_filled(Rect::from_min_max(pos2(rect.left(), y0), pos2(rect.right(), y0 + band / steps as f32)),
+                                        CornerRadius::ZERO, Color32::from_rgba_unmultiplied(p.live.r(), p.live.g(), p.live.b(), a));
+                }
+                painter.hline(rect.x_range(), y, Stroke::new(2.0, p.live));
             }
-            let eased = 1.0 - (1.0 - t as f32).powi(3);
-            let x0 = rect.left() + b.0 * rect.width();
-            let x1 = rect.left() + b.2 * rect.width();
-            let r = Rect::from_min_max(pos2(x0, rect.top() + b.1 * rect.height()),
-                                       pos2(x0 + (x1 - x0) * eased, rect.top() + b.3 * rect.height()));
-            ui.painter().rect_filled(r, CornerRadius::ZERO, p.redact);
+            Mode::Found => {
+                // Funde erscheinen nacheinander als grüne Rahmen, sie werden erst am Ende geschwärzt
+                let stagger = (0.9 / pv.boxes.len().max(1) as f64).min(0.08);
+                for (i, b) in pv.boxes.iter().enumerate() {
+                    let k = ((t - i as f64 * stagger) / 0.22).clamp(0.0, 1.0) as f32;
+                    if k <= 0.0 {
+                        continue;
+                    }
+                    let r = px(b).expand(2.0 + 4.0 * (1.0 - k));
+                    let a = (k * 255.0) as u8;
+                    let c = Color32::from_rgba_unmultiplied(p.live.r(), p.live.g(), p.live.b(), a);
+                    painter.rect_filled(r, CornerRadius::same(2),
+                                        Color32::from_rgba_unmultiplied(p.live.r(), p.live.g(), p.live.b(), a / 6));
+                    painter.rect_stroke(r, CornerRadius::same(2), Stroke::new(1.5, c), egui::StrokeKind::Outside);
+                }
+            }
+            Mode::Final => {
+                // Textmarker: ein Strich nach dem anderen, links nach rechts, leicht über die Schrift hinaus
+                for (b, (start, dur)) in pv.boxes.iter().zip(wipe_schedule(&pv.boxes)) {
+                    let k = ((t - start) / dur).clamp(0.0, 1.0) as f32;
+                    if k <= 0.0 {
+                        continue;
+                    }
+                    let eased = if k < 0.5 { 2.0 * k * k } else { 1.0 - (-2.0 * k + 2.0).powi(2) / 2.0 };
+                    let full = px(b);
+                    let pad = (full.height() * 0.12).max(1.0);
+                    let full = full.expand2(vec2(pad, pad));
+                    let x1 = full.left() + full.width() * eased;
+                    painter.rect_filled(Rect::from_min_max(full.min, pos2(x1, full.bottom())), CornerRadius::same(1), p.redact);
+                    if k < 1.0 {
+                        // die Spitze des Stifts: ein schmaler, etwas hellerer Rand an der Vorderkante
+                        let tip = Rect::from_min_max(pos2((x1 - 3.0).max(full.left()), full.top()), pos2(x1, full.bottom()));
+                        painter.rect_filled(tip, CornerRadius::ZERO, Color32::from_gray(48));
+                    }
+                }
+            }
         }
     }
 
     fn doc_panel(&mut self, ui: &mut Ui, p: &Palette, shown: &[PagePreview]) {
-        ui.label(RichText::new("Dokument").font(strong(13.0)).color(p.text2));
+        let mode = shown[0].mode;
+        let what = match mode {
+            Mode::Scan => "Wird gelesen",
+            Mode::Found => phase_label(&shown[0].phase),
+            Mode::Final => "Geschwärzt",
+        };
+        ui.horizontal(|ui| {
+            if mode != Mode::Final {
+                dot(ui, p.live);
+            }
+            ui.label(RichText::new(what).font(strong(13.0)).color(p.text2));
+        });
         ui.add_space(4.0);
         ui.label(RichText::new(&shown[0].doc).font(strong(17.0)).color(p.text1));
+        if self.model.running && self.model.total > 0 {
+            ui.label(RichText::new(format!("Dokument {} von {}", thousands(self.model.done.max(1)),
+                                           thousands(self.model.total))).font(sans(13.0)).color(p.text3));
+        }
         if let Some(r) = self.model.recent.iter().find(|r| r.doc == shown[0].doc) {
             ui.add_space(4.0);
             status_badge(ui, p, &r.status);
@@ -549,11 +698,20 @@ impl TacitaApp {
                 *labels.entry(b.4.clone()).or_default() += 1;
             }
         }
-        ui.label(RichText::new(format!("Ersetzt durch {} Platzhalter", labels.len())).font(strong(13.0)).color(p.text2));
-        ui.add_space(6.0);
+        let heading = match mode {
+            Mode::Scan => String::new(),
+            Mode::Found if labels.is_empty() => "Hier nichts Neues gefunden".to_string(),
+            Mode::Found => format!("{} Stellen gefunden", labels.values().sum::<usize>()),
+            Mode::Final => format!("Ersetzt durch {} Platzhalter", labels.len()),
+        };
+        if !heading.is_empty() {
+            ui.label(RichText::new(heading).font(strong(13.0)).color(p.text2));
+            ui.add_space(6.0);
+        }
         for (label, n) in labels {
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
-            ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, format!("[{label}]"), sans(13.0), p.text1);
+            let text = if mode == Mode::Found { category_label(&label).to_string() } else { format!("[{label}]") };
+            ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, text, sans(13.0), p.text1);
             ui.painter().text(r.right_center(), egui::Align2::RIGHT_CENTER, format!("{n}×"), sans(13.0), p.text3);
         }
         if !self.model.recent.is_empty() {
@@ -765,14 +923,13 @@ impl TacitaApp {
         section(ui, p, "Arbeitsordner");
         let path = self.workspace.display().to_string();
         setting_row(ui, p, &path, "Eingang, Ausgang, Bericht und Begriffslisten liegen hier", |ui| {
-            if secondary(ui, p, "Ordner wechseln").clicked() {
-                if let Some(dir) = rfd::FileDialog::new().set_directory(&self.workspace).pick_folder() {
+            if secondary(ui, p, "Ordner wechseln").clicked()
+                && let Some(dir) = rfd::FileDialog::new().set_directory(&self.workspace).pick_folder() {
                     self.workspace = dir;
                     self.save_config();
                     let ctx = ui.ctx().clone();
                     self.connect(&ctx);
                 }
-            }
             if secondary(ui, p, "Im Explorer öffnen").clicked() {
                 let _ = open::that(&self.workspace);
             }
@@ -1053,6 +1210,25 @@ impl TacitaApp {
         }
     }
 
+    fn thumb(&mut self, ctx: &egui::Context, path: &str) -> Option<TextureHandle> {
+        if path.is_empty() {
+            return None;
+        }
+        if let Some(t) = self.thumbs.get(path) {
+            return Some(t.clone());
+        }
+        let full = if Path::new(path).is_absolute() { PathBuf::from(path) } else { self.image_base.join(path) };
+        let img = image::open(&full).ok()?.to_rgba8();
+        let color = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize],
+                                                             img.as_raw());
+        let tex = ctx.load_texture(format!("thumb:{path}"), color, egui::TextureOptions::LINEAR);
+        if self.thumbs.len() > 400 {
+            self.thumbs.clear();
+        }
+        self.thumbs.insert(path.to_string(), tex.clone());
+        Some(tex)
+    }
+
     fn texture(&mut self, ctx: &egui::Context, path: &str) -> Option<TextureHandle> {
         if let Some(t) = self.textures.get(path) {
             return Some(t.clone());
@@ -1226,11 +1402,10 @@ fn context_job(context: &str, p: &Palette) -> LayoutJob {
 #[allow(dead_code)]
 fn short_path(p: &Path) -> String {
     let s = p.display().to_string();
-    if let Some(home) = dirs::home_dir() {
-        if let Ok(rest) = p.strip_prefix(&home) {
+    if let Some(home) = dirs::home_dir()
+        && let Ok(rest) = p.strip_prefix(&home) {
             return format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display());
         }
-    }
     s
 }
 

@@ -11,6 +11,12 @@ pub enum Event {
     Phase { name: String, total: usize },
     Progress { phase: String, done: usize, total: usize, doc: String },
     Preview { doc: String, page: usize, pages: usize, image: String, boxes: Vec<(f32, f32, f32, f32, String)> },
+    /// Live-Ansicht vor dem Schwärzen: die Seite beim Lesen und mit den Funden der KI-Phasen
+    Focus { phase: String, doc: String, pages: Vec<FocusPage> },
+    /// Was gerade im Hintergrund passiert, etwa ein Modell laden. Leer: nichts Besonderes
+    Detail { text: String },
+    /// Miniaturen der ersten Seiten im Eingang
+    Inbox { docs: Vec<InboxDoc>, #[serde(default)] total: usize, #[serde(default)] more: usize },
     DocDone { doc: String, status: String, #[serde(default)] reasons: Vec<String>, #[serde(default)] out: String },
     Done { summary: Summary },
     Stopped,
@@ -31,6 +37,22 @@ pub enum Event {
     },
     #[serde(other)]
     Unknown,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct FocusPage {
+    pub page: usize,
+    pub image: String,
+    #[serde(default)]
+    pub boxes: Vec<(f32, f32, f32, f32, String)>,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct InboxDoc {
+    pub doc: String,
+    pub image: String,
+    #[serde(default)]
+    pub pages: usize,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
@@ -101,6 +123,18 @@ pub struct DocEntry {
     pub reasons: Vec<String>,
 }
 
+/// Was die Seite in der Live-Ansicht gerade zeigt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Mode {
+    /// Lesen und Texterkennung: eine Scanlinie läuft über die Seite
+    Scan,
+    /// KI-Phasen: gefundene Stellen werden markiert, noch nicht geschwärzt
+    Found,
+    /// Fertig geschwärzt: die Balken werden wie mit einem Textmarker gezogen
+    #[default]
+    Final,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct PagePreview {
     pub doc: String,
@@ -108,6 +142,8 @@ pub struct PagePreview {
     pub pages: usize,
     pub image: String,
     pub boxes: Vec<(f32, f32, f32, f32, String)>,
+    pub mode: Mode,
+    pub phase: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -119,6 +155,36 @@ pub struct Recent {
 /// Die Live-Ansicht zeigt jedes Dokument mindestens so lange, bis seine Balken gezogen sind. Bei tausenden
 /// Dokumenten wird nur das jeweils neueste nachgezogen, der Rest fließt in Fortschritt und Liste.
 pub const HOLD_SECONDS: f64 = 1.6;
+/// Längste Gesamtdauer der Textmarker-Animation, egal wie viele Balken
+pub const WIPE_MAX_SECONDS: f64 = 2.4;
+
+/// Start und Dauer je Balken (in Lesereihenfolge): ein Strich nach dem anderen, breite Balken dauern länger,
+/// der nächste setzt kurz vor dem Ende des vorigen an. Viele Balken werden gemeinsam schneller.
+pub fn wipe_schedule(boxes: &[(f32, f32, f32, f32, String)]) -> Vec<(f64, f64)> {
+    let mut out = Vec::with_capacity(boxes.len());
+    let mut t = 0.0;
+    for b in boxes {
+        let d = 0.14 + 0.45 * (b.2 - b.0).clamp(0.0, 1.0) as f64;
+        out.push((t, d));
+        t += d * 0.75;
+    }
+    let total = out.last().map_or(0.0, |(s, d)| s + d);
+    if total > WIPE_MAX_SECONDS {
+        let k = WIPE_MAX_SECONDS / total;
+        out.iter_mut().for_each(|(s, d)| {
+            *s *= k;
+            *d *= k;
+        });
+    }
+    out
+}
+
+/// Balken in Lesereihenfolge: Zeile für Zeile, in der Zeile von links nach rechts.
+pub fn reading_order(boxes: &mut [(f32, f32, f32, f32, String)]) {
+    // Zeilenraster statt »fast gleiche Höhe«: der Vergleich muss eine echte Ordnung sein
+    let key = |x: &(f32, f32, f32, f32, String)| ((((x.1 + x.3) / 2.0) / 0.012).round() as i64, (x.0 * 10000.0) as i64);
+    boxes.sort_by_key(key);
+}
 
 #[derive(Debug, Default)]
 pub struct Model {
@@ -132,6 +198,12 @@ pub struct Model {
     pub current_doc: String,
     pub shown: Vec<PagePreview>,
     pub shown_since: f64,
+    /// So lange bleibt die gezeigte Seite mindestens stehen (länger bei vielen Balken)
+    pub shown_hold: f64,
+    pub detail: String,
+    pub inbox: Vec<InboxDoc>,
+    pub inbox_total: usize,
+    pub inbox_more: usize,
     pub pending: Vec<PagePreview>,
     pub recent: VecDeque<Recent>,
     pub summary: Option<Summary>,
@@ -170,24 +242,48 @@ impl Model {
                 self.current_doc = doc;
             }
             Event::Preview { doc, page, pages, image, boxes } => {
-                let p = PagePreview { doc, page, pages, image, boxes };
-                if self.pending.first().is_some_and(|x| x.doc != p.doc) {
+                let mut boxes = boxes;
+                reading_order(&mut boxes);
+                let p = PagePreview { doc, page, pages, image, boxes, mode: Mode::Final, phase: "schwaerzen".into() };
+                if self.pending.first().is_some_and(|x| x.doc != p.doc || x.mode != Mode::Final) {
                     self.pending.clear(); // ein neueres Dokument ersetzt das wartende
                 }
                 self.pending.push(p);
                 self.promote(now);
+            }
+            Event::Focus { phase, doc, pages } => {
+                let mode = if phase == "lesen" { Mode::Scan } else { Mode::Found };
+                let n = pages.len();
+                self.pending = pages
+                    .into_iter()
+                    .map(|fp| {
+                        let mut boxes = fp.boxes;
+                        reading_order(&mut boxes);
+                        PagePreview { doc: doc.clone(), page: fp.page, pages: n, image: fp.image, boxes, mode,
+                                      phase: phase.clone() }
+                    })
+                    .collect();
+                self.promote(now);
+            }
+            Event::Detail { text } => self.detail = text,
+            Event::Inbox { docs, total, more } => {
+                self.inbox = docs;
+                self.inbox_total = total;
+                self.inbox_more = more;
             }
             Event::DocDone { doc, status, .. } => {
                 self.recent.push_front(Recent { doc, status });
                 self.recent.truncate(12);
             }
             Event::Done { summary } => {
+                self.detail.clear();
                 self.running = false;
                 self.stopping = false;
                 self.phase = None;
                 self.summary = Some(summary);
             }
             Event::Stopped => {
+                self.detail.clear();
                 self.running = false;
                 self.stopping = false;
                 self.phase = None;
@@ -221,9 +317,15 @@ impl Model {
             return;
         }
         let pending_complete = self.pending.len() >= self.pending[0].pages.max(1);
-        if (self.shown.is_empty() || now - self.shown_since >= HOLD_SECONDS) && pending_complete {
+        if (self.shown.is_empty() || now - self.shown_since >= self.shown_hold) && pending_complete {
             self.shown = std::mem::take(&mut self.pending);
             self.shown_since = now;
+            // Fertige Seiten bleiben stehen, bis der letzte Balken gezogen ist, plus ein Moment zum Ansehen
+            let wipe = match self.shown[0].mode {
+                Mode::Final => wipe_schedule(&self.shown[0].boxes).last().map_or(0.0, |(s, d)| s + d),
+                _ => 0.0,
+            };
+            self.shown_hold = HOLD_SECONDS.max(wipe + 1.0);
         }
     }
 
@@ -249,6 +351,7 @@ pub fn phase_label(name: &str) -> &'static str {
     match name {
         "lesen" => "Lesen und Texterkennung",
         "ki" => "KI-Erkennung",
+        "deid" => "Klinik-Modell prüft",
         "sprachmodell" => "Zweite Meinung des Sprachmodells",
         "lernen" => "Abgleich über alle Dokumente",
         "funde" => "Funde zusammenführen",
@@ -262,7 +365,7 @@ pub fn thousands(n: usize) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
             out.push('.');
         }
         out.push(c);
@@ -289,6 +392,61 @@ mod tests {
 
     fn preview(doc: &str, page: usize, pages: usize) -> Event {
         Event::Preview { doc: doc.into(), page, pages, image: "x.png".into(), boxes: vec![] }
+    }
+
+    fn bx(x0: f32, y: f32, x1: f32) -> (f32, f32, f32, f32, String) {
+        (x0, y, x1, y + 0.015, "PERSON".into())
+    }
+
+    #[test]
+    fn focus_and_inbox_events() {
+        let f = ev(r#"{"event":"focus","phase":"lesen","doc":"a.pdf",
+                       "pages":[{"page":0,"image":"/l0.png","boxes":[]},{"page":1,"image":"/l1.png","boxes":[]}]}"#);
+        let mut m = Model::default();
+        m.apply(f, 0.0);
+        assert_eq!(m.shown.len(), 2);
+        assert_eq!(m.shown[0].mode, Mode::Scan);
+        m.apply(ev(r#"{"event":"focus","phase":"ki","doc":"a.pdf",
+                      "pages":[{"page":0,"image":"/l0.png","boxes":[[0.1,0.2,0.3,0.22,"PERSON"]]}]}"#), 2.0);
+        assert_eq!(m.shown[0].mode, Mode::Found);
+        assert_eq!(m.shown[0].boxes.len(), 1);
+        m.apply(ev(r#"{"event":"detail","text":"KI-Modell wird geladen"}"#), 2.1);
+        assert_eq!(m.detail, "KI-Modell wird geladen");
+        m.apply(Event::Stopped, 2.2);
+        assert!(m.detail.is_empty());
+        m.apply(ev(r#"{"event":"inbox","docs":[{"doc":"a.pdf","image":"/t.png","pages":3}],"total":40,"more":39}"#), 0.0);
+        assert_eq!((m.inbox.len(), m.inbox_total, m.inbox_more, m.inbox[0].pages), (1, 40, 39, 3));
+    }
+
+    #[test]
+    fn highlighter_strokes_run_one_after_another_from_left_to_right() {
+        let mut boxes = vec![bx(0.5, 0.30, 0.9), bx(0.1, 0.10, 0.3), bx(0.1, 0.30, 0.4), bx(0.6, 0.10, 0.8)];
+        reading_order(&mut boxes);
+        let xs: Vec<f32> = boxes.iter().map(|b| b.0).collect();
+        assert_eq!(xs, vec![0.1, 0.6, 0.1, 0.5], "Zeile für Zeile, links nach rechts");
+        let plan = wipe_schedule(&boxes);
+        for w in plan.windows(2) {
+            assert!(w[1].0 > w[0].0, "nacheinander");
+            assert!(w[1].0 < w[0].0 + w[0].1, "der nächste setzt kurz vor dem Ende an");
+        }
+        let wide = wipe_schedule(&[bx(0.0, 0.1, 0.9)])[0].1;
+        let narrow = wipe_schedule(&[bx(0.0, 0.1, 0.1)])[0].1;
+        assert!(wide > narrow * 2.0, "breite Balken brauchen länger");
+        let many: Vec<_> = (0..200).map(|i| bx(0.1, i as f32 * 0.004, 0.5)).collect();
+        let end = wipe_schedule(&many).last().map(|(s, d)| s + d).unwrap();
+        assert!(end <= WIPE_MAX_SECONDS + 1e-9);
+    }
+
+    #[test]
+    fn final_pages_stay_until_the_last_stroke_is_done() {
+        let mut m = Model::default();
+        let boxes: Vec<_> = (0..30).map(|i| bx(0.1, i as f32 * 0.02, 0.8)).collect();
+        m.apply(Event::Preview { doc: "a.pdf".into(), page: 0, pages: 1, image: "x".into(), boxes }, 0.0);
+        m.apply(preview("b.pdf", 0, 1), 0.1);
+        m.promote(HOLD_SECONDS + 0.1);
+        assert_eq!(m.shown[0].doc, "a.pdf", "die Balken sind noch nicht alle gezogen");
+        m.promote(WIPE_MAX_SECONDS + 1.1);
+        assert_eq!(m.shown[0].doc, "b.pdf");
     }
 
     #[test]
