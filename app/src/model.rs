@@ -85,6 +85,9 @@ pub struct StateEv {
     pub ki_ready: bool,
     #[serde(default)]
     pub ki_missing: Vec<String>,
+    /// Mitgelieferte Fachwortliste, schützt vor Vermutungen der KI (* = beliebige Buchstaben)
+    #[serde(default)]
+    pub fachwoerter: Vec<String>,
 }
 
 fn ja() -> bool {
@@ -96,6 +99,7 @@ impl Default for StateEv {
         Self {
             workspace: String::new(), running: false, inbox: 0, persons: vec![], terms: vec![], exceptions: vec![],
             questions: vec![], documents: vec![], options: Default::default(), ki_ready: true, ki_missing: vec![],
+            fachwoerter: vec![],
         }
     }
 }
@@ -209,6 +213,8 @@ pub struct Model {
     /// So lange bleibt die gezeigte Seite mindestens stehen (länger bei vielen Balken)
     pub shown_hold: f64,
     pub detail: String,
+    /// Seit wann die aktuelle Meldung steht (für »· 1:42«)
+    pub detail_since: f64,
     pub inbox: Vec<InboxDoc>,
     pub inbox_total: usize,
     pub inbox_more: usize,
@@ -274,7 +280,12 @@ impl Model {
                     .collect();
                 self.promote(now);
             }
-            Event::Detail { text } => self.detail = text,
+            Event::Detail { text } => {
+                if text != self.detail {
+                    self.detail_since = now;
+                }
+                self.detail = text;
+            }
             Event::Inbox { docs, total, more } => {
                 self.inbox = docs;
                 self.inbox_total = total;
@@ -382,6 +393,7 @@ pub fn phase_label(name: &str) -> &'static str {
         "lesen" => "Lesen und Texterkennung",
         "ki" => "KI-Erkennung",
         "deid" => "Klinik-Modell prüft",
+        "gegenlesen" => "Sprachmodell liest gegen",
         "sprachmodell" => "Zweite Meinung des Sprachmodells",
         "lernen" => "Abgleich über alle Dokumente",
         "funde" => "Funde zusammenführen",
@@ -401,6 +413,12 @@ pub fn thousands(n: usize) -> String {
         out.push(c);
     }
     out
+}
+
+/// 102 -> "1:42", für laufende Wartezeiten
+pub fn clock(seconds: f64) -> String {
+    let s = seconds.max(0.0) as u64;
+    format!("{}:{:02}", s / 60, s % 60)
 }
 
 pub fn duration_label(seconds: f64) -> String {
@@ -447,6 +465,9 @@ mod tests {
         assert_eq!(m.shown[0].rules[0].4, "TELEFON");
         m.apply(ev(r#"{"event":"detail","text":"KI-Modell wird geladen"}"#), 2.1);
         assert_eq!(m.detail, "KI-Modell wird geladen");
+        assert_eq!(m.detail_since, 2.1);
+        m.apply(ev(r#"{"event":"detail","text":"KI-Modell wird geladen"}"#), 9.0);
+        assert_eq!(m.detail_since, 2.1, "gleiche Meldung: Uhr läuft weiter");
         m.apply(Event::Stopped, 2.2);
         assert!(m.detail.is_empty());
         m.apply(ev(r#"{"event":"inbox","docs":[{"doc":"a.pdf","image":"/t.png","pages":3}],"total":40,"more":39}"#), 0.0);
@@ -566,6 +587,8 @@ mod tests {
         assert_eq!(thousands(6000), "6.000");
         assert_eq!(thousands(123456), "123.456");
         assert_eq!(thousands(42), "42");
+        assert_eq!(clock(102.4), "1:42");
+        assert_eq!(clock(5.0), "0:05");
         assert_eq!(duration_label(7800.0), "etwa 2 Std. 10 Min.");
     }
 }

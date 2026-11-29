@@ -128,9 +128,9 @@ fn answering_a_question_sends_it_to_the_engine() {
 #[test]
 fn adding_a_term() {
     let mut h = harness(app(Page::Begriffe, false));
-    h.get_by_role(egui::accesskit::Role::TextInput).click();
+    h.get_all_by_role(egui::accesskit::Role::TextInput).next().unwrap().click();
     h.run_steps(2);
-    h.get_by_role(egui::accesskit::Role::TextInput).type_text("Hausarztpraxis Dr. Sommer");
+    h.get_all_by_role(egui::accesskit::Role::TextInput).next().unwrap().type_text("Hausarztpraxis Dr. Sommer");
     h.run_steps(2);
     h.get_by_label("Begriff hinzufügen").click();
     h.run_steps(2);
@@ -274,4 +274,22 @@ fn live_view_shows_every_phase() {
     h.run_steps(35);
     assert!(h.query_by_label("Geschwärzt").is_some());
     save(&mut h, "live-textmarker");
+}
+
+#[test]
+fn whitelist_can_be_extended_and_shows_the_builtin_words() {
+    let mut a = app(Page::Begriffe, true);
+    a.model.state.fachwoerter = vec!["*ologie".into(), "klinik".into(), "*arzt".into()];
+    let mut h = harness_sized(a, 1400.0);
+    save(&mut h, "begriffe-whitelist");
+    assert!(h.query_by_label("Mitgeliefert: Fachwörter (3)").is_some());
+    assert!(h.query_by_label("*ologie").is_some());
+    h.get_all_by_role(egui::accesskit::Role::TextInput).nth(1).unwrap().click();
+    h.run_steps(2);
+    h.get_all_by_role(egui::accesskit::Role::TextInput).nth(1).unwrap().type_text("Infektiologie");
+    h.run_steps(2);
+    h.get_by_label("Nie schwärzen hinzufügen").click();
+    h.run_steps(2);
+    assert!(h.state().outbox.iter().any(|c| c["cmd"] == "add_exception" && c["text"] == "Infektiologie"),
+            "{:?}", h.state().outbox);
 }

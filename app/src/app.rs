@@ -62,6 +62,7 @@ pub struct TacitaApp {
     inbox_requested: Option<usize>,
     image_base: PathBuf,
     new_term: String,
+    new_exception: String,
     new_category: &'static str,
     answers_since_run: usize,
     preview_page: usize,
@@ -101,6 +102,7 @@ impl TacitaApp {
             inbox_requested: None,
             image_base: PathBuf::new(),
             new_term: String::new(),
+            new_exception: String::new(),
             new_category: "",
             answers_since_run: 0,
             preview_page: 0,
@@ -504,9 +506,14 @@ impl TacitaApp {
         if detail.is_empty() {
             ui.label(RichText::new(doc).font(sans(12.0)).color(p.text3));
         } else {
+            // Lange Wartezeiten (Modell laden, Sprachmodell auf der CPU) sichtbar machen, mit laufender Uhr
+            let since = crate::model::clock(now - m.detail_since);
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().size(12.0).color(p.text2));
-                ui.label(RichText::new(detail).font(sans(12.0)).color(p.text2));
+                ui.add(egui::Spinner::new().size(16.0).color(p.live));
+                ui.add_space(4.0);
+                ui.label(RichText::new(detail).font(strong(14.0)).color(p.text1));
+                ui.label(RichText::new(format!("· {since}")).font(sans(14.0)).color(p.text3));
             });
         }
     }
@@ -835,6 +842,23 @@ impl TacitaApp {
         ui.add_space(32.0);
         let exceptions = self.model.state.exceptions.clone();
         section(ui, p, &format!("Nie schwärzen ({})", exceptions.len()));
+        ui.label(RichText::new("Wörter, die die KI nie schwärzen soll, etwa Fachbegriffe aus Ihrem Gebiet. \
+            Telefonnummern, Kennnummern, Geburtsdaten und Begriffe aus »Immer schwärzen« werden trotzdem geschwärzt.")
+            .font(sans(13.0)).color(p.text3));
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().interact_size.y = 40.0;
+            let edit = ui.add_sized(vec2(360.0, 40.0), egui::TextEdit::singleline(&mut self.new_exception)
+                .hint_text("z. B. Infektiologie").margin(Margin::symmetric(12, 10)));
+            let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if (secondary(ui, p, "Nie schwärzen hinzufügen").clicked() || enter) && !self.new_exception.trim().is_empty() {
+                let text = self.new_exception.trim().to_string();
+                self.send(json!({"cmd": "add_exception", "text": text}));
+                self.model.state.exceptions.push(text);
+                self.new_exception.clear();
+            }
+        });
+        ui.add_space(8.0);
         for e in exceptions {
             row(ui, p, |ui, p| {
                 ui.label(RichText::new(&e).font(sans(15.0)).color(p.text1));
@@ -844,6 +868,23 @@ impl TacitaApp {
                         self.model.state.exceptions.retain(|x| x != &e);
                     }
                 });
+            });
+        }
+        let builtin = self.model.state.fachwoerter.clone();
+        if !builtin.is_empty() {
+            ui.add_space(32.0);
+            section(ui, p, &format!("Mitgeliefert: Fachwörter ({})", builtin.len()));
+            ui.label(RichText::new("Fachrichtungen, Abteilungen und Funktionen. Dazu kommen rund 89.000 Diagnosen \
+                aus dem amtlichen ICD-Verzeichnis (Alpha-ID-SE des BfArM). * steht für beliebige Buchstaben.")
+                .font(sans(13.0)).color(p.text3));
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                for w in &builtin {
+                    egui::Frame::NONE.fill(p.surface).stroke(Stroke::new(1.0, p.line)).corner_radius(4)
+                        .inner_margin(Margin::symmetric(8, 4))
+                        .show(ui, |ui| ui.label(RichText::new(w).font(sans(13.0)).color(p.text2)));
+                }
             });
         }
     }
@@ -974,6 +1015,10 @@ impl TacitaApp {
         });
         setting_row(ui, p, "Gegenprüfung", "Liest jedes fertige Dokument noch einmal und schwärzt Reste nach", |ui| {
             self.choice(ui, p, "pruefung", &[("voll", "An"), ("aus", "Aus")]);
+        });
+        setting_row(ui, p, "Gegenlesen",
+                    "Ein Sprachmodell prüft zweifelhafte KI-Funde im Satz. Freigaben landen unter Rückfragen", |ui| {
+            self.choice(ui, p, "gegenlesen", &[("true", "An"), ("false", "Aus")]);
         });
         ui.add_space(32.0);
         self.leistung(ui, p);
