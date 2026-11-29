@@ -1,0 +1,94 @@
+# Fachwörter, die nie als Name, Einrichtung oder Ort gelten, wenn ein KI-Modell sie dafür hält.
+# Sie heben nur Vermutungen der KI auf. Feste Regeln (Telefon, Nummern, Daten), eigene Begriffe und Namen aus
+# dem Profil werden trotzdem immer geschwärzt.
+# Groß- und Kleinschreibung egal, * steht für beliebige Buchstaben. Eigene Ergänzungen gehören in ausnahmen.txt.
+
+# Fachrichtungen
+*ologie
+*ologisch*
+*ologe
+*ologen
+*ologin
+*iatrie
+*iatrisch*
+*medizin
+*medizinisch*
+*chirurgie
+*chirurgisch*
+*chirurg
+*chirurgen
+*ästhesi*
+internist*
+orthopäd*
+pädie
+*pädisch*
+*therapie
+*therapeut*
+*pflege
+*diagnostik
+hno
+
+# Einrichtungsteile ohne Eigennamen
+klinik
+kliniken
+klinikum
+poliklinik
+abteilung
+station
+intensivstation
+notaufnahme
+ambulanz
+zentrum
+bereich
+fachbereich
+sektion
+institut
+praxis
+sozialdienst
+
+# Beschreibende Wörter in Abteilungs- und Diagnosenamen
+innere
+allgemeine
+spezielle
+operative
+konservative
+koronare
+akute
+akuter
+chronische
+chronischer
+arterielle
+essentielle
+
+# Funktionen und Rollen (der Name daneben wird eigens geschwärzt)
+*arzt
+*ärztin
+*ärzte
+leitend*
+stellvertretend*
+geschäftsführend*
+komm
+kommissarisch*
+assistenz
+pflegekraft
+pflegedienstleitung
+stationsleitung
+krankenschwester
+krankenpfleger*
+psycholog*
+physiotherapeut*
+ergotherapeut*
+logopäd*
+mfa
+pdl
+
+# Füllwörter
+für
+und
+der
+die
+das
+des
+den
+dem
+f

@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from functools import lru_cache
+from importlib import resources
 
 from .ocr import Word
 from .patterns import find_patterns
@@ -53,18 +55,18 @@ def words_in_span(offsets: list[tuple[int, int]], start: int, end: int) -> tuple
     return tuple(i for i, (s, e) in enumerate(offsets) if s < end and start < e)
 
 
-# Fachrichtungen und allgemeine Klinikwörter: verraten niemanden, die KI hält sie aber gern für Einrichtungen
-_FACH = re.compile(
-    r"^(?:\w*(?:olog(?:ie|isch\w*|e|en|in)|iatr(?:ie|isch\w*)|medizin(?:isch\w*)?|chirurg(?:ie|isch\w*|en)?|"
-    r"ästhesi\w*|internist\w*|orthopäd\w*|pädie|pädisch\w*|therapie|therapeut\w*|pflege|diagnostik)|"
-    r"klinik|kliniken|klinikum|abteilung|station|ambulanz|zentrum|bereich|fachbereich|sektion|institut|praxis|"
-    r"poliklinik|notaufnahme|intensivstation|hno|innere|allgemeine|spezielle|operative|konservative|koronare|"
-    r"akute|akuter|chronische|chronischer|arterielle|essentielle|"
-    # Funktionen und Rollen: verraten niemanden, der Name daneben wird eigens geschwärzt
-    r"\w*(?:arzt|ärztin|ärzte)|leitend\w*|stellvertretend\w*|geschäftsführend\w*|komm|kommissarisch\w*|"
-    r"assistenz|pflegekraft|pflegedienstleitung|stationsleitung|krankenschwester|krankenpfleger\w*|"
-    r"psycholog\w*|physiotherapeut\w*|ergotherapeut\w*|logopäd\w*|sozialdienst|mfa|pdl|"
-    r"für|und|der|die|das|des|den|dem|f\.)$", re.I)
+def fachwoerter() -> list[str]:
+    """Mitgelieferte Fachwortliste (data/medizin_begriffe.txt), * steht für beliebige Buchstaben."""
+    text = resources.files("tacita").joinpath("data/medizin_begriffe.txt").read_text(encoding="utf-8")
+    return [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+
+
+@lru_cache(maxsize=1)
+def _fach() -> re.Pattern:
+    parts = [re.escape(w.replace(".", "").replace("-", "")).replace(r"\*", r"\w*") for w in fachwoerter()]
+    return re.compile("^(?:" + "|".join(parts) + ")$", re.I)
+
+
 # Feldnamen ohne Wert, etwa "KVNR:" oder "Pat.-ID:", der Wert selbst wird über die Muster geschwärzt
 _FELD = re.compile(
     r"^(?:kvnr|kv-?nr|fall-?nr|fallnummer|pat(?:ienten)?-?id|pat-?nr|patientennummer|e-?mail|mail|tel|telefon|"
@@ -90,7 +92,7 @@ def plausible_model_finding(text: str, category: str, source: str) -> bool:
         return False
     words = [re.sub(r"[^\wÄÖÜäöüß-]", "", w) for w in text.split()]
     words = [w for w in words if w]
-    if words and all(_DIAGNOSE.match(w) or _FACH.match(w) for w in words) and any(_DIAGNOSE.match(w) for w in words):
+    if words and all(_DIAGNOSE.match(w) or _fach().match(w) for w in words) and any(_DIAGNOSE.match(w) for w in words):
         return False
     if _BETRAG.search(text):
         return False
@@ -112,7 +114,7 @@ def harmless_model_text(text: str) -> bool:
         return True
     cleaned = [re.sub(r"^[^\wÄÖÜäöü]+|[^\wÄÖÜäöü]+$", "", t).replace(".", "").replace("-", "") or "-" for t in tokens]
     fields = [_FELD.match(c) is not None for c in cleaned]
-    medical = [_FACH.match(c) is not None for c in cleaned]
+    medical = [_fach().match(c) is not None for c in cleaned]
     return all(f or m or c == "-" for f, m, c in zip(fields, medical, cleaned))
 
 
