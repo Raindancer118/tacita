@@ -261,3 +261,23 @@ def test_cue_findings_spare_specialties(workspace, text, category, keep):
     from tacita.pipeline import _keep
     s = load_settings(workspace)
     assert _keep(s, Finding(0, "ocr", (0,), category, "x", "hinweiswort", 0.8, text)) is keep
+
+
+@pytest.mark.parametrize("text, category, keep", [
+    ("Schulter", "ORT", False),
+    ("Axilla", "ORT", False),
+    ("rechter Unterbauch", "ORT", False),
+    ("Labor", "ORGANISATION", False),
+    ("Essen", "ORT", True),          # Stadt, auch wenn »Essen« im Diagnoseverzeichnis steht
+    ("Klinikum Essen", "ORGANISATION", True),
+    ("Marburg", "ORT", True),
+    ("Potsdam", "ORT", True),
+    ("Horn", "PERSON", True),        # Nachname, Personen prüft diese Regel nicht
+    ("KEINE", "PERSON", False),
+])
+def test_language_model_places_must_not_be_body_parts(workspace, text, category, keep):
+    from tacita.config import load_settings
+    from tacita.detect import Finding
+    from tacita.pipeline import _keep
+    s = load_settings(workspace)
+    assert _keep(s, Finding(0, "ocr", (0,), category, "x", "sprachmodell", 0.8, text)) is keep

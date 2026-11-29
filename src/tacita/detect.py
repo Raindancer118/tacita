@@ -85,9 +85,9 @@ _BETRAG = re.compile(r"\d+,\d{2}\b|\b(?:EUR|Euro)\b|€")
 def plausible_model_finding(text: str, category: str, source: str) -> bool:
     """Modelle, vor allem kleine Sprachmodelle, melden auch Diagnosen, Beträge oder Behandlungsdaten. Ein Fund
     zählt nur, wenn er nach dem aussieht, was er sein soll."""
-    if harmless_model_text(text):
+    if harmless_model_text(text) or text.strip(" .,;:").upper() == "KEINE":
         return False
-    from .diagnoses import common_diagnosis
+    from .diagnoses import common_diagnosis, medical_word
     if common_diagnosis(text, category):
         return False
     words = [re.sub(r"[^\wÄÖÜäöüß-]", "", w) for w in text.split()]
@@ -96,6 +96,9 @@ def plausible_model_finding(text: str, category: str, source: str) -> bool:
         return False
     if _BETRAG.search(text):
         return False
+    if category in ("ORT", "ORGANISATION") and words and all(
+            medical_word(w) or _fach().match(w.replace(".", "").replace("-", "")) for w in words):
+        return False  # "Schulter", "rechter Unterbauch": Lagebezeichnungen, keine Orte
     digits = sum(c.isdigit() for c in text)
     if category in ("KENNUMMER", "TELEFON", "NUMMER") and digits < 5:
         return False

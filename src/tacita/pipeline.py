@@ -610,7 +610,11 @@ def _run_kind(s, kind, analysed, extra, llm_cfg, say, emit, check, stack):
                 from .llm import ask
                 emit({"event": "detail", "text": f"Sprachmodell liest {a['rel']}"
                       + (f", Seite {p.index + 1}" if a.get("pages", 1) > 1 else "")})
-                hits = _interruptible(lambda: ask(model, llm_cfg.get("modell") or "lokal", text), check)
+                from .llm import chunks
+                from .llm_runtime import MAX_ZEICHEN
+                hits = []
+                for part in chunks(text, MAX_ZEICHEN):
+                    hits += _interruptible(lambda: ask(model, llm_cfg.get("modell") or "lokal", part), check)
                 emit({"event": "detail", "text": ""})
                 hits = [(trim_entity(t, c), c) for t, c in hits]
                 terms = [Term(t, c, "sprachmodell") for t, c in hits

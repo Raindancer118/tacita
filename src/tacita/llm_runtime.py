@@ -207,14 +207,21 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-def server_args(model: Path, port: int, threads: int | None) -> list[str]:
-    """Kontextspeicher in 8 Bit und nur ein Anfrage-Platz: so passt ein 4B-Modell samt 8192 Token ganz in 4 GB
-    Grafikspeicher. Teilweise auf der CPU dauerte eine Seite rund zwei Minuten."""
-    args = ["-m", str(model), "--host", "127.0.0.1", "--port", str(port), "--fit", "on", "-c", "8192",
-            "-np", "1", "-ctk", "q8_0", "-ctv", "q8_0", "-fa", "on", "--reasoning-budget", "0", "--offline"]
+def server_args(model: Path, port: int, threads: int | None, full_gpu: bool = True) -> list[str]:
+    """Erster Versuch: alle Schichten auf die GPU, 4096 Token (eine Seite plus Anweisung passt locker). Auf einer
+    Quadro T1000 mit 4 GB dauert eine Seite so 16 s statt 2 Minuten. Passt das nicht, teilt --fit selbst auf.
+    Kontextspeicher in 8 Bit und ein einziger Anfrage-Platz sparen in beiden Fällen Grafikspeicher."""
+    args = ["-m", str(model), "--host", "127.0.0.1", "--port", str(port)]
+    args += ["-ngl", "99", "-c", str(KONTEXT_GPU)] if full_gpu else ["--fit", "on", "-c", "8192"]
+    args += ["-np", "1", "-ctk", "q8_0", "-ctv", "q8_0", "-fa", "on", "--reasoning-budget", "0", "--offline"]
     if threads:
         args += ["--threads", str(threads)]
     return args
+
+
+KONTEXT_GPU = 4096
+# Höchstens so viele Zeichen Text je Anfrage, damit Anweisung, Text und Antwort in KONTEXT_GPU passen
+MAX_ZEICHEN = 6000
 
 
 _LAUFEND: set = set()  # alle gestarteten Server-Prozesse, damit beim Beenden keiner übrig bleibt
@@ -243,9 +250,19 @@ class Server:
         self.closed = False  # Anhalten während des Starts: der Server darf danach nicht weiterlaufen
 
     def __enter__(self) -> str:
+        try:
+            return self._start(full_gpu=True)
+        except LlmInstallError:
+            if self.closed:
+                raise
+            self.__exit__(None, None, None)
+            self.closed = False
+            return self._start(full_gpu=False)  # Grafikspeicher reicht nicht: GPU und CPU teilen
+
+    def _start(self, full_gpu: bool) -> str:
         exe = _server_exe()
         port = _free_port()
-        args = [str(exe)] + server_args(_model_path(self.model_id), port, self.threads)
+        args = [str(exe)] + server_args(_model_path(self.model_id), port, self.threads, full_gpu)
         env = dict(os.environ)
         if os.name != "nt":
             env["LD_LIBRARY_PATH"] = f"{exe.parent}:{env.get('LD_LIBRARY_PATH', '')}"

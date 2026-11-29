@@ -64,3 +64,25 @@ def common_diagnosis(text: str, category: str) -> bool:
     if len(cleaned.split()) == 1 and category == "PERSON":
         return bool(_MEDIZINISCHE_ENDUNG.search(cleaned)) and len(cleaned) >= 6
     return True
+
+
+# Ortsnamen, die zufällig als eigenes Wort im Verzeichnis stehen (das Essen, Marburg-Virus mit Leerzeichen,
+# Rocky-Mountain-Fleckfieber). Sie dürfen nie als medizinisches Wort gelten.
+_ORTSNAMEN = frozenset({"essen", "marburg", "rocky", "colorado", "koeln", "berlin", "lyme", "norwalk"})
+
+
+@lru_cache(maxsize=1)
+def vocabulary() -> frozenset[str]:
+    """Alle Wörter (ab 4 Zeichen) aus den Diagnosetexten, an Leerzeichen geteilt: Körperteile, Befunde,
+    Lagebezeichnungen. Bindestrich-Wörter bleiben ganz, sonst kämen Ortsnamen aus Eponymen hinein."""
+    out = set()
+    for _code, text in _rows():
+        for t in text.split():
+            t = t.strip(".,;:()[]\"'")
+            if len(t) >= 4:
+                out.add(fold(t, False))
+    return frozenset(out - _ORTSNAMEN)
+
+
+def medical_word(word: str) -> bool:
+    return fold(word.strip(".,;:()[]\"'"), False) in vocabulary()

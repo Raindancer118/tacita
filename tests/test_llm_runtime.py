@@ -138,13 +138,36 @@ def test_server_closed_during_start_does_not_survive(tmp_path, monkeypatch):
 
 def test_server_args_keep_the_model_on_small_gpus():
     """4 GB Grafikspeicher: 8-Bit-Kontextspeicher und ein einziger Platz, damit das Modell ganz auf die GPU passt."""
-    args = rt.server_args(Path("m.gguf"), 4711, None)
-    joined = " ".join(args)
-    for flag in ("-np 1", "-ctk q8_0", "-ctv q8_0", "-fa on", "--fit on", "--offline", "--host 127.0.0.1",
-                 "--port 4711"):
-        assert flag in joined, flag
-    assert "--threads" not in args
+    gpu = " ".join(rt.server_args(Path("m.gguf"), 4711, None))
+    fit = " ".join(rt.server_args(Path("m.gguf"), 4711, None, full_gpu=False))
+    for flag in ("-np 1", "-ctk q8_0", "-ctv q8_0", "-fa on", "--offline", "--host 127.0.0.1", "--port 4711"):
+        assert flag in gpu and flag in fit, flag
+    assert "-ngl 99" in gpu and "-c 4096" in gpu and "--fit" not in gpu
+    assert "--fit on" in fit and "-ngl" not in fit
+    assert "--threads" not in gpu
     assert rt.server_args(Path("m.gguf"), 1, 6)[-2:] == ["--threads", "6"]
+
+
+def test_server_falls_back_when_the_gpu_is_too_small(tmp_path, monkeypatch):
+    """Absturz mit voller GPU-Last (zu wenig Grafikspeicher): zweiter Start mit --fit."""
+    monkeypatch.setattr(rt, "datenordner", lambda: tmp_path)
+    runtime = tmp_path / "laufzeit" / rt.BUILD
+    runtime.mkdir(parents=True)
+    script = runtime / "fake.py"
+    script.write_text("import sys\nif '-ngl' in sys.argv: sys.exit(1)\n" + FAKE_SERVER)
+    exe = runtime / ("llama-server.cmd" if sys.platform == "win32" else "llama-server")
+    if sys.platform == "win32":
+        exe.write_text(f'@"{sys.executable}" "{script}" %*\n')
+    else:
+        exe.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
+        exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
+    model = tmp_path / "modelle" / rt.MODELLE[0]["file"]
+    model.parent.mkdir(parents=True)
+    model.write_bytes(b"gguf")
+    (model.parent / (model.name + ".ok")).write_text(rt.MODELLE[0]["sha256"])
+    with rt.Server("qwen3-4b") as url:
+        assert url.startswith("http://127.0.0.1:")
+    assert not rt._LAUFEND, "beide Startversuche aufgeräumt"
 
 
 def test_full_pass_only_asks_for_names():
@@ -156,3 +179,62 @@ def test_full_pass_only_asks_for_names():
         assert word in task
     assert "TELEFON" not in PROMPT and "GEBURTSDATUM" not in PROMPT
     assert parse('{"funde": [{"text": "0421 555", "kategorie": "TELEFON"}]}') == [("0421 555", "TELEFON")]
+
+
+def test_long_pages_are_split_at_line_breaks():
+    from tacita.llm import chunks
+    text = "".join(f"Zeile {i} mit etwas Text\n" for i in range(1000))
+    parts = chunks(text, 6000)
+    assert all(len(p) <= 6000 for p in parts) and "".join(parts) == text
+    assert chunks("kurz", 6000) == ["kurz"]
+    assert all(len(p) <= 100 for p in chunks("x" * 250, 100))
+
+
+def test_line_format_is_parsed_and_json_still_works():
+    from tacita.llm import PROMPT, parse
+    assert "PERSON: " in PROMPT and "JSON" not in PROMPT
+    out = parse("PERSON: Zakia Khalil\nORGANISATION: Asklepios Klinik Potsdam\nORT: Potsdam\nDIAGNOSE: Hypertonie\n"
+                "Hier noch ein Satz\nPERSON:  \n")
+    assert out == [("Zakia Khalil", "PERSON"), ("Asklepios Klinik Potsdam", "ORGANISATION"), ("Potsdam", "ORT")]
+    assert parse("KEINE") == []
+    assert parse("<think>x</think>\n- PERSON: Klara Dittrich") == [("Klara Dittrich", "PERSON")]
+    assert parse('{"funde": [{"text": "Hoffmann", "kategorie": "PERSON"}]}') == [("Hoffmann", "PERSON")]
+
+
+def test_answer_stops_at_the_first_repeated_line():
+    """Kleine Modelle verfallen am Ende manchmal in eine Schleife. Die erste Wiederholung beendet die Antwort."""
+    import threading
+    import time
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from tacita.llm import ask
+
+    class Loop(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            pieces = ["PERSON: Tim ", "Müller\n", "ORT: Koblenz\n"] + ["ORGANISATION: Klinik für Nephrologie\n"] * 500
+            try:
+                for piece in pieces:
+                    chunk = {"choices": [{"delta": {"content": piece}}]}
+                    self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+                    self.wfile.flush()
+                    time.sleep(0.01)
+                self.wfile.write(b"data: [DONE]\n\n")
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+        def log_message(self, *a):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), Loop)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        t0 = time.time()
+        hits = ask(f"http://127.0.0.1:{srv.server_port}", "x", "Text")
+        assert time.time() - t0 < 2, "nicht bis zum Ende der Schleife gewartet"
+        assert hits == [("Tim Müller", "PERSON"), ("Koblenz", "ORT"), ("Klinik für Nephrologie", "ORGANISATION")]
+    finally:
+        srv.shutdown()
