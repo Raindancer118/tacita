@@ -30,6 +30,28 @@ ZWEITMODELL = {"id": "LukasKunhardt/german-clinical-deid-base", "name": "German 
                "note": "Zweiter Detektor, auf deutsche Klinikbriefe trainiert"}
 
 
+# Regler »Schnell oder gründlich« für die KI-Erkennung. Nur gemessene Stufen: weitere Modelle kommen erst dazu,
+# wenn sie auf SPARCLING-DE nachweislich mehr finden.
+KI_STUFEN = [
+    {"id": "schnell", "name": "Ein KI-Modell (GLiNER)",
+     "beschreibung": "Schneller, findet etwas weniger",
+     "modelle": [STANDARD_MODELL],
+     "options": {"ki_modell": STANDARD_MODELL, "ki_zweitmodell": ""}},
+    {"id": "gruendlich", "name": "Zwei KI-Modelle (GLiNER und Klinik-Modell)",
+     "beschreibung": "Das zweite ist auf deutsche Klinikbriefe trainiert. Findet mehr, braucht länger",
+     "modelle": [STANDARD_MODELL, ZWEITMODELL["id"]],
+     "options": {"ki_modell": STANDARD_MODELL, "ki_zweitmodell": ZWEITMODELL["id"]}},
+]
+
+
+def ki_stufe(options: dict) -> str:
+    """Welche Stufe passt zu den Einstellungen? Leer bei eigener Auswahl (z. B. per einstellungen.yaml)."""
+    for st in KI_STUFEN:
+        if all((options.get(k) or "") == v for k, v in st["options"].items()):
+            return st["id"]
+    return ""
+
+
 GB_PRO_PROZESS = 0.6  # Seite bei 300 dpi rendern plus Tesseract
 GB_GRUNDLAST = 3.0  # System, Engine, KI-Modell
 

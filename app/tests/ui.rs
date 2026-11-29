@@ -40,7 +40,8 @@ fn app(page: Page, dark: bool) -> TacitaApp {
           {"doc":"2023/Briefe/Entlassbrief_KH.pdf","out":"2023/Briefe/Entlassbrief_KH","status":"OK","reasons":[]}],
         "options":{"datumsangaben":"behalten","organisationen":"schwaerzen","seltene_erkrankungen":"sehr_selten",
                    "ki_erkennung":true,"pruefung":"voll","prozesse":0,"sprachmodell.aktiv":true,"sprachmodell.quelle":"tacita","sprachmodell.stufe":"gemma4-26b",
-                   "sprachmodell.adresse":"http://127.0.0.1:11434","sprachmodell.modell":"qwen3:8b","ocr":"auto"}}"#), 0.0);
+                   "sprachmodell.adresse":"http://127.0.0.1:11434","sprachmodell.modell":"qwen3:8b","ocr":"auto",
+                   "ki_modell":"urchade/gliner_multi_pii-v1","ki_zweitmodell":"LukasKunhardt/german-clinical-deid-base"}}"#), 0.0);
     a.feed(ev(r#"{"event":"hardware","recommended":"leistung",
         "hardware":{"summary":"16 Kerne · 31 GB Arbeitsspeicher · NVIDIA RTX 4070 (12 GB)","ollama_models":[],"cores_logical":16},
         "sprach_empfehlung":"gemma4-26b",
@@ -58,6 +59,13 @@ fn app(page: Page, dark: bool) -> TacitaApp {
            "options":{"prozesse":8,"ki_erkennung":true,"ki_modell":"urchade/gliner_multi_pii-v1","pruefung":"voll","sprachmodell.aktiv":true,"sprachmodell.modell":"qwen3:8b"},"hints":[]},
           {"name":"sparsam","title":"Energiesparend","description":"Ein Viertel der Kerne, kein Sprachmodell. Gut für Akkubetrieb oder Läufe über Nacht.",
            "options":{"prozesse":4,"ki_erkennung":true,"ki_modell":"urchade/gliner_multi_pii-v1","pruefung":"voll","sprachmodell.aktiv":false},"hints":[]}],
+        "ki_stufen":[
+          {"id":"schnell","name":"Ein KI-Modell (GLiNER)","beschreibung":"Schneller, findet etwas weniger",
+           "modelle":["urchade/gliner_multi_pii-v1"],"installed":true,"size_mb":1160,
+           "options":{"ki_modell":"urchade/gliner_multi_pii-v1","ki_zweitmodell":""}},
+          {"id":"gruendlich","name":"Zwei KI-Modelle (GLiNER und Klinik-Modell)","beschreibung":"Findet mehr, braucht länger",
+           "modelle":["urchade/gliner_multi_pii-v1","LukasKunhardt/german-clinical-deid-base"],"installed":false,"size_mb":1600,
+           "options":{"ki_modell":"urchade/gliner_multi_pii-v1","ki_zweitmodell":"LukasKunhardt/german-clinical-deid-base"}}],
         "ki_modelle":[
           {"id":"urchade/gliner_multi_pii-v1","name":"GLiNER Multi PII","size_mb":1160,"languages":"Deutsch, Englisch und 4 weitere","note":"Standard","installed":true},
           {"id":"E3-JSI/gliner-multi-pii-domains-v1","name":"GLiNER Multi PII Domains","size_mb":2310,"languages":"Deutsch, Englisch und 7 weitere","note":"Größer","installed":false}]}"#), 0.0);
@@ -167,6 +175,8 @@ fn settings_change_theme_and_options() {
     h.run_steps(2);
     assert!(h.state().outbox.iter().any(|c| c["cmd"] == "install_llm" && c["model"] == "gemma4-26b"));
     let _ = h.get_by_label("Schnell oder gründlich");
+    let _ = h.get_by_label("KI: schnell oder gründlich");
+    assert!(h.query_by_label("Herunterladen (1,6 GB)").is_some(), "Klinik-Modell fehlt noch");
     assert!(h.get_all_by_label("Prozessorkerne").count() >= 2, "Zeile und Regler");
     h.get_all_by_label("Übernehmen").next().unwrap().click();
     h.run_steps(2);
@@ -279,11 +289,15 @@ fn live_view_shows_every_phase() {
 #[test]
 fn whitelist_can_be_extended_and_shows_the_builtin_words() {
     let mut a = app(Page::Begriffe, true);
-    a.model.state.fachwoerter = vec!["*ologie".into(), "klinik".into(), "*arzt".into()];
-    let mut h = harness_sized(a, 1400.0);
+    let words: Vec<String> = ["*ologie", "*ologisch*", "*iatrie", "*medizin", "*chirurgie", "internist*", "orthopäd*",
+        "*therapie", "*therapeut*", "klinik", "poliklinik", "intensivstation", "notaufnahme", "*arzt", "*ärztin",
+        "pflegedienstleitung", "stationsleitung", "krankenschwester", "physiotherapeut*", "kommissarisch*",
+        "stellvertretend*", "geschäftsführend*", "sozialdienst", "konservative", "essentielle"]
+        .iter().cycle().take(80).map(|s| s.to_string()).collect();
+    a.model.state.fachwoerter = words;
+    let mut h = harness_sized(a, 1600.0);
     save(&mut h, "begriffe-whitelist");
-    assert!(h.query_by_label("Mitgeliefert: Fachwörter (3)").is_some());
-    assert!(h.query_by_label("*ologie").is_some());
+    assert!(h.query_by_label("Mitgeliefert: Fachwörter (80)").is_some());
     h.get_all_by_role(egui::accesskit::Role::TextInput).nth(1).unwrap().click();
     h.run_steps(2);
     h.get_all_by_role(egui::accesskit::Role::TextInput).nth(1).unwrap().type_text("Infektiologie");

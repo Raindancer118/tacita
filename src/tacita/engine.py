@@ -23,9 +23,13 @@ from .detect import fachwoerter
 from .config import (append_line, init_workspace, load_settings, options_flat, parse_term_line, remove_line,
                      set_option)
 from . import llm_runtime
-from .hardware import KI_MODELLE, ZWEITMODELL, detect, installed_models, suggest
+from .hardware import KI_MODELLE, KI_STUFEN, ZWEITMODELL, detect, installed_models, suggest
 from .report import read_suggestions
 from .textnorm import plain
+
+
+def _size_mb(model_id: str) -> int:
+    return next((m["size_mb"] for m in KI_MODELLE + [ZWEITMODELL] if m["id"] == model_id), 0)
 
 
 class Engine:
@@ -158,6 +162,8 @@ class Engine:
         installed = installed_models()
         self.emit({"event": "hardware", **self.suggestion,
                    "ki_modelle": [{**m, "installed": m["id"] in installed} for m in KI_MODELLE],
+                   "ki_stufen": [{**st, "installed": all(m in installed for m in st["modelle"]),
+                                  "size_mb": sum(_size_mb(m) for m in st["modelle"])} for st in KI_STUFEN],
                    "sprachstufen": llm_runtime.stufen(hw), "sprach_empfehlung": llm_runtime.empfehlung(hw)})
 
     def _install_llm(self, stufe: str):

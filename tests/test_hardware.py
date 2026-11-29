@@ -68,3 +68,14 @@ def test_catalog():
     ids = [m["id"] for m in KI_MODELLE]
     assert ids[0] == "urchade/gliner_multi_pii-v1"
     assert all({"id", "name", "size_mb", "languages", "note"} <= set(m) for m in KI_MODELLE)
+
+
+def test_ki_ladder_runs_from_fast_to_thorough():
+    from tacita.hardware import KI_STUFEN, STANDARD_MODELL, ZWEITMODELL, ki_stufe
+    assert [s["id"] for s in KI_STUFEN] == ["schnell", "gruendlich"]
+    assert KI_STUFEN[0]["options"] == {"ki_modell": STANDARD_MODELL, "ki_zweitmodell": ""}
+    assert KI_STUFEN[1]["options"] == {"ki_modell": STANDARD_MODELL, "ki_zweitmodell": ZWEITMODELL["id"]}
+    assert all(set(s["modelle"]) <= {STANDARD_MODELL, ZWEITMODELL["id"]} for s in KI_STUFEN)
+    assert ki_stufe({"ki_modell": STANDARD_MODELL, "ki_zweitmodell": ZWEITMODELL["id"]}) == "gruendlich"
+    assert ki_stufe({"ki_modell": STANDARD_MODELL, "ki_zweitmodell": ""}) == "schnell"
+    assert ki_stufe({"ki_modell": "E3-JSI/gliner-multi-pii-domains-v1", "ki_zweitmodell": ""}) == ""

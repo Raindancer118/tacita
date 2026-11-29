@@ -875,17 +875,10 @@ impl TacitaApp {
             ui.add_space(32.0);
             section(ui, p, &format!("Mitgeliefert: Fachwörter ({})", builtin.len()));
             ui.label(RichText::new("Fachrichtungen, Abteilungen und Funktionen. Dazu kommen rund 89.000 Diagnosen \
-                aus dem amtlichen ICD-Verzeichnis (Alpha-ID-SE des BfArM). * steht für beliebige Buchstaben.")
+                aus dem amtlichen ICD-Verzeichnis (Alpha-ID-SE des BfArM). … steht für beliebige Buchstaben.")
                 .font(sans(13.0)).color(p.text3));
             ui.add_space(8.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                for w in &builtin {
-                    egui::Frame::NONE.fill(p.surface).stroke(Stroke::new(1.0, p.line)).corner_radius(4)
-                        .inner_margin(Margin::symmetric(8, 4))
-                        .show(ui, |ui| ui.label(RichText::new(w).font(sans(13.0)).color(p.text2)));
-                }
-            });
+            chips(ui, p, &builtin.iter().map(|w| w.replace('*', "…")).collect::<Vec<_>>());
         }
     }
 
@@ -1121,50 +1114,8 @@ impl TacitaApp {
         });
         ui.add_space(8.0);
 
-        // KI-Modell
-        let models = hw.get("ki_modelle").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-        let mut current = self.option_str("ki_modell");
-        if current.is_empty() {
-            current = models.first().and_then(|m| m["id"].as_str()).unwrap_or("").to_string();
-        }
-        let current_entry = models.iter().find(|m| m["id"] == current.as_str()).cloned();
-        let desc = current_entry.as_ref().map(|m| format!("{} · {}", m["languages"].as_str().unwrap_or(""),
-                                                           m["note"].as_str().unwrap_or(""))).unwrap_or_default();
-        setting_row(ui, p, "KI-Modell", &desc, |ui| {
-            let label = current_entry.as_ref().and_then(|m| m["name"].as_str()).unwrap_or(&current).to_string();
-            let mut picked: Option<String> = None;
-            let combo = egui::ComboBox::from_id_salt("ki_modell").selected_text(label).width(260.0).show_ui(ui, |ui| {
-                for m in &models {
-                    let id = m["id"].as_str().unwrap_or("");
-                    let size = m["size_mb"].as_f64().unwrap_or(0.0) / 1000.0;
-                    let text = format!("{} · {:.1} GB{}", m["name"].as_str().unwrap_or(id), size,
-                                       if m["installed"] == json!(true) { "" } else { " · nicht geladen" });
-                    if ui.selectable_label(id == current, text).clicked() {
-                        picked = Some(id.to_string());
-                    }
-                }
-            });
-            combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "KI-Modell"));
-            if let Some(id) = picked {
-                self.set_option("ki_modell", json!(id));
-            }
-            if let Some(m) = current_entry.as_ref().filter(|m| m["installed"] != json!(true)) {
-                let id = m["id"].as_str().unwrap_or("").to_string();
-                match self.model.downloads.get(&id).map(String::as_str) {
-                    Some("läuft") => {
-                        ui.add(egui::Spinner::new());
-                        ui.label(RichText::new("Wird geladen").font(sans(14.0)).color(p.text2));
-                    }
-                    _ => {
-                        let gb = m["size_mb"].as_f64().unwrap_or(0.0) / 1000.0;
-                        if secondary(ui, p, &format!("Herunterladen ({gb:.1} GB)")).clicked() {
-                            self.send(json!({"cmd": "download_model", "model": id}));
-                            self.model.downloads.insert(id, "läuft".into());
-                        }
-                    }
-                }
-            }
-        });
+        // KI-Erkennung: Regler von schnell nach gründlich
+        self.ki_ladder(ui, p, &hw);
 
         // Sprachmodell
         setting_row(ui, p, "Lokales Sprachmodell",
@@ -1200,6 +1151,54 @@ impl TacitaApp {
     }
 
     /// Regler über die Modellleiter: nur Stufen, die auf diesen Rechner passen. Ein Klick installiert.
+    fn ki_ladder(&mut self, ui: &mut Ui, p: &Palette, hw: &serde_json::Map<String, serde_json::Value>) {
+        let steps: Vec<serde_json::Value> = hw.get("ki_stufen").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        if steps.is_empty() {
+            return;
+        }
+        let opt = |k: &str| self.option_str(k);
+        let (modell, zweit) = (opt("ki_modell"), opt("ki_zweitmodell"));
+        let matches = |s: &serde_json::Value| {
+            s["options"]["ki_modell"].as_str() == Some(modell.as_str())
+                && s["options"]["ki_zweitmodell"].as_str().unwrap_or("") == zweit
+        };
+        let found = steps.iter().position(matches);
+        let mut idx = found.unwrap_or(steps.len() - 1);
+        let step = steps[idx].clone();
+        let mut desc = step["beschreibung"].as_str().unwrap_or("").to_string();
+        if found.is_none() {
+            desc = format!("Eigene Auswahl ({modell}). Der Regler setzt sie zurück");
+        }
+        let title = step["name"].as_str().unwrap_or("").to_string();
+        setting_row(ui, p, &title, &desc, |ui| {
+            ladder_slider(ui, p, &mut idx, steps.len(), "KI: schnell oder gründlich", |idx| {
+                let o = &steps[idx]["options"];
+                self.set_option("ki_modell", o["ki_modell"].clone());
+                self.set_option("ki_zweitmodell", o["ki_zweitmodell"].clone());
+            });
+        });
+        let step = steps[idx].clone();
+        if step["installed"] != json!(true) {
+            let missing: Vec<String> = step["modelle"].as_array().cloned().unwrap_or_default().iter()
+                .filter_map(|m| m.as_str().map(String::from)).collect();
+            let loading = missing.iter().any(|m| self.model.downloads.get(m).map(String::as_str) == Some("läuft"));
+            setting_row(ui, p, "Noch nicht geladen", "Einmaliger Download, danach ohne Internet", |ui| {
+                if loading {
+                    ui.add(egui::Spinner::new());
+                    ui.label(RichText::new("Wird geladen").font(sans(14.0)).color(p.text2));
+                } else {
+                    let gb = step["size_mb"].as_f64().unwrap_or(0.0) / 1000.0;
+                    if secondary(ui, p, &format!("Herunterladen ({} GB)", de_num(gb))).clicked() {
+                        for m in missing {
+                            self.send(json!({"cmd": "download_model", "model": m}));
+                            self.model.downloads.insert(m, "läuft".into());
+                        }
+                    }
+                }
+            });
+        }
+    }
+
     fn llm_ladder(&mut self, ui: &mut Ui, p: &Palette, hw: &serde_json::Map<String, serde_json::Value>) {
         let steps: Vec<serde_json::Value> = hw.get("sprachstufen").and_then(|v| v.as_array()).cloned()
             .unwrap_or_default().into_iter().filter(|s| s["passt"] == json!(true)).collect();
@@ -1219,15 +1218,10 @@ impl TacitaApp {
         }
         let title = step["name"].as_str().unwrap_or("").to_string();
         setting_row(ui, p, &title, &desc, |ui| {
-            ui.label(RichText::new("Gründlich").font(sans(13.0)).color(p.text3));
-            ui.spacing_mut().slider_width = 260.0;
-            let r = ui.add(egui::Slider::new(&mut idx, 0..=steps.len() - 1).show_value(false));
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, "Schnell oder gründlich"));
-            ui.label(RichText::new("Schnell").font(sans(13.0)).color(p.text3));
-            if r.changed() {
+            ladder_slider(ui, p, &mut idx, steps.len(), "Schnell oder gründlich", |idx| {
                 let new = steps[idx]["id"].as_str().unwrap_or("").to_string();
                 self.set_option("sprachmodell.stufe", json!(new));
-            }
+            });
         });
         let installed = step["installiert"] == json!(true);
         let status = self.model.downloads.get(&id).cloned().unwrap_or_default();
@@ -1327,6 +1321,50 @@ fn secondary(ui: &mut Ui, p: &Palette, text: &str) -> egui::Response {
 
 fn link(ui: &mut Ui, p: &Palette, text: &str) -> egui::Response {
     ui.add(egui::Button::new(RichText::new(text).font(strong(14.0)).color(p.text1).underline()).frame(false))
+}
+
+/// Regler über Stufen, links schnell, rechts gründlich. setting_row ordnet rechts-nach-links an, deshalb steht
+/// »Gründlich« im Code zuerst.
+fn ladder_slider(ui: &mut Ui, p: &Palette, idx: &mut usize, n: usize, name: &str, mut changed: impl FnMut(usize)) {
+    ui.label(RichText::new("Gründlich").font(sans(13.0)).color(p.text3));
+    ui.spacing_mut().slider_width = 260.0;
+    let r = ui.add(egui::Slider::new(idx, 0..=n.saturating_sub(1)).show_value(false));
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, name));
+    ui.label(RichText::new("Schnell").font(sans(13.0)).color(p.text3));
+    if r.changed() {
+        changed(*idx);
+    }
+}
+
+/// Wörter als Kästchen, zeilenweise umbrochen. Selbst gemessen: verschachtelte Frames in horizontal_wrapped
+/// brechen nicht um, sondern quetschen den Text senkrecht.
+fn chips(ui: &mut Ui, p: &Palette, words: &[String]) {
+    let font = sans(13.0);
+    let (pad_x, h, gap) = (8.0, 26.0, 8.0);
+    let width = ui.available_width();
+    let mut rows: Vec<Vec<(String, f32)>> = vec![vec![]];
+    let mut x = 0.0;
+    for w in words {
+        let tw = ui.fonts_mut(|f| f.layout_no_wrap(w.clone(), font.clone(), p.text2).size().x) + 2.0 * pad_x;
+        if x > 0.0 && x + tw > width {
+            rows.push(vec![]);
+            x = 0.0;
+        }
+        rows.last_mut().unwrap().push((w.clone(), tw));
+        x += tw + gap;
+    }
+    for row in rows {
+        let (rect, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
+        let mut x = rect.left();
+        for (w, tw) in row {
+            let r = Rect::from_min_size(pos2(x, rect.top()), vec2(tw, h));
+            ui.painter().rect_filled(r, CornerRadius::same(4), p.surface);
+            ui.painter().rect_stroke(r, CornerRadius::same(4), Stroke::new(1.0, p.line), egui::StrokeKind::Inside);
+            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, &w, font.clone(), p.text2);
+            x += tw + gap;
+        }
+        ui.add_space(gap);
+    }
 }
 
 /// Grüner Rahmen um eine Stelle, die geschwärzt wird. k blendet ein (0 bis 1).
