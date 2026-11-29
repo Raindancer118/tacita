@@ -53,6 +53,62 @@ def words_in_span(offsets: list[tuple[int, int]], start: int, end: int) -> tuple
     return tuple(i for i, (s, e) in enumerate(offsets) if s < end and start < e)
 
 
+# Fachrichtungen und allgemeine Klinikwörter: verraten niemanden, die KI hält sie aber gern für Einrichtungen
+_FACH = re.compile(
+    r"^(?:\w*(?:olog(?:ie|isch\w*|e|en|in)|iatr(?:ie|isch\w*)|medizin(?:isch\w*)?|chirurg(?:ie|isch\w*|en)?|"
+    r"ästhesi\w*|internist\w*|orthopäd\w*|pädie|pädisch\w*|therapie|therapeut\w*|pflege|diagnostik)|"
+    r"klinik|kliniken|klinikum|abteilung|station|ambulanz|zentrum|bereich|fachbereich|sektion|institut|praxis|"
+    r"poliklinik|notaufnahme|intensivstation|hno|innere|allgemeine|spezielle|operative|konservative|koronare|"
+    r"akute|akuter|chronische|chronischer|arterielle|essentielle|"
+    r"für|und|der|die|das|des|den|dem|f\.)$", re.I)
+# Feldnamen ohne Wert, etwa "KVNR:" oder "Pat.-ID:", der Wert selbst wird über die Muster geschwärzt
+_FELD = re.compile(
+    r"^(?:kvnr|kv-?nr|fall-?nr|fallnummer|pat(?:ienten)?-?id|pat-?nr|patientennummer|e-?mail|mail|tel|telefon|"
+    r"telefax|fax|mobil|handy|geb|geboren|name|anschrift|adresse|bsnr|lanr|ik|ik-?nr|versichertennummer|"
+    r"krankenkasse|kostenträger|aufnahme-?nr|zimmer|station)$", re.I)
+
+
+# Diagnosen an typischen Fachendungen. Nur lange Wörter, damit Vornamen wie Melanie oder Rose sicher bleiben.
+_DIAGNOSE = re.compile(
+    r"^\w{3,}(?:tonie|ämie|itis|osen?|algie|pathie|plegie|trophie|insuffizienz|stenose|sklerose|karzinom|syndrom|"
+    r"ektomie|skopie|gra(?:ph|f)ie|tomie|urie|krankheit|erkrankung|infarkt|fraktur|diabetes|zirrhose|embolie|"
+    r"thrombose|blutung|schmerzen?|fieber)$", re.I)
+_BETRAG = re.compile(r"\d+,\d{2}\b|\b(?:EUR|Euro)\b|€")
+
+
+def plausible_model_finding(text: str, category: str, source: str) -> bool:
+    """Modelle, vor allem kleine Sprachmodelle, melden auch Diagnosen, Beträge oder Behandlungsdaten. Ein Fund
+    zählt nur, wenn er nach dem aussieht, was er sein soll."""
+    if harmless_model_text(text):
+        return False
+    words = [re.sub(r"[^\wÄÖÜäöüß-]", "", w) for w in text.split()]
+    words = [w for w in words if w]
+    if words and all(_DIAGNOSE.match(w) or _FACH.match(w) for w in words) and any(_DIAGNOSE.match(w) for w in words):
+        return False
+    if _BETRAG.search(text):
+        return False
+    digits = sum(c.isdigit() for c in text)
+    if category in ("KENNUMMER", "TELEFON", "NUMMER") and digits < 5:
+        return False
+    if source == "sprachmodell" and category in ("DATUM", "GEBURTSDATUM"):
+        return False  # Daten erkennen die Regeln zuverlässiger, das Modell verwechselt Behandlungs- und Geburtsdatum
+    if category == "PERSON" and (digits or len(words) > 5):
+        return False
+    return True
+
+
+def harmless_model_text(text: str) -> bool:
+    """Besteht ein Modellfund nur aus Fachbegriffen, Klinik-Füllwörtern oder Feldnamen, wird er nicht geschwärzt.
+    Seltene Erkrankungen laufen über eine eigene Regel und sind davon nicht betroffen."""
+    tokens = [t for t in re.split(r"[\s/]+", text.strip()) if t]
+    if not tokens:
+        return True
+    cleaned = [re.sub(r"^[^\wÄÖÜäöü]+|[^\wÄÖÜäöü]+$", "", t).replace(".", "").replace("-", "") or "-" for t in tokens]
+    fields = [_FELD.match(c) is not None for c in cleaned]
+    medical = [_FACH.match(c) is not None for c in cleaned]
+    return all(f or m or c == "-" for f, m, c in zip(fields, medical, cleaned))
+
+
 def entity_key(category: str, text: str) -> str:
     return f"{category}:{fold(text, is_numeric(text))}"
 

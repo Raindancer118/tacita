@@ -131,3 +131,84 @@ def test_short_names_are_followed_through_the_document(workspace):
     text = (workspace / "Ausgang" / "kurz.txt").read_text(encoding="utf-8")
     assert "Qi" not in text and "Pi" not in text
     assert "Er erholte" in text, "das Pronomen bleibt"
+
+
+@pytest.mark.parametrize("text, category, keep", [
+    ("pädiatrischen", "ORGANISATION", False),
+    ("Pädiatrische", "ORGANISATION", False),
+    ("Internistische", "ORGANISATION", False),
+    ("Klinik für Infektiologie", "ORGANISATION", False),
+    ("Intensivmedizin", "ORGANISATION", False),
+    ("Kardiologie", "ORT", False),
+    ("KVNR:", "KENNUMMER", False),
+    ("Fall-Nr.:", "KENNUMMER", False),
+    ("Pat.-ID:", "KENNUMMER", False),
+    ("E-Mail:", "EMAIL", False),
+    ("Krankenhaus Stuttgart-Mitte", "ORGANISATION", True),
+    ("Fachklinik Essen für Venerologie", "ORGANISATION", True),
+    ("Giovanni Neri", "PERSON", True),
+    ("Signal Iduna", "ORGANISATION", True),
+])
+def test_model_findings_spare_medical_terms_and_field_labels(workspace, text, category, keep):
+    """Fachrichtungen und Feldnamen verraten niemanden. Die KI hält sie manchmal für Namen."""
+    from tacita.config import load_settings
+    from tacita.detect import Finding
+    from tacita.pipeline import _keep
+    s = load_settings(workspace)
+    for source in ("ki", "deid", "sprachmodell"):
+        assert _keep(s, Finding(0, "ocr", (0,), category, "x", source, 0.95, text)) is keep, (source, text)
+
+
+def test_rules_and_own_terms_are_never_overruled_by_the_medical_guard(workspace):
+    from tacita.config import load_settings
+    from tacita.detect import Finding
+    from tacita.pipeline import _keep
+    s = load_settings(workspace)
+    assert _keep(s, Finding(0, "ocr", (0,), "SELTENE_ERKRANKUNG", "x", "selten", 1.0, "Fabry-Krankheit"))
+    assert _keep(s, Finding(0, "ocr", (0,), "ORGANISATION", "x", "begriff", 1.0, "Kardiologie"))
+
+
+@pytest.mark.parametrize("text, category, source, keep", [
+    ("Hypertonie.", "PERSON", "sprachmodell", False),
+    ("Gastritis", "PERSON", "ki", False),
+    ("Herzinsuffizienz", "ORGANISATION", "deid", False),
+    ("Koronare Herzkrankheit", "PERSON", "sprachmodell", False),
+    ("GOÄ 1 Beratung 10,72 EUR", "PERSON", "sprachmodell", False),
+    ("Summe 21,44 EUR", "PERSON", "sprachmodell", False),
+    ("12.05.2026", "GEBURTSDATUM", "sprachmodell", False),
+    ("10", "KENNUMMER", "deid", False),
+    ("72", "KENNUMMER", "deid", False),
+    ("DE89 3704 0044", "KENNUMMER", "deid", True),
+    ("Hoffmann", "PERSON", "sprachmodell", True),
+    ("Stephanie Krüger", "PERSON", "ki", True),
+    ("Melanie", "PERSON", "deid", True),
+    ("Rose", "PERSON", "ki", True),
+])
+def test_model_findings_must_look_like_what_they_claim(workspace, text, category, source, keep):
+    """Kleine Sprachmodelle halluzinieren. Was nicht nach Name oder Nummer aussieht, wird nicht geschwärzt."""
+    from tacita.config import load_settings
+    from tacita.detect import Finding
+    from tacita.pipeline import _keep
+    s = load_settings(workspace)
+    assert _keep(s, Finding(0, "ocr", (0,), category, "x", source, 0.95, text)) is keep
+
+
+def test_unknown_llm_categories_are_dropped():
+    from tacita.llm import parse
+    out = parse('{"funde": [{"text": "Hoffmann", "kategorie": "PERSON"}, {"text": "Hypertonie", "kategorie": "DIAGNOSE"},'
+                ' {"text": "x", "kategorie": ""}]}')
+    assert out == [("Hoffmann", "PERSON")]
+
+
+def test_text_layer_boxes_hug_the_glyphs():
+    """Balken sollen nur den Text abdecken, nicht den Zeilenabstand drumherum."""
+    from tacita.document import _layer_words
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((72, 100), "Behrendt typing", fontsize=11, fontname="helv")
+    words = _layer_words(page)
+    assert [w.text for w in words] == ["Behrendt", "typing"]
+    for w in words:
+        assert w.y1 - w.y0 <= 11 * 1.1, f"{w.text}: {w.y1 - w.y0:.1f} pt hoch"
+        assert w.y0 < 100 - 11 * 0.6 and w.y1 > 100 + 11 * 0.15, "Ober- und Unterlängen bleiben abgedeckt"
+    assert pymupdf.TOOLS.set_small_glyph_heights() is False, "globale Einstellung wird zurückgesetzt"

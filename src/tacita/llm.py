@@ -65,5 +65,6 @@ def parse(content: str) -> list[tuple[str, str]]:
     for item in data.get("funde", []) if isinstance(data, dict) else []:
         if isinstance(item, dict) and isinstance(item.get("text"), str) and item["text"].strip():
             cat = str(item.get("kategorie", "")).upper()
-            out.append((item["text"].strip(), cat if cat in KATEGORIEN else "PERSON"))
+            if cat in KATEGORIEN:  # unbekannte Kategorie: meist eine Halluzination, nicht schwärzen
+                out.append((item["text"].strip(), cat))
     return out
