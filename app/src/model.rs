@@ -155,6 +155,29 @@ pub struct PagePreview {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct Lane {
+    pub name: String,
+    pub done: usize,
+    pub total: usize,
+    pub started: f64,
+}
+
+impl Lane {
+    pub fn eta_seconds(&self, now: f64) -> Option<f64> {
+        if self.done < 3 || self.done >= self.total {
+            return None;
+        }
+        let rate = self.done as f64 / (now - self.started).max(0.001);
+        Some((self.total - self.done) as f64 / rate)
+    }
+}
+
+/// Phasen, die parallel laufen können
+pub fn parallel_phase(name: &str) -> bool {
+    matches!(name, "ki" | "deid" | "sprachmodell")
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct Recent {
     pub doc: String,
     pub status: String,
@@ -212,6 +235,8 @@ pub struct Model {
     pub shown_since: f64,
     /// So lange bleibt die gezeigte Seite mindestens stehen (länger bei vielen Balken)
     pub shown_hold: f64,
+    /// Gleichzeitig laufende Modell-Phasen (KI auf der CPU, Sprachmodell auf der GPU)
+    pub lanes: Vec<Lane>,
     pub detail: String,
     /// Seit wann die aktuelle Meldung steht (für »· 1:42«)
     pub detail_since: f64,
@@ -237,6 +262,12 @@ impl Model {
         match ev {
             Event::Ready { version } => self.version = Some(version),
             Event::Phase { name, total } => {
+                if parallel_phase(&name) {
+                    self.lanes.retain(|l| l.name != name && l.done < l.total);
+                    self.lanes.push(Lane { name: name.clone(), done: 0, total, started: now });
+                } else {
+                    self.lanes.clear();
+                }
                 if !self.running {
                     self.recent.clear();
                     self.stopping = false;
@@ -250,6 +281,10 @@ impl Model {
                 self.total = total;
             }
             Event::Progress { phase, done, total, doc } => {
+                if let Some(l) = self.lanes.iter_mut().find(|l| l.name == phase) {
+                    l.done = done;
+                    l.total = total;
+                }
                 self.phase = Some(phase);
                 self.done = done;
                 self.total = total;
@@ -297,6 +332,7 @@ impl Model {
             }
             Event::Done { summary } => {
                 self.detail.clear();
+                self.lanes.clear();
                 self.running = false;
                 self.stopping = false;
                 self.phase = None;
@@ -304,6 +340,7 @@ impl Model {
             }
             Event::Stopped => {
                 self.detail.clear();
+                self.lanes.clear();
                 self.running = false;
                 self.stopping = false;
                 self.phase = None;
@@ -554,6 +591,25 @@ mod tests {
         assert!(!m.stopping && !m.running && m.stopped);
         m.apply(Event::Phase { name: "lesen".into(), total: 10 }, 3.0);
         assert!(!m.stopping && !m.stopped);
+    }
+
+    #[test]
+    fn parallel_phases_get_their_own_lanes() {
+        let mut m = Model::default();
+        m.apply(Event::Phase { name: "lesen".into(), total: 10 }, 0.0);
+        assert!(m.lanes.is_empty());
+        m.apply(Event::Phase { name: "sprachmodell".into(), total: 10 }, 1.0);
+        m.apply(Event::Phase { name: "ki".into(), total: 10 }, 1.0);
+        m.apply(Event::Progress { phase: "ki".into(), done: 6, total: 10, doc: "a".into() }, 2.0);
+        m.apply(Event::Progress { phase: "sprachmodell".into(), done: 2, total: 10, doc: "b".into() }, 2.0);
+        let names: Vec<_> = m.lanes.iter().map(|l| (l.name.as_str(), l.done)).collect();
+        assert_eq!(names, vec![("sprachmodell", 2), ("ki", 6)]);
+        m.apply(Event::Progress { phase: "ki".into(), done: 10, total: 10, doc: "a".into() }, 3.0);
+        m.apply(Event::Phase { name: "deid".into(), total: 10 }, 3.0);
+        let names: Vec<_> = m.lanes.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(names, vec!["sprachmodell", "deid"], "fertige KI-Zeile macht Platz");
+        m.apply(Event::Phase { name: "lernen".into(), total: 10 }, 4.0);
+        assert!(m.lanes.is_empty());
     }
 
     #[test]

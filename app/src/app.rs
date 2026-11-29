@@ -503,6 +503,9 @@ impl TacitaApp {
     }
 
     fn progress(&mut self, ui: &mut Ui, p: &Palette, now: f64) {
+        if self.model.lanes.len() > 1 {
+            return self.lanes(ui, p, now);
+        }
         let m = &self.model;
         let label = phase_label(m.phase.as_deref().unwrap_or(""));
         let mut right = format!("{} von {}", thousands(m.done), thousands(m.total));
@@ -529,6 +532,44 @@ impl TacitaApp {
             // Lange Wartezeiten (Modell laden, Sprachmodell auf der CPU) sichtbar machen, mit laufender Uhr
             let since = crate::model::clock(now - m.detail_since);
             ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new().size(16.0).color(p.live));
+                ui.add_space(4.0);
+                ui.label(RichText::new(detail).font(strong(14.0)).color(p.text1));
+                ui.label(RichText::new(format!("· {since}")).font(sans(14.0)).color(p.text3));
+            });
+        }
+    }
+
+    /// Mehrere Phasen gleichzeitig: eine Zeile je Phase, darunter die Wartemeldung des Sprachmodells.
+    fn lanes(&mut self, ui: &mut Ui, p: &Palette, now: f64) {
+        let lanes = self.model.lanes.clone();
+        for (i, l) in lanes.iter().enumerate() {
+            if i > 0 {
+                ui.add_space(14.0);
+            }
+            let mut right = format!("{} von {}", thousands(l.done), thousands(l.total));
+            if let Some(eta) = l.eta_seconds(now) {
+                right.push_str(&format!(" · noch {}", duration_label(eta)));
+            }
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(phase_label(&l.name)).font(strong(15.0)).color(p.text1));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(RichText::new(right).font(sans(13.0)).color(p.text2));
+                });
+            });
+            ui.add_space(6.0);
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 4.0), Sense::hover());
+            ui.painter().rect_filled(r, CornerRadius::same(2), p.surface2);
+            let frac = if l.total > 0 { l.done as f32 / l.total as f32 } else { 0.0 };
+            ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(r.width() * frac, 4.0)), CornerRadius::same(2),
+                                     p.live);
+        }
+        let m = &self.model;
+        if !m.detail.is_empty() {
+            let since = crate::model::clock(now - m.detail_since);
+            ui.add_space(10.0);
+            let detail = m.detail.clone();
             ui.horizontal(|ui| {
                 ui.add(egui::Spinner::new().size(16.0).color(p.live));
                 ui.add_space(4.0);

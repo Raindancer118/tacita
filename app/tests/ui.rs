@@ -324,3 +324,19 @@ fn turbo_switch_toggles_the_override() {
     h.run_steps(2);
     assert!(h.state().outbox.iter().any(|c| c["key"] == "turbo" && c["value"] == false));
 }
+
+
+#[test]
+fn parallel_phases_show_side_by_side() {
+    let mut a = running_app();
+    a.feed(ev(r#"{"event":"phase","name":"sprachmodell","total":61}"#), 0.0);
+    a.feed(ev(r#"{"event":"phase","name":"ki","total":61}"#), 0.0);
+    a.feed(ev(r#"{"event":"progress","phase":"ki","done":40,"total":61,"doc":"a.pdf"}"#), 0.0);
+    a.feed(ev(r#"{"event":"progress","phase":"sprachmodell","done":9,"total":61,"doc":"b.pdf"}"#), 0.0);
+    a.feed(ev(r#"{"event":"detail","text":"Sprachmodell liest b.pdf, Seite 2"}"#), 0.0);
+    let mut h = harness(a);
+    save(&mut h, "live-parallel");
+    assert!(h.query_by_label_contains("40 von 61").is_some());
+    assert!(h.query_by_label_contains("9 von 61").is_some());
+    assert!(h.query_by_label("Sprachmodell liest b.pdf, Seite 2").is_some());
+}

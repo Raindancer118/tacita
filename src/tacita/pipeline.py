@@ -568,9 +568,44 @@ def _run_models(s: Settings, analysed: list[dict], base_terms: list[Term], say, 
     kinds = [k for k, on in (("ki", bool(s.opt("ki_erkennung"))),
                              ("deid", bool(s.opt("ki_erkennung")) and bool(s.opt("ki_zweitmodell"))),
                              ("sprachmodell", bool(llm_cfg.get("aktiv")))) if on]
-    with contextlib.ExitStack() as stack:  # beendet einen gestarteten Sprachmodell-Server sicher
-        for kind in kinds:
-            _run_kind(s, kind, analysed, extra, llm_cfg, say, emit, check, stack)
+    # Das Sprachmodell rechnet auf der GPU, KI- und Klinik-Modell auf der CPU: beide gleichzeitig, dann zählt die
+    # langsamere Seite statt der Summe. Jeder Faden schreibt in eigene Ergebnisse, gemischt wird am Ende.
+    side = None
+    if "sprachmodell" in kinds and len(kinds) > 1:
+        kinds.remove("sprachmodell")
+        side = {"extra": defaultdict(list), "error": None}
+        stop = threading.Event()
+
+        def side_check():
+            if stop.is_set():
+                raise Cancelled()
+            check()
+
+        def lane():
+            try:
+                with contextlib.ExitStack() as own:
+                    _run_kind(s, "sprachmodell", analysed, side["extra"], llm_cfg, say, emit, side_check, own)
+            except BaseException as e:  # noqa: BLE001 - wird im Hauptfaden erneut geworfen
+                side["error"] = e
+        worker = threading.Thread(target=lane, daemon=True)
+        worker.start()
+    try:
+        with contextlib.ExitStack() as stack:  # beendet einen gestarteten Sprachmodell-Server sicher
+            for kind in kinds:
+                _run_kind(s, kind, analysed, extra, llm_cfg, say, emit, check, stack)
+        if side is not None:
+            while worker.is_alive():  # warten, aber Anhalten weiter beachten
+                worker.join(0.2)
+                check()
+    finally:
+        if side is not None:
+            stop.set()
+            worker.join()
+    if side is not None:
+        if side["error"] is not None:
+            raise side["error"]
+        for rel, found in side["extra"].items():
+            extra[rel] += found
     return extra
 
 

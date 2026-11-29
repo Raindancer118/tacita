@@ -298,3 +298,65 @@ def test_turbo_overrides_settings_without_changing_them(workspace):
     set_option(workspace, "turbo", False)
     back = load_settings(workspace)
     assert back.opt("sprachmodell")["aktiv"] is True and back.opt("prozesse") == 2, "Ausschalten stellt alles wieder her"
+
+
+def _fake_kinds(monkeypatch, seconds, fail=None):
+    import time as _t
+
+    from tacita import pipeline
+    log = []
+
+    def fake(s, kind, analysed, extra, llm_cfg, say, emit, check, stack):
+        log.append((kind, "start", _t.monotonic()))
+        end = _t.monotonic() + seconds
+        while _t.monotonic() < end:
+            check()
+            _t.sleep(0.02)
+        if kind == fail:
+            raise RuntimeError(f"{kind} kaputt")
+        extra["a.pdf"].append(kind)
+        log.append((kind, "ende", _t.monotonic()))
+    monkeypatch.setattr(pipeline, "_run_kind", fake)
+    return log
+
+
+def test_language_model_runs_alongside_the_ki_models(workspace, monkeypatch):
+    """Sprachmodell (GPU) und KI-Modelle (CPU) laufen gleichzeitig: es zählt die langsamere Seite, nicht die Summe."""
+    import time as _t
+
+    from tacita import pipeline
+    from tacita.config import load_settings, set_option
+    set_option(workspace, "sprachmodell.aktiv", True)
+    set_option(workspace, "ki_erkennung", True)
+    log = _fake_kinds(monkeypatch, 0.4)
+    t0 = _t.monotonic()
+    extra = pipeline._run_models(load_settings(workspace), [{"rel": "a.pdf"}], [], lambda m: None)
+    assert _t.monotonic() - t0 < 1.0, "ki 0,4 s + deid 0,4 s parallel zu sprachmodell 0,4 s"
+    assert sorted(extra["a.pdf"]) == ["deid", "ki", "sprachmodell"]
+    starts = {k: t for k, what, t in log if what == "start"}
+    assert starts["sprachmodell"] < starts["deid"], "Sprachmodell wartet nicht auf die KI-Modelle"
+
+
+def test_errors_and_stop_reach_the_caller_from_both_lanes(workspace, monkeypatch):
+    import threading
+
+    from tacita import pipeline
+    from tacita.config import load_settings, set_option
+    set_option(workspace, "sprachmodell.aktiv", True)
+    set_option(workspace, "ki_erkennung", True)
+    s = load_settings(workspace)
+    _fake_kinds(monkeypatch, 0.2, fail="sprachmodell")
+    with pytest.raises(RuntimeError, match="sprachmodell kaputt"):
+        pipeline._run_models(s, [{"rel": "a.pdf"}], [], lambda m: None)
+    _fake_kinds(monkeypatch, 5)
+    cancel = threading.Event()
+    threading.Timer(0.2, cancel.set).start()
+
+    def check():
+        if cancel.is_set():
+            raise pipeline.Cancelled()
+    import time as _t
+    t0 = _t.monotonic()
+    with pytest.raises(pipeline.Cancelled):
+        pipeline._run_models(s, [{"rel": "a.pdf"}], [], lambda m: None, check=check)
+    assert _t.monotonic() - t0 < 2, "beide Fäden hören auf"
