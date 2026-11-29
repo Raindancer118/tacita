@@ -196,7 +196,10 @@ def test_focus_events_show_documents_from_the_first_phase(workspace):
         focus = [ev for ev in e.events if ev["event"] == "focus"]
         assert focus and focus[0]["phase"] == "lesen" and focus[0]["doc"] == "scan.pdf"
         assert Path(focus[0]["pages"][0]["image"]).exists()
-        assert focus[0]["pages"][0]["boxes"] == [], "beim Lesen noch keine Funde"
+        assert focus[0]["pages"][0]["boxes"] == [], "beim Lesen noch keine KI-Funde"
+        rules = {r[4] for r in focus[0]["pages"][0]["rules"]}
+        assert {"TELEFON", "GEBURTSDATUM"} <= rules, f"Regel-Funde sind sofort sichtbar: {rules}"
+        assert all(0 <= r[0] < r[2] <= 1 and 0 <= r[1] < r[3] <= 1 for r in focus[0]["pages"][0]["rules"])
     finally:
         e.close()
 

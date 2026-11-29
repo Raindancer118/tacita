@@ -46,7 +46,7 @@ def page_images(src: Path, pages: list[PageData], folder: Path) -> list[dict]:
             path = folder / f"live_{p.index}.png"
             if not path.exists():
                 doc[p.index].get_pixmap(matrix=mat, alpha=False).save(path)
-            out.append({"page": p.index, "image": str(path.resolve()), "boxes": []})
+            out.append({"page": p.index, "image": str(path.resolve()), "boxes": [], "rules": []})
     return out
 
 
@@ -74,6 +74,7 @@ def finding_boxes(pages: list[PageData], findings: list[Finding]) -> dict[int, l
 
 
 def focus_event(phase: str, rel: str, images: list[dict], boxes: dict[int, list[list]] | None = None) -> dict:
+    """images tragen schon die Regel-Funde (rules) aus dem Lesen, boxes sind die Funde der laufenden Phase."""
     return {"event": "focus", "phase": phase, "doc": rel,
             "pages": [{**img, "boxes": (boxes or {}).get(img["page"], [])} for img in images]}
 

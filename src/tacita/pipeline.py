@@ -23,7 +23,7 @@ from typing import Callable
 from . import netguard
 from .config import Settings, load_settings, profile_terms
 from .detect import (SOURCE_PRIORITY, Finding, cue_findings, entity_key, pattern_findings, stream_text,
-                     term_findings, trim_entity)
+                     plausible_model_finding, term_findings, trim_entity)
 from .document import ANALYSE_VERSION, SUPPORTED, PageData, analyse
 from .output import boxes_for, heal_text, render_pdf, render_text
 from .placeholders import Registry
@@ -127,6 +127,11 @@ def _analyse_job(path: Path) -> dict:
         try:
             from .live import page_images
             live = page_images(path, pages, s.intern / "vorschau" / sha[:16])
+            if live:
+                from .live import finding_boxes
+                rules = [f for f in _rule_findings(s, pages, _W["matcher"]) if _keep(s, f)]
+                boxes = finding_boxes(pages, rules)
+                live = [{**img, "rules": boxes.get(img["page"], [])} for img in live]
         except Exception:
             live = []  # die Live-Ansicht ist nur Anzeige und darf den Lauf nie stören
         return {"rel": rel, "sha": sha, "hit": hit, "cues": cues, "pages": len(pages), "live": live}
@@ -134,12 +139,10 @@ def _analyse_job(path: Path) -> dict:
         return {"rel": rel, "error": f"{type(e).__name__}: {e}"}
 
 
-def _doc_findings(sha: str) -> list[Finding]:
-    s: Settings = _W["settings"]
-    matcher: TermMatcher = _W["matcher"]
-    pages = load_pages(s, sha)
+def _rule_findings(s: Settings, pages: list[PageData], matcher: TermMatcher) -> list[Finding]:
+    """Alles, was ohne KI erkannt wird: Begriffe, Muster (Telefon, Nummern, Daten), Hinweiswörter, seltene
+    Erkrankungen. Dieselbe Funktion speist Schwärzung und Live-Ansicht."""
     keep_orgs = s.opt("organisationen") == "behalten"
-    redact_dates = s.opt("datumsangaben") == "schwaerzen"
     rare = rare_matcher(str(s.opt("seltene_erkrankungen")))
     found: list[Finding] = []
     for p in pages:
@@ -152,25 +155,36 @@ def _doc_findings(sha: str) -> list[Finding]:
                 found += [Finding(p.index, st, tuple(range(h.start, h.end)), "SELTENE_ERKRANKUNG",
                                   f"selten:{h.code}", "selten", 1.0, h.text)
                           for h in rare.find([w.text for w in words])]
+    return found
+
+
+def _keep(s: Settings, f: Finding) -> bool:
+    """Gilt der Fund nach den Einstellungen? Begriffe, Profil und seltene Erkrankungen gelten immer."""
+    if f.category == "DATUM" and s.opt("datumsangaben") != "schwaerzen":
+        return False
+    if f.source in ("profil", "begriff", "selten"):
+        return True
+    if s.opt("organisationen") == "behalten" and f.category == "ORGANISATION":
+        return False
+    if f.source == "ki" and f.confidence < float(s.opt("ki_vorschlag_schwelle")):
+        return False
+    if f.source in ("ki", "deid", "sprachmodell") and not plausible_model_finding(f.text, f.category, f.source):
+        return False
+    return not is_exception(f.text, s.exceptions)
+
+
+def _doc_findings(sha: str) -> list[Finding]:
+    s: Settings = _W["settings"]
+    matcher: TermMatcher = _W["matcher"]
+    pages = load_pages(s, sha)
+    found = _rule_findings(s, pages, matcher)
     for kind in ("ki", "sprachmodell"):
         cache = _cache_path(s, kind, f"{sha}-{_model_key(s, kind)}")
         if cache.exists():
             found += [Finding.from_list(v) for v in json.loads(cache.read_text(encoding="utf-8"))]
     # Unsichere KI-Funde (zwischen Vorschlags- und Auto-Schwelle) werden vorsorglich geschwärzt und als Frage
     # gestellt. Wer "nicht schwärzen" antwortet, landet in ausnahmen.txt.
-    threshold = float(s.opt("ki_vorschlag_schwelle"))
-    kept = []
-    for f in found:
-        if f.category == "DATUM" and not redact_dates:
-            continue
-        if f.source not in ("profil", "begriff", "selten"):
-            if keep_orgs and f.category == "ORGANISATION":
-                continue
-            if f.source == "ki" and f.confidence < threshold:
-                continue
-            if is_exception(f.text, s.exceptions):
-                continue
-        kept.append(f)
+    kept = [f for f in found if _keep(s, f)]
     kept += _propagate_in_document(pages, kept, s.exceptions)
     kept.sort(key=lambda f: (SOURCE_PRIORITY.get(f.source, 9), -len(f.words), f.page, f.stream, f.words))
     covered: set[tuple[int, str, int]] = set()
@@ -683,7 +697,9 @@ def _learn(s: Settings, analysed: list[dict], extra: dict[str, list[Finding]], b
             if f.category not in ("PERSON", "ORGANISATION") or f.source not in AUTO_SOURCES:
                 continue
             text = re.sub(r"\s+", " ", f.text).strip(" ,.;:")
-            if len(plain(text)) < 3 or is_numeric(text) or is_exception(text, s.exceptions):
+            if len(plain(text)) < 3 or is_numeric(text) or is_exception(text, s.exceptions) \
+                    or (f.source in ("ki", "deid", "sprachmodell")
+                        and not plausible_model_finding(text, f.category, f.source)):
                 continue
             if known.find(text.split()):
                 continue
