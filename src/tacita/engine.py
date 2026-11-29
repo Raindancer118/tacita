@@ -296,8 +296,12 @@ def main(argv=None):
             engine.handle(cmd)
         except Exception as e:
             engine.emit({"event": "error", "message": f"{type(e).__name__}: {e}"})
+    # Ende der Verbindung (App geschlossen oder abgestürzt) heißt immer: aufhören. Sonst rechnen Lauf und
+    # Sprachmodell-Server ohne Zuschauer weiter.
+    engine.cancel.set()
     if engine.worker is not None:
-        engine.worker.join(timeout=60)
+        engine.worker.join(timeout=20)
+    llm_runtime.stop_all()
 
 
 if __name__ == "__main__":

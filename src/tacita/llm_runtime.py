@@ -217,6 +217,20 @@ def server_args(model: Path, port: int, threads: int | None) -> list[str]:
     return args
 
 
+_LAUFEND: set = set()  # alle gestarteten Server-Prozesse, damit beim Beenden keiner übrig bleibt
+
+
+def stop_all():
+    for proc in list(_LAUFEND):
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        _LAUFEND.discard(proc)
+
+
 class Server:
     """Startet llama-server für die Dauer eines Laufs: `with Server("gemma4-12b") as url: ...`"""
 
@@ -238,6 +252,7 @@ class Server:
         flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
         self.proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
                                      creationflags=flags, shell=str(exe).endswith(".cmd"))
+        _LAUFEND.add(self.proc)
         if self.closed:
             self.__exit__(None, None, None)
             raise LlmInstallError("Start abgebrochen")
@@ -265,6 +280,7 @@ class Server:
                 self.proc.wait(timeout=20)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
+        _LAUFEND.discard(self.proc)
 
 
 def main(argv=None):

@@ -275,3 +275,23 @@ def test_inbox_updates_itself_when_files_change(workspace):
         assert ev["docs"] == [] and ev["total"] == 0
     finally:
         e.close()
+
+
+def test_engine_stops_its_work_when_the_app_disappears(workspace):
+    """App geschlossen oder abgestürzt: kein Lauf und kein Sprachmodell-Server dürfen weiterrechnen."""
+    for i in range(6):
+        make_scan(workspace / "Eingang" / f"s{i}.pdf", ARZTBRIEF)
+    e = Engine(workspace)
+    e.until("ready")
+    e.send(cmd="start")
+    e.until("phase")
+    e.p.stdin.close()  # so sieht es aus, wenn die App verschwindet
+    t0 = time.time()
+    e.p.wait(timeout=60)
+    assert time.time() - t0 < 30, "Engine hat nach dem Ende der Verbindung weitergerechnet"
+
+
+def test_language_model_servers_are_tracked_for_cleanup():
+    from tacita import llm_runtime as rt
+    assert hasattr(rt, "stop_all")
+    rt.stop_all()  # ohne laufende Server: nichts passiert
