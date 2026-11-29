@@ -139,3 +139,13 @@ def test_domains_and_streets(text, value, category):
 
 def test_abbreviations_are_no_domains():
     assert not any(c == "URL" for _, c in found("z.B. bzw. u.a. ca. 5 mg, Dr.med. Huber"))
+
+
+@pytest.mark.parametrize("text,value,category", [
+    ("Patientin: Lu Do, geb. Schlüter am 19.05.1960\n", "19.05.1960", "GEBURTSDATUM"),
+    ("Aufnahmebefund: 55J., 12.12.1968 als verifiziertes Geburtsdatum erfasst", "12.12.1968", "GEBURTSDATUM"),
+    ("Hinter der Mauer 58, 54290 Trier", "Hinter der Mauer 58", "ADRESSE"),
+    ("Vor dem Tor 3", "Vor dem Tor 3", "ADRESSE"),
+])
+def test_birthdates_with_birth_name_and_more_streets(text, value, category):
+    assert (value, category) in found(text)

@@ -110,3 +110,7 @@ def test_english_titles_roles_and_hospitals():
     o = orgs("Rehabilitation Hospital St. Andrew in the Woods, Portland, ME 04102")
     assert any("Andrew" in x for x in o), o
     assert any("Stony Brook" in x for x in orgs("Clinic at Stony Brook University School of Medicine"))
+
+
+def test_comma_after_role():
+    assert "An Yi" in persons("wir berichten über unseren Kollege, An Yi, geb. 04.05.1983")

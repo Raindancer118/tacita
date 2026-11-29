@@ -302,7 +302,8 @@ def risk_reasons(pages: list[PageData]) -> list[str]:
 
 def _model_key(s: Settings, kind: str) -> str:
     if kind == "ki":
-        name = str(s.opt("ki_modell"))
+        from .ner import CHUNK, OVERLAP
+        name = f"{s.opt('ki_modell')}-{CHUNK}-{OVERLAP}"
     elif kind == "deid":
         name = f"{s.opt('ki_zweitmodell')}-{s.opt('datumsangaben')}"
     else:

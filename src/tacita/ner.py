@@ -41,24 +41,39 @@ class NerModel:
         self.model_name = model_name
 
     def entities(self, text: str, threshold: float) -> list[tuple[int, int, str, float]]:
-        out = []
+        best: dict[tuple[int, int, str], float] = {}
         for start, chunk in _chunks(text):
             for e in self.model.predict_entities(chunk, list(LABELS), threshold=threshold, flat_ner=True):
-                out.append((start + e["start"], start + e["end"], LABELS[e["label"]], float(e["score"])))
-        return out
+                key = (start + e["start"], start + e["end"], LABELS[e["label"]])
+                best[key] = max(best.get(key, 0.0), float(e["score"]))
+        return [(s, e, c, p) for (s, e, c), p in sorted(best.items())]
+
+
+OVERLAP = 200
 
 
 def _chunks(text: str):
-    start, buf = 0, []
-    pos = 0
+    """Zeilenweise Abschnitte bis CHUNK Zeichen, die je etwa OVERLAP Zeichen überlappen. Ohne Überlappung geht ein
+    Name an der Abschnittsgrenze verloren (vgl. DeidSharp, arXiv 2611.12709: 2.000 Zeichen, 200 Überlappung)."""
+    lines, pos = [], 0
     for line in text.split("\n"):
-        if buf and sum(len(x) + 1 for x in buf) + len(line) > CHUNK:
-            yield start, "\n".join(buf)
-            start, buf = pos, []
-        buf.append(line)
+        lines.append((pos, line))
         pos += len(line) + 1
-    if buf:
-        yield start, "\n".join(buf)
+    i = 0
+    while i < len(lines):
+        j, size = i, 0
+        while j < len(lines) and (j == i or size + len(lines[j][1]) + 1 <= CHUNK):
+            size += len(lines[j][1]) + 1
+            j += 1
+        start = lines[i][0]
+        yield start, text[start:lines[j - 1][0] + len(lines[j - 1][1])]
+        if j >= len(lines):
+            break
+        k, back = j, 0  # die letzten Zeilen bis OVERLAP Zeichen wiederholen
+        while k - 1 > i and back + len(lines[k - 1][1]) + 1 <= OVERLAP:
+            k -= 1
+            back += len(lines[k][1]) + 1
+        i = k
 
 
 def ner_findings(model: NerModel, page: int, stream: str, text: str, offsets, threshold: float,

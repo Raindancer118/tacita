@@ -112,3 +112,17 @@ def test_organ_names_keep_the_strict_guard():
     m = TermMatcher([Term("Leber", "PERSON", word_guard=True, capital_only=True)])
     assert hits(m, "Sonographie: vergrößerte Leber") == []
     assert hits(m, "Befund von Leber liegt vor") == ["Leber"]
+
+
+def test_ner_chunks_overlap_and_cover_everything():
+    from tacita.ner import CHUNK, OVERLAP, _chunks
+    text = "\n".join(f"Zeile {i} mit etwas Text und dem Namen Kowalczyk" for i in range(120))
+    chunks = list(_chunks(text))
+    assert all(len(c) <= CHUNK for _, c in chunks)
+    covered = set()
+    for start, c in chunks:
+        assert text[start:start + len(c)] == c
+        covered.update(range(start, start + len(c)))
+    assert covered >= set(i for i, ch in enumerate(text) if ch != "\n")
+    assert all(chunks[k + 1][0] < chunks[k][0] + len(chunks[k][1]) for k in range(len(chunks) - 1)), "überlappen"
+    assert len(list(_chunks("kurz"))) == 1

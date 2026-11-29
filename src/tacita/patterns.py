@@ -59,10 +59,12 @@ _RULES: list[tuple[str, re.Pattern, int]] = [
                            r"\s*(\+?[\d(][\d\s()/-]{4,}\d)", re.I), 1),
     ("GEBURTSDATUM", re.compile(
         rf"(?:geb(?:oren|\.)?|Geburtsdatum|Geb\.?-?Datum|Geburtstag|born(?:\s+on)?|date\s+of\s+birth|D\.?O\.?B\.?|"
-        rf"birthday|\*)\s*(?:am\s*)?:?\s*({_DATUM})", re.I), 1),
+        rf"birthday|\*)\s*(?:[A-ZÄÖÜ][\wäöüß-]+\s+)?(?:am\s*)?:?\s*({_DATUM})", re.I), 1),
+    ("GEBURTSDATUM", re.compile(rf"({_DATUM})\s+(?:als\s+)?(?:[\wäöüß]+\s+){{0,2}}(?:Geburtsdatum|date of birth)",
+                                re.I), 1),
     ("KENNUMMER", re.compile(rf"\b(?:{_KENN_LABEL})\s*[:.#]?\s*{_KENN_WERT}", re.I), 1),
     ("ADRESSE", re.compile(
-        rf"\b(?:{_WORT}(?:-{_WORT})*-?{_STRASSE_DE}|(?:Am|An der|Im|In der|Auf dem|Zum|Zur|Unter den|Hinter dem|Alte[rnm]?)"
+        rf"\b(?:{_WORT}(?:-{_WORT})*-?{_STRASSE_DE}|(?:Am|An der|An den|Im|In der|In den|Auf dem|Auf der|Zum|Zur|Unter den|Hinter dem|Hinter der|Vor dem|Vor der|Bei der|Alte[rnm]?)"
         rf"\s(?:{_WORT}\s){{0,2}}{_WORT}|{_WORT}\s(?:Straße|Strasse|Str\.|Weg|Allee|Platz|Ring|Gasse|Damm|Deich|Chaussee|Ufer|Markt|Steig|Pfad|Kamp|Wall|Graben|Tor|Brücke|Hof|Park|Berg|Feld|Grund|Twiete|Redder))"
         rf"\s?\d{{1,4}}\s?[a-zA-Z]?\b"), 0),
     ("ADRESSE", re.compile(rf"\b\d{{1,5}}\s(?:[A-Z][a-z]+\s){{1,3}}{_STRASSE_EN}(?!\w)"), 0),

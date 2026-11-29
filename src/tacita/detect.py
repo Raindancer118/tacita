@@ -82,7 +82,7 @@ _ROLLEN = (r"Ehefrau|Ehemann|Ehegattin|Ehegatte|Lebensgefährtin|Lebensgefährte
            r"Doctor|Professor|Physician|Surgeon|Consultant|Nurse|Attending|Resident|Examiner|Chair|MD|M\.D\.")
 # Nach einer Anrede darf der Name in der nächsten Zeile stehen (Anschriftenfeld), nach Rollen nicht.
 _PERSON_CUE = re.compile(
-    rf"\b(?:(?:Herrn?|Frau|Fr\.|Hr\.|z\.\s?Hd\.?|Mr\.?|Mrs\.?|Ms\.?|Miss|Mx\.?|Dear)[ \t]*\n?|(?:{_ROLLEN}))"
+    rf"\b(?:(?:Herrn?|Frau|Fr\.|Hr\.|z\.\s?Hd\.?|Mr\.?|Mrs\.?|Ms\.?|Miss|Mx\.?|Dear)[ \t]*\n?|(?:{_ROLLEN}),?)"
     rf"[ \t]*(?:{_TITEL}(?:[ \t]+|(?<=\.)))*{_NAME}")
 _LABEL_CUE = re.compile(
     r"(?:Patient(?:in)?|Pat\.|Name|Nachname|Vorname|Name,\s?Vorname|Patientenname|Versicherte[r]?|Empfänger|"
