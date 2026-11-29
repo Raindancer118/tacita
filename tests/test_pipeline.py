@@ -281,3 +281,20 @@ def test_language_model_places_must_not_be_body_parts(workspace, text, category,
     from tacita.pipeline import _keep
     s = load_settings(workspace)
     assert _keep(s, Finding(0, "ocr", (0,), category, "x", "sprachmodell", 0.8, text)) is keep
+
+
+def test_turbo_overrides_settings_without_changing_them(workspace):
+    from tacita.config import load_settings, set_option
+    set_option(workspace, "sprachmodell.aktiv", True)
+    set_option(workspace, "prozesse", 2)
+    s = load_settings(workspace)
+    assert s.opt("ki_zweitmodell") and s.opt("sprachmodell")["aktiv"] is True and s.opt("prozesse") == 2
+    set_option(workspace, "turbo", True)
+    t = load_settings(workspace)
+    assert t.opt("ki_zweitmodell") == "" and t.opt("sprachmodell")["aktiv"] is False
+    assert t.opt("prozesse") == 0, "alle Kerne"
+    assert t.opt("gegenlesen") is True
+    assert t.opt("datumsangaben") == s.opt("datumsangaben"), "was Turbo nicht betrifft, bleibt"
+    set_option(workspace, "turbo", False)
+    back = load_settings(workspace)
+    assert back.opt("sprachmodell")["aktiv"] is True and back.opt("prozesse") == 2, "Ausschalten stellt alles wieder her"

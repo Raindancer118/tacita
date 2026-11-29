@@ -307,3 +307,20 @@ fn whitelist_can_be_extended_and_shows_the_builtin_words() {
     assert!(h.state().outbox.iter().any(|c| c["cmd"] == "add_exception" && c["text"] == "Infektiologie"),
             "{:?}", h.state().outbox);
 }
+
+
+#[test]
+fn turbo_switch_toggles_the_override() {
+    let mut h = harness(idle_app(true));
+    h.get_by_label("Turbo").click();
+    h.run_steps(2);
+    assert!(h.state().outbox.iter().any(|c| c["cmd"] == "set_option" && c["key"] == "turbo" && c["value"] == true),
+            "{:?}", h.state().outbox);
+    let mut a = idle_app(true);
+    a.model.state.options.insert("turbo".into(), serde_json::json!(true));
+    let mut h = harness(a);
+    save(&mut h, "turbo-an");
+    h.get_by_label("Turbo an").click();
+    h.run_steps(2);
+    assert!(h.state().outbox.iter().any(|c| c["key"] == "turbo" && c["value"] == false));
+}

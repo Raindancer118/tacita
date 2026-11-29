@@ -92,6 +92,9 @@ class Settings:
 
     def opt(self, key, default=None):
         v = self.options.get(key, default)
+        if self.options.get("turbo") and key in TURBO:
+            over = TURBO[key]
+            return {**(v or {}), **over} if isinstance(over, dict) else over
         return default if v in (None, "") else v
 
     @property
@@ -107,6 +110,10 @@ class Settings:
         return self.workspace / INTERN
 
 
+# Turbo überlagert diese Einstellungen, solange er an ist, ohne sie zu ändern: alle Kerne, nur ein KI-Modell,
+# Sprachmodell nur zum Gegenlesen (Sekunden statt Vollprüfung jeder Seite).
+TURBO = {"prozesse": 0, "ki_zweitmodell": "", "sprachmodell": {"aktiv": False}, "gegenlesen": True}
+
 DEFAULTS = {
     "ocr": "auto", "ocr_sprache": "deu+eng", "ocr_dpi": 300, "ausgabe_dpi": 200, "tesseract_pfad": "",
     "ki_erkennung": True, "ki_modell": "urchade/gliner_multi_pii-v1", "ki_schwelle": 0.5,
@@ -115,7 +122,7 @@ DEFAULTS = {
     "sprachmodell": {"aktiv": False, "quelle": "tacita", "stufe": "qwen3-4b", "adresse": "http://127.0.0.1:11434",
                      "modell": "qwen3:8b"}, "datumsangaben": "behalten",
     "organisationen": "schwaerzen", "seltene_erkrankungen": "sehr_selten", "ersetzen": "platzhalter", "pruefung": "voll", "prozesse": 0,
-    "gegenlesen": True,
+    "gegenlesen": True, "turbo": False,
 }
 
 
@@ -188,6 +195,7 @@ OPTIONEN = {
     "seltene_erkrankungen": _choice("sehr_selten", "selten", "aus"),
     "pruefung": _choice("voll", "aus"),
     "gegenlesen": _bool,
+    "turbo": _bool,
     "prozesse": _int(0, 128),
     "sprachmodell.aktiv": _bool,
     "sprachmodell.quelle": _choice("tacita", "extern"),

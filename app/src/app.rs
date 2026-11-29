@@ -348,6 +348,26 @@ impl TacitaApp {
                 self.send(json!({"cmd": "start"}));
                 self.page = Page::Live;
             }
+            child.add_space(8.0);
+            self.turbo_toggle(&mut child, p);
+        }
+    }
+
+    /// Turbo: alle Kerne, nur ein KI-Modell, Sprachmodell nur zum Gegenlesen. Überlagert die Einstellungen nur.
+    fn turbo_toggle(&mut self, ui: &mut Ui, p: &Palette) {
+        let on = self.option_str("turbo") == "true";
+        // An: gleiche Form wie die anderen Knöpfe, aber kräftiger Rand und heller Grund, damit er sich vom
+        // Startknopf abhebt und trotzdem ruhig bleibt
+        let text = RichText::new(if on { "Turbo an" } else { "Turbo" }).font(strong(14.0)).color(p.text1);
+        let btn = egui::Button::new(text).fill(if on { p.surface2 } else { p.surface })
+            .stroke(Stroke::new(if on { 2.0 } else { 1.0 }, if on { p.text1 } else { p.field_border }))
+            .corner_radius(6).min_size(vec2(0.0, 40.0));
+        let r = ui.add(btn).on_hover_text(
+            "Schneller: alle Prozessorkerne, nur ein KI-Modell, das Sprachmodell liest nur zweifelhafte Stellen gegen \
+             statt jede Seite. Findet etwas weniger. Ihre Einstellungen bleiben erhalten und gelten wieder, \
+             sobald Turbo aus ist.");
+        if r.clicked() {
+            self.set_option("turbo", json!(!on));
         }
     }
 
@@ -1114,6 +1134,15 @@ impl TacitaApp {
         });
         ui.add_space(8.0);
 
+        if self.option_str("turbo") == "true" {
+            setting_row(ui, p, "Turbo ist an",
+                        "Überschreibt Kerne, Klinik-Modell und Vollprüfung durch das Sprachmodell. Ausschalten stellt \
+                         Ihre Einstellungen wieder her", |ui| {
+                if secondary(ui, p, "Turbo ausschalten").clicked() {
+                    self.set_option("turbo", json!(false));
+                }
+            });
+        }
         // KI-Erkennung: Regler von schnell nach gründlich
         self.ki_ladder(ui, p, &hw);
 
