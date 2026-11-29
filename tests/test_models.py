@@ -37,7 +37,7 @@ def test_ki_finds_names_without_any_rule(workspace):
     for secret in ("Mareike", "Schulte-Brinkmann", "Kowalczyk", "Rastede", "Behrendt"):
         assert secret not in text, text
     assert "Morbus Parkinson" in text and "Diabetes mellitus" in text
-    assert any(s.sources == "ki" and "Kowalczyk" in s.text for s in result.suggestions)
+    assert any({"ki", "deid"} & set(s.sources.split(",")) and "Kowalczyk" in s.text for s in result.suggestions)
 
 
 class _FakeLLM(BaseHTTPRequestHandler):

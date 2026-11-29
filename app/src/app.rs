@@ -311,7 +311,7 @@ impl TacitaApp {
             let label = if self.answers_since_run > 0 { "Antworten anwenden" } else { "Schwärzen starten" };
             let ready = self.model.state.ki_ready;
             let resp = child.add_enabled_ui(ready, |ui| primary(ui, p, label)).inner;
-            if resp.on_disabled_hover_text("Zuerst das KI-Modell laden (Live-Seite)").clicked() {
+            if resp.on_disabled_hover_text("Zuerst die KI-Modelle laden (Live-Seite)").clicked() {
                 self.send(json!({"cmd": "start"}));
                 self.page = Page::Live;
             }
@@ -343,29 +343,35 @@ impl TacitaApp {
 
     /// Ersteinrichtung: das KI-Modell kommt nicht im Setup mit, sondern einmalig aus dem Internet.
     fn setup_card(&mut self, ui: &mut Ui, p: &Palette) {
-        let model = self.option_str("ki_modell");
-        let model = if model.is_empty() { "urchade/gliner_multi_pii-v1".to_string() } else { model };
+        let mut missing = self.model.state.ki_missing.clone();
+        if missing.is_empty() {
+            let m = self.option_str("ki_modell");
+            missing.push(if m.is_empty() { "urchade/gliner_multi_pii-v1".to_string() } else { m });
+        }
         Frame::NONE.fill(p.surface).stroke(Stroke::new(1.0, p.line)).corner_radius(6)
             .inner_margin(Margin::same(24)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(RichText::new("Einmalig einrichten").font(strong(13.0)).color(p.text2));
                 ui.add_space(4.0);
-                ui.label(RichText::new("KI-Modell fehlt noch").font(strong(24.0)).color(p.text1));
+                ui.label(RichText::new("KI-Modelle fehlen noch").font(strong(24.0)).color(p.text1));
                 ui.add_space(8.0);
                 ui.add(egui::Label::new(RichText::new(
-                    "Tacita erkennt Namen und Einrichtungen mit einem KI-Modell, das auf diesem Rechner läuft. \
-                     Es wird einmal heruntergeladen (etwa 1,2 GB). Danach arbeitet Tacita ohne Internet, \
-                     Dokumente verlassen den Rechner nie.").font(sans(15.0)).color(p.text2)).wrap());
+                    "Tacita erkennt Namen und Einrichtungen mit zwei KI-Modellen, die auf diesem Rechner laufen. \
+                     Sie werden einmal heruntergeladen (zusammen etwa 1,6 GB). Danach arbeitet Tacita ohne \
+                     Internet, Dokumente verlassen den Rechner nie.").font(sans(15.0)).color(p.text2)).wrap());
                 ui.add_space(16.0);
-                if self.model.downloads.get(&model).map(String::as_str) == Some("läuft") {
+                let running = missing.iter().any(|m| self.model.downloads.get(m).map(String::as_str) == Some("läuft"));
+                if running {
                     ui.horizontal(|ui| {
                         ui.add(egui::Spinner::new());
                         ui.label(RichText::new("Wird geladen, das dauert je nach Leitung einige Minuten")
                             .font(sans(14.0)).color(p.text2));
                     });
-                } else if primary(ui, p, "KI-Modell laden").clicked() {
-                    self.send(json!({"cmd": "download_model", "model": model}));
-                    self.model.downloads.insert(model, "läuft".into());
+                } else if primary(ui, p, "KI-Modelle laden").clicked() {
+                    for m in missing {
+                        self.send(json!({"cmd": "download_model", "model": m}));
+                        self.model.downloads.insert(m, "läuft".into());
+                    }
                 }
             });
         ui.add_space(24.0);

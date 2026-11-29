@@ -39,6 +39,7 @@ optionen:
   tesseract_pfad: ""           # leer = automatisch suchen
   ki_erkennung: true           # lokales KI-Modell (GLiNER) findet Namen, Praxen, Adressen
   ki_modell: urchade/gliner_multi_pii-v1
+  ki_zweitmodell: LukasKunhardt/german-clinical-deid-base  # deutsches Klinikmodell als zweiter Detektor, leer = aus
   ki_schwelle: 0.5             # ab dieser Sicherheit wird automatisch geschwärzt
   ki_vorschlag_schwelle: 0.3   # darunter ignorieren, dazwischen nur vorschlagen
   sprachmodell:                # optional: lokales Sprachmodell (z. B. Ollama) als zweite Meinung
@@ -47,6 +48,7 @@ optionen:
     modell: qwen3:8b
   datumsangaben: behalten      # behalten | schwaerzen (Geburtsdaten werden immer geschwärzt)
   organisationen: schwaerzen   # Kliniken, Praxen, Labore: schwaerzen | behalten
+  ersetzen: platzhalter         # platzhalter ([PERSON_4]) | ersatznamen (erfundene Namen, verstecken übersehene echte)
   seltene_erkrankungen: sehr_selten  # sehr_selten (<= 9 pro Million, Einzelfälle) | selten (<= 9 pro 100.000) | aus
   pruefung: voll               # voll: Ergebnis wird per OCR gegengeprüft und nachgeschwärzt | aus
   prozesse: 0                  # 0 = alle Kerne bis auf einen
@@ -106,9 +108,10 @@ class Settings:
 DEFAULTS = {
     "ocr": "auto", "ocr_sprache": "deu+eng", "ocr_dpi": 300, "ausgabe_dpi": 200, "tesseract_pfad": "",
     "ki_erkennung": True, "ki_modell": "urchade/gliner_multi_pii-v1", "ki_schwelle": 0.5,
+    "ki_zweitmodell": "LukasKunhardt/german-clinical-deid-base",
     "ki_vorschlag_schwelle": 0.3,
     "sprachmodell": {"aktiv": False, "adresse": "http://127.0.0.1:11434", "modell": "qwen3:8b"}, "datumsangaben": "behalten",
-    "organisationen": "schwaerzen", "seltene_erkrankungen": "sehr_selten", "pruefung": "voll", "prozesse": 0,
+    "organisationen": "schwaerzen", "seltene_erkrankungen": "sehr_selten", "ersetzen": "platzhalter", "pruefung": "voll", "prozesse": 0,
 }
 
 
@@ -174,6 +177,8 @@ OPTIONEN = {
     "ocr": _choice("auto", "immer"),
     "ki_erkennung": _bool,
     "ki_modell": _model_id,
+    "ki_zweitmodell": lambda v: "" if v in ("", None) else _model_id(v),
+    "ersetzen": _choice("platzhalter", "ersatznamen"),
     "datumsangaben": _choice("behalten", "schwaerzen"),
     "organisationen": _choice("schwaerzen", "behalten"),
     "seltene_erkrankungen": _choice("sehr_selten", "selten", "aus"),

@@ -26,10 +26,11 @@ from .document import ANALYSE_VERSION, SUPPORTED, PageData, analyse
 from .output import boxes_for, heal_text, render_pdf, render_text
 from .placeholders import Registry
 from .rare import matcher as rare_matcher
+from .surrogate import Surrogates
 from .terms import Term, TermMatcher
 from .textnorm import common_words, fold, is_exception, is_numeric, plain
 
-AUTO_SOURCES = {"hinweiswort", "sprachmodell", "ki"}
+AUTO_SOURCES = {"hinweiswort", "sprachmodell", "ki", "deid"}
 
 
 @dataclass
@@ -178,6 +179,8 @@ def _doc_findings(sha: str) -> list[Finding]:
 
 
 _PROPAGATE = {"PERSON", "ORGANISATION", "ORT"}
+_KURZWOERTER = frozenset("""er es du wir ihr sie ob so da do im am um zu an in ab je ja no to be he we me us or if it is
+at on by of as up go ok mo di mi fr sa dr pd oa ca vs""".split())
 
 
 def _propagate_in_document(pages: list[PageData], found: list[Finding], exceptions) -> list[Finding]:
@@ -189,14 +192,18 @@ def _propagate_in_document(pages: list[PageData], found: list[Finding], exceptio
     def add(text: str, f: Finding, part: bool = False):
         text = text.strip(" ,.;:")
         key = fold(text, False)
-        if len(key) < 3 or key in seen or is_numeric(text):
+        # Zweibuchstabige Namensteile (Qi, Ho, Lu) nur, wenn sie kein normales Wort sind ("Er", "Do")
+        too_short = len(key) < 2 or (len(key) == 2 and (not part or not text[:1].isupper()
+                                                         or text.lower() in common_words(False)
+                                                         or text.lower() in _KURZWOERTER))
+        if too_short or key in seen or is_numeric(text):
             return
         eponym = is_exception(text, exceptions)
         if eponym and not part:
             return
         seen.add(key)
         # Namensteile, die auch Wörter oder Krankheitsnamen sind (Leber, Alzheimer), nur im Namenskontext
-        guard = len(text.split()) == 1 and (_is_word(text) or eponym)
+        guard = len(text.split()) == 1 and (_is_word(text) or eponym or len(key) == 2)
         terms.append(Term(text, f.category, "dokument", f.entity, f.label, capital_only=guard, word_guard=guard))
 
     for f in found:
@@ -206,7 +213,7 @@ def _propagate_in_document(pages: list[PageData], found: list[Finding], exceptio
         parts = [w for w in re.split(r"[\s,]+", f.text) if w and not w.endswith(".")]
         if f.category == "PERSON" and len(parts) > 1:
             for part in parts:
-                if len(fold(part, False)) >= 3:
+                if len(fold(part, False)) >= 2:
                     add(part, f, part=True)
     if not terms:
         return []
@@ -296,6 +303,8 @@ def risk_reasons(pages: list[PageData]) -> list[str]:
 def _model_key(s: Settings, kind: str) -> str:
     if kind == "ki":
         name = str(s.opt("ki_modell"))
+    elif kind == "deid":
+        name = f"{s.opt('ki_zweitmodell')}-{s.opt('datumsangaben')}"
     else:
         llm = s.opt("sprachmodell") or {}
         name = f"{llm.get('modell')}-{llm.get('adresse')}"
@@ -376,6 +385,7 @@ def run(ws: Path, progress: Callable[[str], None] | None = None,
 
     # 5. Platzhalter und sichere Ausgabenamen
     registry = Registry(s.intern / "zuordnung.json")
+    surrogates = Surrogates(s.intern / "ersatz.key") if s.opt("ersetzen") == "ersatznamen" else None
     name_matcher = TermMatcher(all_terms)
     status_path = s.intern / "status.json"
     status = json.loads(status_path.read_text(encoding="utf-8")) if status_path.exists() else {}
@@ -384,6 +394,11 @@ def run(ws: Path, progress: Callable[[str], None] | None = None,
     for rel in sorted(findings):
         flist = [Finding.from_list(v) for v in findings[rel]]
         labels = [registry.label(f.category, f.entity, f.label) for f in flist]
+        # Was im Text steht: Platzhalter oder, auf Wunsch, ein Ersatzwert ("hiding in plain sight")
+        if surrogates is not None:
+            labels = [surrogates.value(f.category, f.entity, f.text) for f in flist]
+        else:
+            labels = [f"[{x}]" for x in labels]
         out_rel = _unique(safe_relpath(rel, name_matcher), used_names)
         job = {"rel": rel, "sha": by_rel[rel]["sha"], "out_rel": out_rel, "findings": findings[rel],
                "labels": labels}
@@ -493,8 +508,9 @@ def _run_models(s: Settings, analysed: list[dict], base_terms: list[Term], say, 
     """KI und Sprachmodell laufen im Hauptprozess (ein Modell im Speicher), Ergebnisse werden zwischengespeichert."""
     extra: dict[str, list[Finding]] = defaultdict(list)
     llm_cfg = s.opt("sprachmodell") or {}
-    kinds = [k for k, on in (("ki", bool(s.opt("ki_erkennung"))), ("sprachmodell", bool(llm_cfg.get("aktiv"))))
-             if on]
+    kinds = [k for k, on in (("ki", bool(s.opt("ki_erkennung"))),
+                             ("deid", bool(s.opt("ki_erkennung")) and bool(s.opt("ki_zweitmodell"))),
+                             ("sprachmodell", bool(llm_cfg.get("aktiv")))) if on]
     for kind in kinds:
         model = None
         emit({"event": "phase", "name": kind, "total": len(analysed)})
@@ -513,7 +529,11 @@ def _run_models(s: Settings, analysed: list[dict], base_terms: list[Term], say, 
                 if not words:
                     continue
                 text, offsets = stream_text(words)
-                if kind == "ki":
+                if kind == "deid":
+                    from .deid_model import deid_findings
+                    found += deid_findings(model, p.index, st, text, offsets, s.exceptions,
+                                           keep_dates=s.opt("datumsangaben") != "schwaerzen")
+                elif kind == "ki":
                     from .ner import ner_findings
                     found += ner_findings(model, p.index, st, text, offsets, float(s.opt("ki_vorschlag_schwelle")),
                                           s.exceptions)
@@ -539,6 +559,13 @@ def _load_model(s: Settings, kind: str):
     if kind == "ki":
         from .ner import NerModel
         return NerModel(str(s.opt("ki_modell")))
+    if kind == "deid":
+        from .deid_model import DeidModel, DeidUnavailable
+        from .ner import NerUnavailable
+        try:
+            return DeidModel(str(s.opt("ki_zweitmodell")))
+        except DeidUnavailable as e:
+            raise NerUnavailable(str(e)) from e
     from .llm import check_endpoint
     check_endpoint((s.opt("sprachmodell") or {}).get("adresse", "http://127.0.0.1:11434"))
     return True
@@ -593,7 +620,7 @@ def _learn(s: Settings, analysed: list[dict], extra: dict[str, list[Finding]], b
                 continue
             if known.find(text.split()):
                 continue
-            auto = f.source != "ki" or f.confidence >= auto_thr
+            auto = f.source not in ("ki", "deid") or f.confidence >= auto_thr
             if not auto and f.confidence < sugg_thr:
                 continue
             g = groups.setdefault((f.category, fold(text, False)), {"texts": Counter(), "docs": set(),

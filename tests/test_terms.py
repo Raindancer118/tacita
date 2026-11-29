@@ -96,3 +96,19 @@ def test_word_guard_respects_medical_context_and_compounds():
     assert hits(m, "Verdacht auf Morbus Alzheimer") == []
     assert hits(m, "bei bekannter Alzheimer-Demenz") == []
     assert hits(m, "V. a. M. Alzheimer") == []
+
+
+def test_word_like_surnames_after_verbs_but_not_after_articles():
+    m = TermMatcher([Term("Winter", "PERSON", word_guard=True, capital_only=True),
+                     Term("Koch", "PERSON", word_guard=True, capital_only=True)])
+    assert hits(m, "Im Verlauf entwickelte Koch Fieber") == ["Koch"]
+    assert hits(m, "Wir entlassen Winter heute") == ["Winter"]
+    assert hits(m, "Die Aufnahme von Winter erfolgte") == ["Winter"]
+    assert hits(m, "Angehörigen (Winter, Winter und Winter) hatten") == ["(Winter,", "Winter", "Winter)"]
+    assert hits(m, "im Winter gestürzt, der Koch der Klinik") == []
+
+
+def test_organ_names_keep_the_strict_guard():
+    m = TermMatcher([Term("Leber", "PERSON", word_guard=True, capital_only=True)])
+    assert hits(m, "Sonographie: vergrößerte Leber") == []
+    assert hits(m, "Befund von Leber liegt vor") == ["Leber"]

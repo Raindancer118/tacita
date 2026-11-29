@@ -36,6 +36,7 @@ class _Prepared:
     numeric: bool
     allowed: int
     digits: str  # Ziffern in Text-Begriffen ("Lindenallee 7") müssen exakt stimmen
+    n_sub: int  # Wortteile des Begriffs
 
 
 class TermMatcher:
@@ -50,7 +51,7 @@ class TermMatcher:
                 continue
             seen.add((key, numeric))
             digits = "" if numeric else "".join(c for c in plain(t.text) if c.isdigit())
-            p = _Prepared(t, key, numeric, allowed_edits(len(key), numeric), digits)
+            p = _Prepared(t, key, numeric, allowed_edits(len(key), numeric), digits, len(subtokens(t.text)))
             self._by_len[len(key)].append(p)
             self._max_len = max(self._max_len, len(key) + p.allowed)
 
@@ -90,7 +91,7 @@ class TermMatcher:
                                     continue
                             if p.term.capital_only and not subs[a][0][:1].isupper():
                                 continue
-                            if p.term.word_guard and (not first_sub[a] or not last_sub[b]
+                            if p.term.word_guard and (b - a + 1 != p.n_sub or not first_sub[a] or not last_sub[b]
                                                       or not _name_context(tokens, subs[a][1], subs[b][1])):
                                 continue  # "Alzheimer-Demenz", "Morbus Alzheimer", "der Leber"
                             if p.digits and "".join(raw_digits[a:b + 1]) != p.digits:
@@ -102,7 +103,12 @@ class TermMatcher:
 
 
 _ARTIKEL = frozenset("""der die das den dem des ein eine einen einem einer eines kein keine keinen keinem keiner
-meine meiner seine seiner ihre ihrer ihrem ihren unsere unserer the a an his her its their this that""".split())
+meine meiner seine seiner ihre ihrer ihrem ihren unsere unserer im am vom zum zur beim ins the a an his her its their
+this that""".split())
+# Namen, die auch Körperteile oder Befunde sind, brauchen den strengen Schutz ("vergrößerte Leber", Satzanfang)
+_MEDIZIN_NOMEN = frozenset("""leber herz hals kopf fuss fuß hand bein arm blut galle niere magen darm brust ruecken rücken
+knie haut mund nase auge ohr zahn puls fieber husten schmerz druck stein kern lunge milz hirn nerv muskel knochen
+gelenk schulter huefte hüfte zunge lippe""".split())
 _MEDIZIN_DAVOR = frozenset({"morbus", "m.", "mb.", "v.a.", "dd", "typ", "z.n.", "st.p.", "nach"})
 _ADJEKTIV = re.compile(r"[a-zäöüß]{3,}(?:e|en|er|es|em)$")
 
@@ -113,12 +119,17 @@ def _name_context(tokens: list[str], first: int, last: int) -> bool:
     if first == 0:
         return True
     prev = tokens[first - 1].strip("(\"'„")
-    if prev.lower() in _MEDIZIN_DAVOR:
+    low = prev.lower()
+    if low in _MEDIZIN_DAVOR:
         return False
+    if prev[:1].islower() and low in _ARTIKEL:
+        return False  # "im Winter", "ein Freund", "der Leber"
+    word = tokens[first].strip("(\"'„,.;:)").lower()
+    if word not in _MEDIZIN_NOMEN:
+        return True  # "entwickelte Koch", "entlassen Winter": Verben vor Namen sind normal
     if prev.endswith((".", ":", ";")) and not re.fullmatch(r"(?:Dr|Prof|Fr|Hr|med|Mr|Mrs|Ms|[A-ZÄÖÜ])\.", prev):
         return False  # Satz- oder Abschnittsanfang
-    low = prev.lower()
-    return not (prev[:1].islower() and (low in _ARTIKEL or _ADJEKTIV.fullmatch(low)))
+    return not (prev[:1].islower() and _ADJEKTIV.fullmatch(low))
 
 
 def _select(candidates: list[TermMatch]) -> list[TermMatch]:

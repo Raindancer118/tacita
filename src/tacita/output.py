@@ -100,7 +100,7 @@ def render_pdf(src: Path, dst: Path, boxes: list[Box], dpi: int, verify: bool, l
                     px = pymupdf.Rect(w.x0 * scale + shift.x, w.y0 * scale + shift.y, w.x1 * scale + shift.x,
                                       w.y1 * scale + shift.y)
                     r = (px * ~mat).normalize()
-                    new.append(Box(page.number, r + (-PAD, -PAD, PAD, PAD), "GESCHWAERZT"))
+                    new.append(Box(page.number, r + (-PAD, -PAD, PAD, PAD), "[GESCHWAERZT]"))
                 page_boxes += new
                 extra += new
                 result.healed += len(new)
@@ -179,8 +179,8 @@ def _with_punct(prev: str | None, word: str, label: str, keep_lead: bool = False
     trail = re.search(r"[)\"'“«,.;:!?]*$", word).group(0)
     if prev is not None:
         prev_lead = re.match(r"^[(\"'„»]*", prev).group(0)
-        return f"{prev_lead}[{label}]{trail}"
-    return f"{lead}[{label}]{trail}"
+        return f"{prev_lead}{label}{trail}"
+    return f"{lead}{label}{trail}"
 
 
 def heal_text(text: str, matcher: TermMatcher, dates_redacted: bool) -> tuple[str, int]:

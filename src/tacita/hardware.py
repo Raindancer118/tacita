@@ -25,6 +25,9 @@ KI_MODELLE = [
      "note": "Sehr klein und sparsam, für rein englische Bestände"},
 ]
 STANDARD_MODELL = KI_MODELLE[0]["id"]
+ZWEITMODELL = {"id": "LukasKunhardt/german-clinical-deid-base", "name": "German Clinical De-ID", "size_mb": 440,
+               "languages": "Deutsch", "min_ram_gb": 4,
+               "note": "Zweiter Detektor, auf deutsche Klinikbriefe trainiert"}
 
 # Sprachmodelle über Ollama, nach Größe. (Name, benötigter Grafikspeicher in GB)
 SPRACHMODELLE = [("qwen3:32b", 24.0), ("qwen3:14b", 12.0), ("qwen3:8b", 8.0), ("qwen3:4b", 5.0)]

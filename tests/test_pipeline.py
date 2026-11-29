@@ -122,3 +122,12 @@ def test_unreadable_page_is_flagged_for_review(workspace: Path):
     doc = result.documents[0]
     assert doc.status == "PRÜFEN"
     assert doc.reasons
+
+
+def test_short_names_are_followed_through_the_document(workspace):
+    make_digital(workspace / "Eingang" / "kurz.pdf",
+                 "Name: Pi Qi\nGeburtsdatum: 17.04.1929\nVerlauf: Qi wurde mobilisiert. Er erholte sich gut.\n")
+    run(workspace)
+    text = (workspace / "Ausgang" / "kurz.txt").read_text(encoding="utf-8")
+    assert "Qi" not in text and "Pi" not in text
+    assert "Er erholte" in text, "das Pronomen bleibt"

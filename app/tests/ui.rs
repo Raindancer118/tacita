@@ -164,15 +164,15 @@ fn first_start_offers_the_model_download_and_blocks_start() {
     a.feed(ev(r#"{"event":"ready","version":"0.3.0"}"#), 0.0);
     a.feed(ev(r#"{"event":"state","workspace":"/w","running":false,"inbox":12,"terms":[],"exceptions":[],
                  "questions":[],"documents":[],"options":{"ki_modell":"urchade/gliner_multi_pii-v1"},
-                 "ki_ready":false}"#), 0.0);
+                 "ki_ready":false,"ki_missing":["urchade/gliner_multi_pii-v1","LukasKunhardt/german-clinical-deid-base"]}"#), 0.0);
     let mut h = harness(a);
     save(&mut h, "ersteinrichtung");
     h.get_by_label("Schwärzen starten").click();
     h.run_steps(2);
     assert!(!h.state().outbox.iter().any(|c| c["cmd"] == "start"), "Start ohne Modell ist gesperrt");
-    h.get_by_label("KI-Modell laden").click();
+    h.get_by_label("KI-Modelle laden").click();
     h.run_steps(2);
-    assert!(h.state().outbox.iter().any(|c| c["cmd"] == "download_model"
-        && c["model"] == "urchade/gliner_multi_pii-v1"));
-    assert!(h.query_by_label("KI-Modell laden").is_none(), "während des Downloads kein zweiter Klick");
+    let dl: Vec<_> = h.state().outbox.iter().filter(|c| c["cmd"] == "download_model").map(|c| c["model"].clone()).collect();
+    assert_eq!(dl.len(), 2, "beide Modelle");
+    assert!(h.query_by_label("KI-Modelle laden").is_none(), "während des Downloads kein zweiter Klick");
 }

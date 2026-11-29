@@ -47,6 +47,8 @@ pub struct StateEv {
     /// Ist das eingestellte KI-Modell schon geladen? Sonst zeigt die App die Ersteinrichtung.
     #[serde(default = "ja")]
     pub ki_ready: bool,
+    #[serde(default)]
+    pub ki_missing: Vec<String>,
 }
 
 fn ja() -> bool {
@@ -57,7 +59,7 @@ impl Default for StateEv {
     fn default() -> Self {
         Self {
             workspace: String::new(), running: false, inbox: 0, persons: vec![], terms: vec![], exceptions: vec![],
-            questions: vec![], documents: vec![], options: Default::default(), ki_ready: true,
+            questions: vec![], documents: vec![], options: Default::default(), ki_ready: true, ki_missing: vec![],
         }
     }
 }

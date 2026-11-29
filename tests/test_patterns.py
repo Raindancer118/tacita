@@ -125,3 +125,17 @@ def test_wards_and_origin(text, value, category):
 
 def test_from_weekday_is_no_place():
     assert not any(c == "ORT" for _, c in found("from Monday to Friday, from March on"))
+
+
+@pytest.mark.parametrize("text,value,category", [
+    ("Web: klinikum-stuttgart.de | Tel", "klinikum-stuttgart.de", "URL"),
+    ("Hammer Deich 179a, 20537 Hamburg", "Hammer Deich 179a", "ADRESSE"),
+    ("Theodor-Heuss-Ring 13, 50668 Köln", "Theodor-Heuss-Ring 13", "ADRESSE"),
+    ("Fax 06131 916388", "06131 916388", "TELEFON"),
+])
+def test_domains_and_streets(text, value, category):
+    assert (value, category) in found(text)
+
+
+def test_abbreviations_are_no_domains():
+    assert not any(c == "URL" for _, c in found("z.B. bzw. u.a. ca. 5 mg, Dr.med. Huber"))

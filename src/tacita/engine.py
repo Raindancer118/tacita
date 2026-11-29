@@ -20,7 +20,7 @@ from pathlib import Path
 from . import __version__
 from .config import (append_line, init_workspace, load_settings, options_flat, parse_term_line, remove_line,
                      set_option)
-from .hardware import KI_MODELLE, detect, installed_models, suggest
+from .hardware import KI_MODELLE, ZWEITMODELL, detect, installed_models, suggest
 from .report import read_suggestions
 from .textnorm import plain
 
@@ -96,7 +96,7 @@ class Engine:
             self.emit(self.state())
         elif name == "download_model":
             model = str(cmd.get("model", ""))
-            if model not in {m["id"] for m in KI_MODELLE}:
+            if model not in {m["id"] for m in KI_MODELLE} | {ZWEITMODELL["id"]}:
                 return self.emit({"event": "error", "message": f"Unbekanntes Modell: {model}"})
             threading.Thread(target=self._download, args=(model,), daemon=True).start()
         elif name == "debug_print":
@@ -143,6 +143,9 @@ class Engine:
                                 "docs": int(r["dokumente"] or 0), "confidence": float(r["sicherheit"] or 0),
                                 "doc": r.get("dokument", ""), "context": r.get("kontext", ""),
                                 "answered": plain(r["text"]) in answered})
+        installed = installed_models()
+        wanted = [s.opt("ki_modell"), s.opt("ki_zweitmodell")] if s.opt("ki_erkennung") else []
+        missing = [m for m in wanted if m and m not in installed]
         documents = []
         report = self.ws / "bericht.csv"
         if report.exists():
@@ -165,7 +168,8 @@ class Engine:
             "documents": documents,
             "options": options_flat(s),
             # Für die Ersteinrichtung in der App: ist das eingestellte KI-Modell schon auf dem Rechner?
-            "ki_ready": not s.opt("ki_erkennung") or s.opt("ki_modell") in installed_models(),
+            "ki_ready": not missing,
+            "ki_missing": missing,
         }
 
 

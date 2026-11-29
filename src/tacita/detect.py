@@ -11,7 +11,7 @@ from .textnorm import fold, is_exception, is_numeric, plain
 
 # Reihenfolge = Vorrang bei Überschneidungen (kleiner gewinnt)
 SOURCE_PRIORITY = {"profil": 0, "begriff": 1, "regel": 2, "selten": 2, "gelernt": 3, "dokument": 3, "hinweiswort": 4, "sprachmodell": 5,
-                   "ki": 6, "nachpruefung": 7}
+                   "ki": 6, "deid": 6, "nachpruefung": 7}
 
 
 @dataclass(frozen=True)

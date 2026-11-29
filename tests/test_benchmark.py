@@ -13,8 +13,8 @@ MINDEST = {"German": 0.92, "English": 0.89}
 @pytest.mark.skipif(not ZIP, reason="TACITA_GRASCCO nicht gesetzt")
 @pytest.mark.parametrize("sprache", ["German", "English"])
 def test_grascco_recall(sprache):
-    script = Path(__file__).parents[1] / "benchmarks" / "grascco.py"
-    out = subprocess.run([sys.executable, str(script), ZIP, "--sprache", sprache, "--ki"], capture_output=True,
+    script = Path(__file__).parents[1] / "benchmarks" / "messen.py"
+    out = subprocess.run([sys.executable, str(script), "grascco", ZIP, "--sprache", sprache, "--ki"], capture_output=True,
                          text=True, timeout=1800).stdout
     gesamt = next(line for line in out.splitlines() if line.startswith("GESAMT"))
     quote = float(gesamt.split()[-1].rstrip("%")) / 100
