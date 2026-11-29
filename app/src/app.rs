@@ -71,6 +71,8 @@ pub struct TacitaApp {
     persist: bool,
     fonts_ready: bool,
     hardware_requested: bool,
+    /// Engine nach einer torch-Nachinstallation neu starten (das neue Paket wird erst beim Start geladen)
+    restart_engine: bool,
 }
 
 impl TacitaApp {
@@ -110,6 +112,7 @@ impl TacitaApp {
             persist: false,
             fonts_ready: false,
             hardware_requested: false,
+            restart_engine: false,
         }
     }
 
@@ -144,6 +147,9 @@ impl TacitaApp {
     }
 
     pub fn feed(&mut self, ev: Event, now: f64) {
+        if matches!(&ev, Event::Download { model, status, .. } if model == "ki_gpu" && status == "fertig") {
+            self.restart_engine = true;
+        }
         let refresh = matches!(ev, Event::Ready { .. } | Event::Done { .. } | Event::Stopped)
             || matches!(&ev, Event::Download { status, .. } if status == "fertig");
         self.model.apply(ev, now);
@@ -182,6 +188,10 @@ impl TacitaApp {
             return;
         }
         let now = ctx.input(|i| i.time);
+        if self.restart_engine && self.engine.is_some() && !self.model.running {
+            self.restart_engine = false;
+            self.connect(&ctx);
+        }
         let mut incoming = vec![];
         if let Some(e) = &self.engine {
             while let Ok(ev) = e.events.try_recv() {
@@ -990,8 +1000,9 @@ impl TacitaApp {
         match self.model.state.options.get(key) {
             Some(serde_json::Value::String(v)) => v.clone(),
             Some(serde_json::Value::Bool(v)) => v.to_string(),
+            // Leere Einstellungen (etwa kein Zweitmodell) kommen als null, nicht als Text "null"
+            Some(serde_json::Value::Null) | None => String::new(),
             Some(v) => v.to_string(),
-            None => String::new(),
         }
     }
 
@@ -1186,6 +1197,7 @@ impl TacitaApp {
         }
         // KI-Erkennung: Regler von schnell nach gründlich
         self.ki_ladder(ui, p, &hw);
+        self.ki_gpu(ui, p, &hw);
 
         // Sprachmodell
         setting_row(ui, p, "Lokales Sprachmodell",
@@ -1267,6 +1279,48 @@ impl TacitaApp {
                 }
             });
         }
+    }
+
+    /// GLiNER und Klinik-Modell auf der NVIDIA-Karte. Ohne NVIDIA keine Zeile.
+    fn ki_gpu(&mut self, ui: &mut Ui, p: &Palette, hw: &serde_json::Map<String, serde_json::Value>) {
+        let Some(g) = hw.get("ki_gpu").cloned() else { return };
+        if g["nvidia"] != json!(true) {
+            return;
+        }
+        let status = self.model.downloads.get("ki_gpu").cloned().unwrap_or_default();
+        if status == "läuft" {
+            setting_row(ui, p, "KI auf der Grafikkarte", "Wird installiert, danach startet die Engine neu", |ui| {
+                ui.add(egui::Spinner::new());
+            });
+            return;
+        }
+        if g["paket"] != json!(true) {
+            setting_row(ui, p, "KI auf der Grafikkarte",
+                        "KI- und Klinik-Modell rechnen auf der NVIDIA-Karte statt auf dem Prozessor. Einmaliger \
+                         Download, danach ohne Internet", |ui| {
+                if secondary(ui, p, "Installieren (≈ 2 GB)").clicked() {
+                    self.send(json!({"cmd": "install_ki_gpu"}));
+                    self.model.downloads.insert("ki_gpu".into(), "läuft".into());
+                }
+            });
+            return;
+        }
+        let desc = if self.option_str("ki_gpu") != "true" {
+            "Aus: KI- und Klinik-Modell rechnen auf dem Prozessor"
+        } else if g["geraet"] == json!("cuda") {
+            "Läuft auf der Grafikkarte"
+        } else {
+            "Bleibt beim nächsten Lauf auf dem Prozessor: das Sprachmodell braucht den Grafikspeicher. \
+             Im Turbo oder ohne Vollprüfung darf die KI auf die Karte"
+        };
+        setting_row(ui, p, "KI auf der Grafikkarte", desc, |ui| {
+            if link(ui, p, "Entfernen").clicked() {
+                self.send(json!({"cmd": "remove_ki_gpu"}));
+                self.model.downloads.insert("ki_gpu".into(), "läuft".into());
+            }
+            ui.add_space(16.0);
+            self.choice(ui, p, "ki_gpu", &[("true", "An"), ("false", "Aus")]);
+        });
     }
 
     fn llm_ladder(&mut self, ui: &mut Ui, p: &Palette, hw: &serde_json::Map<String, serde_json::Value>) {

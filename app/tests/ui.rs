@@ -59,6 +59,7 @@ fn app(page: Page, dark: bool) -> TacitaApp {
            "options":{"prozesse":8,"ki_erkennung":true,"ki_modell":"urchade/gliner_multi_pii-v1","pruefung":"voll","sprachmodell.aktiv":true,"sprachmodell.modell":"qwen3:8b"},"hints":[]},
           {"name":"sparsam","title":"Energiesparend","description":"Ein Viertel der Kerne, kein Sprachmodell. Gut für Akkubetrieb oder Läufe über Nacht.",
            "options":{"prozesse":4,"ki_erkennung":true,"ki_modell":"urchade/gliner_multi_pii-v1","pruefung":"voll","sprachmodell.aktiv":false},"hints":[]}],
+        "ki_gpu":{"nvidia":true,"paket":false,"karte":false,"geraet":"cpu"},
         "ki_stufen":[
           {"id":"schnell","name":"Ein KI-Modell (GLiNER)","beschreibung":"Schneller, findet etwas weniger",
            "modelle":["urchade/gliner_multi_pii-v1"],"installed":true,"size_mb":1160,
@@ -176,6 +177,9 @@ fn settings_change_theme_and_options() {
     assert!(h.state().outbox.iter().any(|c| c["cmd"] == "install_llm" && c["model"] == "gemma4-26b"));
     let _ = h.get_by_label("Schnell oder gründlich");
     let _ = h.get_by_label("KI: schnell oder gründlich");
+    h.get_by_label("Installieren (≈ 2 GB)").click();
+    h.run_steps(2);
+    assert!(h.state().outbox.iter().any(|c| c["cmd"] == "install_ki_gpu"));
     assert!(h.query_by_label("Herunterladen (1,6 GB)").is_some(), "Klinik-Modell fehlt noch");
     assert!(h.get_all_by_label("Prozessorkerne").count() >= 2, "Zeile und Regler");
     h.get_all_by_label("Übernehmen").next().unwrap().click();
@@ -339,4 +343,13 @@ fn parallel_phases_show_side_by_side() {
     assert!(h.query_by_label_contains("40 von 61").is_some());
     assert!(h.query_by_label_contains("9 von 61").is_some());
     assert!(h.query_by_label("Sprachmodell liest b.pdf, Seite 2").is_some());
+}
+
+#[test]
+fn ki_slider_stays_on_fast_when_the_second_model_is_off() {
+    let mut a = app(Page::Einstellungen, true);
+    // Die Engine schickt ein leeres Zweitmodell als null
+    a.model.state.options.insert("ki_zweitmodell".into(), serde_json::Value::Null);
+    let h = harness_sized(a, 2200.0);
+    assert!(h.query_by_label("Ein KI-Modell (GLiNER)").is_some(), "Regler springt nicht auf »Zwei KI-Modelle«");
 }
