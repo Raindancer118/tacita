@@ -15,8 +15,13 @@ Linux: Tesseract mit Deutsch über die Paketverwaltung, dann `scripts/install-li
 
 Die App (`Tacita.exe`) zeigt jedes Dokument live beim Schwärzen, sammelt Rückfragen zu unsicheren Stellen, verwaltet eigene Begriffe und listet Dokumente, die ein Mensch ansehen sollte. In den Einstellungen (Zahnrad unten links):
 - was geschwärzt wird (Datumsangaben, Kliniken, seltene Erkrankungen)
-- KI-Modell und lokales Sprachmodell (Ollama, LM Studio, llama-server)
+- KI-Erkennung und eingebautes Sprachmodell je als Regler zwischen schnell und gründlich, Sprachmodell per Klick installierbar (Qwen3/Gemma 4, läuft auf der Grafikkarte)
+- KI auf der Grafikkarte (NVIDIA, per Klick nachinstalliert), wenn neben dem Sprachmodell genug Grafikspeicher frei ist
+- Gegenlesen: das Sprachmodell prüft zweifelhafte KI-Funde im Satz, Freigaben landen unter Rückfragen
 - Leistungsprofile aus der Hardware-Erkennung: Maximale Leistung, Ausgewogen, Energiesparend
+- Nie schwärzen: eigene Fachwörter, dazu mitgeliefert Fachrichtungen, Funktionen und rund 89.000 Diagnosen (Alpha-ID-SE)
+
+Turbo (oben neben „Schwärzen starten“) nutzt alle Kerne, nur ein KI-Modell und das Sprachmodell nur zum Gegenlesen. Die eigenen Einstellungen bleiben erhalten.
 
 Ohne App geht alles auch auf der Kommandozeile: Dokumente nach `Eingang`, dann `tacita start`. Bericht in `bericht.html`, Vorschläge mit `tacita vorschlaege`, eigene Begriffe in `begriffe.txt`, Ausnahmen in `ausnahmen.txt`.
 
@@ -26,7 +31,8 @@ Ein zweiter Lauf geht schnell: OCR und KI sind zwischengespeichert, neu geschrie
 
 - Profil: bekannte Daten mit Tipp- und OCR-Fehlern, zerrissenen und verklebten Wörtern
 - Regeln (Deutsch, Englisch): IBAN, Telefon, E-Mail, Adressen, Geburtsdaten, Kennnummern, Anreden, Titel, Kliniknamen
-- Lokale KI (GLiNER) und optional ein lokales Sprachmodell (Ollama u. ä.) als zweite Meinung
+- Lokale KI (GLiNER, dazu ein deutsches Klinik-Modell) und optional ein lokales Sprachmodell als zweite Meinung, parallel auf CPU und Grafikkarte
+- Fachbegriffe, Diagnosen, Körperteile und Funktionen werden nicht geschwärzt, auch wenn ein Modell sie für Namen hält
 - Lernen: sicher erkannte Namen werden in allen Dokumenten gesucht
 - Seltene Erkrankungen (Orphanet, ≤ 9 pro Million oder Einzelfälle) gelten als Identifikationsmerkmal
 - Gegenprüfung: das fertige Bild wird erneut per OCR gelesen, Reste werden nachgeschwärzt
