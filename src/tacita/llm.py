@@ -52,6 +52,20 @@ def ask(url: str, model: str, text: str, timeout: float = 300) -> list[tuple[str
     return parse(content)
 
 
+def answer(url: str, model: str, prompt: str, timeout: float = 120) -> str:
+    """Freie, kurze Antwort (Gegenlesen: ja oder nein). Wenige Tokens, deshalb auch auf der CPU schnell."""
+    check_endpoint(url)
+    body = json.dumps({"model": model, "temperature": 0, "stream": False, "max_tokens": 8,
+                       "messages": [{"role": "user", "content": prompt}]}).encode()
+    req = urllib.request.Request(url.rstrip("/") + "/v1/chat/completions", body,
+                                 {"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read())["choices"][0]["message"]["content"] or ""
+    except Exception as e:
+        raise LlmError(f"Sprachmodell nicht erreichbar: {e}") from e
+
+
 def parse(content: str) -> list[tuple[str, str]]:
     content = re.sub(r"<think>.*?</think>", "", content, flags=re.S)
     m = re.search(r"\{.*\}", content, re.S)

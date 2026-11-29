@@ -237,3 +237,11 @@ def test_live_view_only_frames_what_will_really_be_redacted(workspace, monkeypat
     pipeline._emit_focus(s, lambda ev: shown.update(ev), "ki", {"rel": "a.pdf", "sha": "x",
                          "live": [{"page": 0, "image": "i.png", "boxes": [], "rules": []}]}, found)
     assert [b[4] for b in shown["pages"][0]["boxes"]] == ["Wigbert Wacker"]
+
+
+def test_builtin_word_list_is_readable_and_used():
+    from tacita.detect import fachwoerter, harmless_model_text
+    words = fachwoerter()
+    assert "*ologie" in words and "klinik" in words and not any(w.startswith("#") for w in words)
+    assert harmless_model_text("Neuroradiologie") and harmless_model_text("Oberärztin")
+    assert not harmless_model_text("Wacker")

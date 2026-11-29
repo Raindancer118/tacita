@@ -19,6 +19,7 @@ import traceback
 from pathlib import Path
 
 from . import __version__
+from .detect import fachwoerter
 from .config import (append_line, init_workspace, load_settings, options_flat, parse_term_line, remove_line,
                      set_option)
 from . import llm_runtime
@@ -236,6 +237,7 @@ class Engine:
             "questions": [q for q in suggestions if q["status"] == "vorschlag" and not q["answered"]],
             "documents": documents,
             "options": options_flat(s),
+            "fachwoerter": fachwoerter(),
             # Für die Ersteinrichtung in der App: ist das eingestellte KI-Modell schon auf dem Rechner?
             "ki_ready": not missing,
             "ki_missing": missing,

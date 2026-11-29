@@ -115,6 +115,7 @@ DEFAULTS = {
     "sprachmodell": {"aktiv": False, "quelle": "tacita", "stufe": "qwen3-4b", "adresse": "http://127.0.0.1:11434",
                      "modell": "qwen3:8b"}, "datumsangaben": "behalten",
     "organisationen": "schwaerzen", "seltene_erkrankungen": "sehr_selten", "ersetzen": "platzhalter", "pruefung": "voll", "prozesse": 0,
+    "gegenlesen": True,
 }
 
 
@@ -186,6 +187,7 @@ OPTIONEN = {
     "organisationen": _choice("schwaerzen", "behalten"),
     "seltene_erkrankungen": _choice("sehr_selten", "selten", "aus"),
     "pruefung": _choice("voll", "aus"),
+    "gegenlesen": _bool,
     "prozesse": _int(0, 128),
     "sprachmodell.aktiv": _bool,
     "sprachmodell.quelle": _choice("tacita", "extern"),

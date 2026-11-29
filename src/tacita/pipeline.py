@@ -286,6 +286,8 @@ def _render_job(job: dict) -> dict:
         res.reasons += risk_reasons(pages)
         if s.persons and not any(f.source == "profil" and f.category == "PERSON" for f in findings):
             res.hints.append("Kein Name aus dem Profil gefunden")
+        if job.get("freed"):
+            res.hints.append("Vom Sprachmodell freigegeben: " + ", ".join(job["freed"]))
         if rendered.healed:
             res.hints.append(f"{rendered.healed} Stellen bei der Gegenprüfung nachgeschwärzt")
         res.status = "PRÜFEN" if res.reasons else "OK"
@@ -349,8 +351,8 @@ def _map(fn, items, settings, terms, workers):
         ex.shutdown(wait=True, cancel_futures=True)
 
 
-class Cancelled(Exception):
-    pass
+class Cancelled(BaseException):
+    """BaseException, damit kein »except Exception« (Fehler je Dokument, Gegenlesen) ein Anhalten verschluckt."""
 
 
 def _interruptible(fn, check, poll: float = 0.2):
@@ -431,6 +433,9 @@ def run(ws: Path, progress: Callable[[str], None] | None = None,
             findings[rel] = flist
         check()
 
+    # 4b. Gegenlesen: das Sprachmodell prüft zweifelhafte KI-Funde im Satzzusammenhang
+    findings, freed = _review(s, by_rel, findings, suggestions, emit, check)
+
     # 5. Platzhalter und sichere Ausgabenamen
     registry = Registry(s.intern / "zuordnung.json")
     surrogates = Surrogates(s.intern / "ersatz.key") if s.opt("ersetzen") == "ersatznamen" else None
@@ -449,7 +454,7 @@ def run(ws: Path, progress: Callable[[str], None] | None = None,
             labels = [f"[{x}]" for x in labels]
         out_rel = _unique(safe_relpath(rel, name_matcher), used_names)
         job = {"rel": rel, "sha": by_rel[rel]["sha"], "out_rel": out_rel, "findings": findings[rel],
-               "labels": labels}
+               "labels": labels, "freed": sorted({f.text for f, _ in freed.get(rel, [])})}
         fp = hashlib.sha256(json.dumps([job, _render_options(s), ANALYSE_VERSION], ensure_ascii=False,
                                        sort_keys=True).encode()).hexdigest()
         prev = status.get(rel)
@@ -575,7 +580,7 @@ def _run_kind(s, kind, analysed, extra, llm_cfg, say, emit, check, stack):
             continue
         if model is None:
             emit({"event": "detail", "text": {"ki": "KI-Modell wird geladen", "deid": "Klinik-Modell wird geladen",
-                                              "sprachmodell": "Sprachmodell wird gestartet"}.get(kind, "")})
+                                              "sprachmodell": "Sprachmodell wird geladen"}.get(kind, "")})
             model = _interruptible(lambda: _load_model(s, kind, stack), check)
             emit({"event": "detail", "text": ""})
         found = []
@@ -596,7 +601,10 @@ def _run_kind(s, kind, analysed, extra, llm_cfg, say, emit, check, stack):
                                       s.exceptions)
             else:
                 from .llm import ask
+                emit({"event": "detail", "text": f"Sprachmodell liest {a['rel']}"
+                      + (f", Seite {p.index + 1}" if a.get("pages", 1) > 1 else "")})
                 hits = _interruptible(lambda: ask(model, llm_cfg.get("modell") or "lokal", text), check)
+                emit({"event": "detail", "text": ""})
                 hits = [(trim_entity(t, c), c) for t, c in hits]
                 terms = [Term(t, c, "sprachmodell") for t, c in hits
                          if len(plain(t)) >= 2 and not is_exception(t, s.exceptions)]
@@ -653,6 +661,82 @@ def _load_model(s: Settings, kind: str, stack: contextlib.ExitStack | None = Non
     return url
 
 
+def _snippet(words, idx) -> str:
+    """Ausschnitt um einen Fund, der Fund selbst in »…«."""
+    a, b = max(0, idx[0] - 8), min(len(words), idx[-1] + 9)
+    parts = [("»" + w.text + "«") if i in idx else w.text for i, w in enumerate(words[a:b], a)]
+    return ("… " if a else "") + " ".join(parts) + (" …" if b < len(words) else "")
+
+
+def llm_available(s: Settings) -> bool:
+    cfg = s.opt("sprachmodell") or {}
+    if cfg.get("quelle", "tacita") == "tacita":
+        from . import llm_runtime
+        return llm_runtime.installiert(cfg.get("stufe") or "qwen3-4b")
+    return bool(cfg.get("aktiv"))  # fremder Server: nur, wenn ausdrücklich eingeschaltet
+
+
+def _review(s: Settings, by_rel: dict, findings: dict[str, list[list]], suggestions: list[Suggestion], emit,
+            check) -> tuple[dict[str, list[list]], dict[str, list]]:
+    """Gegenlesen (gegenlesen.py). Ohne installiertes Sprachmodell bleibt alles geschwärzt."""
+    from .gegenlesen import candidates, review
+    if not s.opt("gegenlesen") or not llm_available(s):
+        return findings, {}
+    parsed = {rel: [Finding.from_list(v) for v in fl] for rel, fl in findings.items()}
+    if not any(candidates(fl) for fl in parsed.values()):
+        return findings, {}
+    cfg = s.opt("sprachmodell") or {}
+    pages_cache: dict[str, list[PageData]] = {}
+
+    def context_for(rel: str, f: Finding) -> str:
+        sha = by_rel[rel]["sha"]
+        if sha not in pages_cache:
+            pages_cache.clear()  # nur ein Dokument im Speicher
+            pages_cache[sha] = load_pages(s, sha)
+        words = pages_cache[sha][f.page].streams.get(f.stream, [])
+        return _snippet(words, list(f.words)) if f.words and f.words[-1] < len(words) else f.text
+
+    todo = sum(1 for fl in parsed.values() if candidates(fl))
+    emit({"event": "phase", "name": "gegenlesen", "total": todo})
+    with contextlib.ExitStack() as stack:
+        server: dict = {}
+
+        def ask(prompt: str) -> str:
+            from .llm import answer
+            if "fehler" in server:
+                raise server["fehler"]
+            if "url" not in server:
+                emit({"event": "detail", "text": "Sprachmodell wird geladen"})
+                try:
+                    server["url"] = _interruptible(lambda: _load_model(s, "sprachmodell", stack), check)
+                except Exception as e:  # einmal gescheitert: Rest bleibt geschwärzt, kein neuer Startversuch
+                    server["fehler"] = e
+                    raise
+                finally:
+                    emit({"event": "detail", "text": ""})
+            return _interruptible(lambda: answer(server["url"], cfg.get("modell") or "lokal", prompt), check)
+
+        reviewed, freed = review(
+            parsed, context_for, ask, s.intern / "gegenlesen" / _model_key(s, "sprachmodell"), check,
+            lambda done, total, rel: emit({"event": "progress", "phase": "gegenlesen", "done": done,
+                                           "total": total, "doc": rel}))
+    # Jede Freigabe wird Rückfrage: »Schwärzen« macht sie beim nächsten Lauf wieder schwarz
+    known = {fold(g.text, False) for g in suggestions}
+    nr = max((g.nr for g in suggestions), default=0)
+    grouped: dict[str, list] = {}
+    for rel, items in freed.items():
+        for f, ctx in items:
+            grouped.setdefault(fold(f.text, False), []).append((rel, f, ctx))
+    for key, items in grouped.items():
+        if key in known or is_exception(items[0][1].text, s.exceptions):
+            continue
+        nr += 1
+        rel, f, ctx = items[0]
+        suggestions.append(Suggestion(nr, "vorschlag", f.category, f.text, len({r for r, _, _ in items}),
+                                      "gegenlesen", round(f.confidence, 2), rel, ctx))
+    return {rel: [f.to_list() for f in fl] for rel, fl in reviewed.items()}, freed
+
+
 def _add_context(s: Settings, suggestions: list[Suggestion], analysed: list[dict]):
     """Textausschnitt für Rückfragen: nur lokal angezeigt, damit man entscheiden kann, was gemeint ist."""
     pages_cache: dict[str, list[PageData]] = {}
@@ -666,9 +750,7 @@ def _add_context(s: Settings, suggestions: list[Suggestion], analysed: list[dict
         words = pages_cache[sha][page].streams.get(stream, [])
         if not idx or idx[-1] >= len(words):
             continue
-        a, b = max(0, idx[0] - 8), min(len(words), idx[-1] + 9)
-        parts = [("»" + w.text + "«") if i in idx else w.text for i, w in enumerate(words[a:b], a)]
-        g.context = ("… " if a else "") + " ".join(parts) + (" …" if b < len(words) else "")
+        g.context = _snippet(words, list(idx))
 
 
 def _is_word(text: str) -> bool:
