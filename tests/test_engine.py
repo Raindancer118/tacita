@@ -222,3 +222,36 @@ def test_stop_interrupts_a_blocking_model_call():
     assert _interruptible(lambda: 42, lambda: None) == 42
     with pytest.raises(ValueError):
         _interruptible(lambda: (_ for _ in ()).throw(ValueError("x")), lambda: None)
+
+
+def test_inbox_shows_page_thumbnails(workspace):
+    make_scan(workspace / "Eingang" / "a.pdf", ARZTBRIEF)
+    (workspace / "Eingang" / "Ordner").mkdir()
+    make_scan(workspace / "Eingang" / "Ordner" / "b.pdf", ARZTBRIEF)
+    (workspace / "Eingang" / "notiz.docx").write_text("nicht unterstützt")
+    e = Engine(workspace)
+    try:
+        e.until("ready")
+        e.send(cmd="inbox", limit=1)
+        ev = e.until("inbox")
+        assert [d["doc"] for d in ev["docs"]] == ["Ordner/b.pdf"], "neueste zuerst, nur unterstützte Dateien"
+        assert ev["more"] == 1 and ev["total"] == 2
+        img = Path(ev["docs"][0]["image"])
+        assert img.exists() and ".tacita" in img.parts and ev["docs"][0]["pages"] == 1
+        e.send(cmd="inbox", limit=10)
+        again = e.until("inbox")
+        assert {d["doc"] for d in again["docs"]} == {"a.pdf", "Ordner/b.pdf"}
+    finally:
+        e.close()
+
+
+def test_live_images_are_throttled_for_large_batches(tmp_path, monkeypatch):
+    """Bei 6000 Dokumenten kostet jedes Live-Bild Zeit, gerendert wird nur so oft, wie die App zeigen kann."""
+    from tacita import live
+    clock = [100.0]
+    monkeypatch.setattr(live.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(live, "_last_render", 0.0)
+    assert live.due()
+    assert not live.due(), "direkt danach nicht noch einmal"
+    clock[0] += live.MIN_INTERVAL + 0.01
+    assert live.due()

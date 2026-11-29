@@ -2,10 +2,10 @@
 
     python -m tacita.engine <arbeitsordner>
 
-Befehle: start, stop, state, add_term(text, category), remove_term(text), add_exception(text),
+Befehle: start, stop, state, inbox(limit), add_term(text, category), remove_term(text), add_exception(text),
 remove_exception(text), answer(text, category, decision=schwaerzen|behalten), set_option(key, value), hardware, apply_profile(name), download_model(model), install_llm(model),
 remove_llm(model), quit
-Ereignisse: ready, phase, progress, detail, focus, preview, doc_done, done, stopped, state, hardware, download, error
+Ereignisse: ready, phase, progress, detail, focus, inbox, preview, doc_done, done, stopped, state, hardware, download, error
 """
 from __future__ import annotations
 
@@ -109,10 +109,22 @@ class Engine:
         elif name == "remove_llm":
             llm_runtime.entfernen(str(cmd.get("model", "")))
             threading.Thread(target=self._hardware, daemon=True).start()
+        elif name == "inbox":
+            limit = max(1, min(int(cmd.get("limit") or 48), 200))
+            threading.Thread(target=self._inbox, args=(limit,), daemon=True).start()
         elif name == "debug_print":
             print("Bibliothek schreibt ungefragt auf stdout")
         else:
             self.emit({"event": "error", "message": f"Unbekannter Befehl: {name}"})
+
+    def _inbox(self, limit: int):
+        from .live import inbox_thumbnails
+        from .pipeline import SUPPORTED
+        s = load_settings(self.ws)
+        try:
+            self.emit(inbox_thumbnails(s.eingang, s.intern / "miniaturen", set(SUPPORTED), limit))
+        except Exception as e:
+            self.emit({"event": "error", "message": f"Miniaturen: {e}"})
 
     def _hardware(self):
         url = (load_settings(self.ws).opt("sprachmodell") or {}).get("adresse", "http://127.0.0.1:11434")
