@@ -474,3 +474,22 @@ def test_mode_from_cautious_to_aggressive(workspace):
     assert s.opt("gegenlesen") is False
     set_option(workspace, "turbo", True)
     assert load_settings(workspace).opt("gegenlesen") is False, "aggressiv gewinnt auch im Turbo"
+
+
+def test_check_misreading_the_kept_year_does_not_black_it_out(workspace, monkeypatch):
+    """So scheiterte es in der CI: die Prüf-OCR las »▇06.1957« als »B06.1957« (wie eine Kennnummer) und schwärzte
+    das Jahr nach. Was bewusst sichtbar bleibt, ist kein Rest."""
+    from tacita import output
+    from tacita.config import set_option
+    from tacita.ocr import Word
+    set_option(workspace, "geburtsdatum", "tag")
+    set_option(workspace, "prozesse", 1)  # im selben Prozess, damit die ersetzte Texterkennung greift
+    make_digital(workspace / "Eingang" / "brief.pdf", ARZTBRIEF)
+    real = output.ocr_pixmap
+
+    def misread(pix, lang, dpi, binary=None):
+        return [Word("B06.1957", w.x0, w.y0, w.x1, w.y1, w.conf, w.line) if "1957" in w.text else w
+                for w in real(pix, lang, dpi, binary)]
+    monkeypatch.setattr(output, "ocr_pixmap", misread)
+    result = run(workspace)
+    assert result.documents[0].healed == 0, "nichts nachgeschwärzt"

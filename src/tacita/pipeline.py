@@ -316,7 +316,7 @@ def _render_job(job: dict) -> dict:
         from .bearbeiten import manual_boxes
         boxes += manual_boxes(pages, job.get("manuell") or [])
         released = [Finding.from_list(v) for v in job.get("frei_funde") or []]
-        allowed = boxes_for(pages, released, {i: "" for i in range(len(released))})
+        allowed = boxes_for(pages, released, {i: "" for i in range(len(released))}) + kept_areas(pages, findings, cuts)
         allowed_words = {t for f in released for t in f.text.split()}
         out_pdf = s.ausgang / f"{job['out_rel']}.pdf"
         rendered, extra = render_pdf(
@@ -362,6 +362,34 @@ def _partial_cuts(s: Settings, pages: list[PageData], findings: list[Finding], l
             if f.category == "GEBURTSDATUM":
                 partial_labels[i] = marker
     return cuts, partial_labels
+
+
+def kept_areas(pages, findings: list[Finding], cuts: dict[int, dict]) -> list:
+    """Bewusst sichtbare Teile teilweise geschwärzter Funde (Monat und Jahr, Vorwahl). Die Gegenprüfung lässt sie
+    in Ruhe, egal wie die Texterkennung sie liest."""
+    import pymupdf
+
+    from .output import Box
+    from .teilweise import x_range
+    out = []
+    for i, plan in cuts.items():
+        f = findings[i]
+        words = pages[f.page].streams.get(f.stream, [])
+        for pos, wi in enumerate(f.words):
+            if wi >= len(words):
+                continue
+            w = words[wi]
+            if pos not in plan:
+                out.append(Box(f.page, pymupdf.Rect(w.x0, w.y0, w.x1, w.y1), ""))
+            elif plan[pos] is not None:
+                a, b = plan[pos]
+                fa, fb = x_range(w.text, (a, b))
+                width = w.x1 - w.x0
+                if b < len(w.text):
+                    out.append(Box(f.page, pymupdf.Rect(w.x0 + width * fb, w.y0, w.x1, w.y1), ""))
+                if a > 0:
+                    out.append(Box(f.page, pymupdf.Rect(w.x0, w.y0, w.x0 + width * fa, w.y1), ""))
+    return out
 
 
 def risk_reasons(pages: list[PageData]) -> list[str]:

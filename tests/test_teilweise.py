@@ -39,3 +39,23 @@ def test_text_after_partial_cut():
     assert text_after("14.06.1957", (0, 3), "TT") == "TT.06.1957"
     assert text_after("0421/5551234", (4, 12), "[TELEFON]") == "0421/[TELEFON]"
     assert text_after("14.06.1957", (0, 6), "TT.MM") == "TT.MM.1957"
+
+
+def test_visible_parts_are_handed_to_the_check():
+    """Was bewusst sichtbar bleibt (Monat und Jahr, Vorwahl), darf die Gegenprüfung nicht nachschwärzen, egal wie
+    die Texterkennung es liest (»B06.1957« sah wie eine Kennnummer aus)."""
+    from tacita.detect import Finding
+    from tacita.ocr import Word
+    from tacita.pipeline import kept_areas
+    words = [Word("geb.", 200, 100, 225, 110, 95, "1"), Word("14.06.1957", 230, 100, 290, 110, 95, "1"),
+             Word("Tel.:", 50, 200, 70, 210, 95, "2"), Word("0421", 75, 200, 100, 210, 95, "2"),
+             Word("555", 105, 200, 125, 210, 95, "2")]
+    birth = Finding(0, "ocr", (1,), "GEBURTSDATUM", "x", "regel", 1.0, "14.06.1957")
+    phone = Finding(0, "ocr", (2, 3, 4), "TELEFON", "y", "regel", 1.0, "Tel.: 0421 555")
+    cuts = {0: {0: (0, 3)}, 1: {2: None}}
+    from types import SimpleNamespace
+    pages = [SimpleNamespace(streams={"ocr": words})]
+    areas = kept_areas(pages, [birth, phone], cuts)
+    year = next(a for a in areas if a.rect.y0 < 150)
+    assert year.rect.x0 > 240 and year.rect.x1 >= 290, "Monat und Jahr, ohne den geschwärzten Tag"
+    assert sum(1 for a in areas if a.rect.y0 > 150) == 2, "Tel.: und 0421 bleiben sichtbar, 555 nicht"
