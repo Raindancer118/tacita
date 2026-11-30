@@ -55,6 +55,10 @@ jobs:
           & $iscc installer/tacita.iss
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup fehlgeschlagen" }
           Get-ChildItem dist/*.exe | ForEach-Object { "{0} {1:N0} MB" -f $_.Name, ($_.Length / 1MB) }
+          # Prüfsumme für den Auto-Updater: ohne sie installiert die App kein Update
+          Get-ChildItem dist/Tacita-Setup-*.exe | ForEach-Object {
+            "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name |
+              Set-Content -NoNewline -Encoding ascii "$($_.FullName).sha256" }
       - name: Selbsttest - still installieren, schwärzen, deinstallieren
         shell: pwsh
         run: |
@@ -72,6 +76,13 @@ jobs:
           if (-not (Test-Path "$ws\Ausgang\brief.pdf")) { throw "Kein Ergebnis" }
           $text = Get-Content "$ws\Ausgang\brief.txt" -Raw
           if ($text -notmatch "Diabetes" -or $text -notmatch "\[PATIENT|\[PERSON") { throw "Ergebnis unplausibel: $text" }
+          # Update über die bestehende Installation, so wie die App es auslöst (/UPDATE=1 startet Tacita neu)
+          Start-Process -Wait $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", "/UPDATE=1"
+          if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw "Update-Installation fehlgeschlagen" }
+          Start-Sleep -Seconds 3
+          Get-Process Tacita -ErrorAction SilentlyContinue | Stop-Process -Force
+          Get-Process python -ErrorAction SilentlyContinue | Stop-Process -Force
+          if (-not (Test-Path "$app\Tacita.exe")) { throw "App fehlt nach dem Update" }
           Start-Process -Wait "$app\unins000.exe" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES"
           if (Test-Path "$app\engine") { throw "Deinstallation unvollständig" }
           if (-not (Test-Path "$ws\Ausgang\brief.pdf")) { throw "Deinstallation hat Nutzerdaten gelöscht" }
@@ -85,5 +96,6 @@ jobs:
         with:
           files: |
             dist/Tacita-Setup-*.exe
+            dist/Tacita-Setup-*.exe.sha256
             docs/anleitung/Tacita-Kurzanleitung.pdf
           generate_release_notes: true

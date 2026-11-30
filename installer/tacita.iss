@@ -40,8 +40,16 @@ Name: "{autodesktop}\Tacita"; Filename: "{app}\Tacita.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\Tacita.exe"; Description: "{cm:LaunchProgram,Tacita}"; Flags: nowait postinstall skipifsilent
+; Nach einem stillen Update aus der App (/UPDATE=1) startet Tacita wieder
+Filename: "{app}\Tacita.exe"; Flags: nowait runasoriginaluser; Check: IsUpdate
 
 [UninstallDelete]
 ; Python legt beim Laufen Cache-Dateien an, die das Setup nicht kennt. Der Arbeitsordner mit den
 ; Dokumenten liegt woanders und bleibt erhalten.
 Type: filesandordirs; Name: "{app}\engine"
+
+[Code]
+function IsUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:UPDATE|0}') = '1';
+end;

@@ -40,6 +40,19 @@ struct Config {
     workspace: Option<PathBuf>,
     #[serde(default)]
     theme: ThemeMode,
+    #[serde(default = "ja")]
+    auto_update: bool,
+    /// Letzte Suche nach Updates (Unix-Sekunden)
+    #[serde(default)]
+    last_update_check: u64,
+}
+
+fn ja() -> bool {
+    true
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 const KATEGORIEN: [(&str, &str); 6] = [
@@ -81,6 +94,9 @@ pub struct TacitaApp {
     pub open_sections: std::collections::HashSet<String>,
     /// Befehl für die frisch gestartete Engine (torch tauschen geht unter Windows nur, solange es nicht geladen ist)
     pending_after_restart: Option<serde_json::Value>,
+    pub auto_update: bool,
+    last_update_check: u64,
+    pub update: std::sync::Arc<std::sync::Mutex<crate::updater::Status>>,
 }
 
 impl TacitaApp {
@@ -88,8 +104,19 @@ impl TacitaApp {
     pub fn new(ctx: &egui::Context) -> Self {
         let cfg = load_config();
         let workspace = cfg.workspace.clone().unwrap_or_else(default_workspace);
+        // Ein schon geladenes und geprüftes Update wird vor allem anderen installiert (nie während eines Laufs)
+        if cfg!(windows) && cfg.auto_update {
+            if let Some((_, setup)) = crate::updater::pending(&crate::updater::update_dir()) {
+                if crate::updater::launch(&setup).is_ok() {
+                    std::process::exit(0);
+                }
+            }
+            crate::updater::cleanup(&crate::updater::update_dir());
+        }
         let mut app = Self::detached(workspace, cfg.theme != ThemeMode::Hell);
         app.theme = cfg.theme;
+        app.auto_update = cfg.auto_update;
+        app.last_update_check = cfg.last_update_check;
         app.persist = true;
         crate::theme::apply(ctx, app.dark);
         app.connect(ctx);
@@ -124,6 +151,9 @@ impl TacitaApp {
             drag_from: None,
             open_sections: Default::default(),
             pending_after_restart: None,
+            auto_update: true,
+            last_update_check: 0,
+            update: Default::default(),
         }
     }
 
@@ -188,7 +218,8 @@ impl TacitaApp {
         }
         if let Some(path) = config_path() {
             let _ = std::fs::create_dir_all(path.parent().unwrap());
-            let cfg = Config { workspace: Some(self.workspace.clone()), theme: self.theme };
+            let cfg = Config { workspace: Some(self.workspace.clone()), theme: self.theme, auto_update: self.auto_update,
+                               last_update_check: self.last_update_check };
             let _ = std::fs::write(path, serde_json::to_string_pretty(&cfg).unwrap_or_default());
         }
     }
@@ -205,6 +236,7 @@ impl TacitaApp {
             return;
         }
         let now = ctx.input(|i| i.time);
+        self.maybe_check_update(&ctx);
         if self.restart_engine && self.engine.is_some() && !self.model.running {
             self.restart_engine = false;
             self.connect(&ctx);
@@ -400,7 +432,92 @@ impl TacitaApp {
         }
     }
 
+    /// Einmal täglich im Hintergrund nach einem neuen Release fragen und es laden (nur echte App, nie in Tests).
+    fn maybe_check_update(&mut self, ctx: &egui::Context) {
+        if !self.persist || !self.auto_update || unix_now() < self.last_update_check + 24 * 3600 {
+            return;
+        }
+        if matches!(*self.update.lock().unwrap(), crate::updater::Status::Checking
+                    | crate::updater::Status::Downloading(_) | crate::updater::Status::Ready { .. }) {
+            return;
+        }
+        self.last_update_check = unix_now();
+        self.save_config();
+        let state = self.update.clone();
+        let ctx = ctx.clone();
+        *state.lock().unwrap() = crate::updater::Status::Checking;
+        std::thread::spawn(move || {
+            use crate::updater::{Status, check, download, update_dir};
+            let set = |s: Status| {
+                *state.lock().unwrap() = s;
+                ctx.request_repaint();
+            };
+            match check() {
+                Ok(None) => set(Status::Current),
+                Ok(Some(rel)) if cfg!(windows) => {
+                    set(Status::Downloading(0.0));
+                    let st = state.clone();
+                    let c2 = ctx.clone();
+                    match download(&rel, &update_dir(), move |f| {
+                        *st.lock().unwrap() = Status::Downloading(f);
+                        c2.request_repaint();
+                    }) {
+                        Ok(path) => set(Status::Ready { version: rel.version, path }),
+                        Err(e) => set(Status::Error(e)),
+                    }
+                }
+                Ok(Some(rel)) => set(Status::Available { version: rel.version }),
+                Err(e) if e.starts_with("NOSHA:") => set(Status::Available { version: e[6..].to_string() }),
+                Err(e) => set(Status::Error(e)),
+            }
+        });
+    }
+
+    fn install_update_now(&mut self, path: &Path) {
+        self.engine = None; // wartet, bis die Engine beendet ist, sonst sperrt Windows ihre Dateien
+        if crate::updater::launch(path).is_ok() {
+            std::process::exit(0);
+        }
+    }
+
+    fn update_banner(&mut self, ui: &mut Ui, p: &Palette) {
+        let status = self.update.lock().unwrap().clone();
+        let (text, action): (String, Option<&str>) = match &status {
+            crate::updater::Status::Ready { version, .. } =>
+                (format!("Tacita {version} ist bereit. Ohne Klick wird beim nächsten Start aktualisiert."),
+                 Some("Jetzt aktualisieren")),
+            crate::updater::Status::Available { version } =>
+                (format!("Tacita {version} ist erschienen."), Some("Zur Download-Seite")),
+            _ => return,
+        };
+        ui.add_space(16.0);
+        Frame::NONE.fill(p.surface).stroke(Stroke::new(1.0, p.line)).corner_radius(6)
+            .inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(3.0, 20.0), Sense::hover());
+                    ui.painter().rect_filled(r, CornerRadius::ZERO, p.live);
+                    ui.label(RichText::new(text).color(p.text1));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let Some(label) = action else { return };
+                        let busy = self.model.running;
+                        let resp = ui.add_enabled_ui(!busy || label != "Jetzt aktualisieren",
+                                                     |ui| primary(ui, p, label)).inner;
+                        if resp.on_disabled_hover_text("Nach dem laufenden Durchgang").clicked() {
+                            match &status {
+                                crate::updater::Status::Ready { path, .. } => self.install_update_now(&path.clone()),
+                                _ => {
+                                    let _ = open::that(crate::updater::SEITE);
+                                }
+                            }
+                        }
+                    });
+                });
+            });
+    }
+
     fn banner(&mut self, ui: &mut Ui, p: &Palette) {
+        self.update_banner(ui, p);
         let msg = self.engine_error.clone().or_else(|| self.model.error.clone());
         let Some(msg) = msg else { return };
         ui.add_space(16.0);
@@ -1253,8 +1370,31 @@ impl TacitaApp {
         let engine = self.model.version.clone().unwrap_or_else(|| "nicht verbunden".into());
         ui.label(RichText::new(format!("Tacita {} · Engine {}", env!("CARGO_PKG_VERSION"), engine))
             .font(sans(14.0)).color(p.text2));
-        ui.label(RichText::new("Alles läuft auf diesem Rechner. Eine Netzsperre blockiert Verbindungen nach außen.")
+        ui.label(RichText::new("Das Schwärzen läuft vollständig auf diesem Rechner, die Engine hat eine Netzsperre. \
+            Ins Internet gehen nur die Suche nach Updates und Downloads, die Sie selbst anstoßen.")
             .font(sans(14.0)).color(p.text3));
+        let status = self.update.lock().unwrap().clone();
+        let desc = match status {
+            crate::updater::Status::Checking => "Sucht gerade nach einer neuen Version".to_string(),
+            crate::updater::Status::Current => "Diese Version ist aktuell".to_string(),
+            crate::updater::Status::Downloading(f) => format!("Lädt die neue Version ({:.0} %)", f * 100.0),
+            crate::updater::Status::Ready { version, .. } => format!("Tacita {version} ist geladen und geprüft"),
+            crate::updater::Status::Available { version } => format!("Tacita {version} ist erschienen"),
+            crate::updater::Status::Error(e) => format!("Suche fehlgeschlagen: {e}"),
+            crate::updater::Status::Idle => "Fragt einmal täglich bei GitHub nach einer neuen Version. Übertragen \
+                wird nur diese Anfrage, nie ein Dokument".to_string(),
+        };
+        setting_row(ui, p, "Automatisch aktualisieren", &desc, |ui| {
+            let current = if self.auto_update { "true" } else { "false" };
+            if let Some(v) = segmented(ui, p, &[("true", "An"), ("false", "Aus")], current) {
+                self.auto_update = v == "true";
+                self.save_config();
+            }
+            ui.add_space(8.0);
+            if self.auto_update && link(ui, p, "Jetzt suchen").clicked() {
+                self.last_update_check = 0;
+            }
+        });
     }
 
     /// Einklappbarer Abschnitt: Überschrift mit Pfeil, zugeklappt rechts die Kurzfassung. Gibt zurück, ob offen.
