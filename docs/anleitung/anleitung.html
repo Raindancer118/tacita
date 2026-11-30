@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>Tacita – Kurzanleitung</title>
+<style>
+  @font-face { font-family: "Tacita Sans"; src: url("../../app/assets/fonts/TacitaSans-Regular.ttf"); font-weight: 400; }
+  @font-face { font-family: "Tacita Sans"; src: url("../../app/assets/fonts/TacitaSans-SemiBold.ttf"); font-weight: 600; }
+  @page { size: A4; margin: 16mm 18mm 14mm; }
+  :root { --ink: #161616; --text2: #4a4a4a; --text3: #7a7a7a; --line: #d9d9d9; --soft: #f4f4f4; }
+  * { box-sizing: border-box; }
+  body { font-family: "Tacita Sans", sans-serif; color: var(--ink); font-size: 10.2pt; line-height: 1.45; margin: 0; }
+  header { display: flex; justify-content: space-between; align-items: baseline;
+           border-bottom: 1px solid var(--ink); padding-bottom: 3mm; margin-bottom: 5mm; }
+  header .mark { display: flex; align-items: center; gap: 3mm; }
+  header .bar { width: 9mm; height: 2.4mm; background: var(--ink); border-radius: 0.4mm; }
+  h1 { font-size: 21pt; font-weight: 600; margin: 0; letter-spacing: -0.01em; }
+  header .meta { color: var(--text3); font-size: 9pt; text-align: right; }
+  .lead { font-size: 11.2pt; color: var(--text2); margin: 0 0 6mm; max-width: 150mm; }
+  ol.steps { list-style: none; padding: 0; margin: 0; counter-reset: s; }
+  ol.steps > li { display: grid; grid-template-columns: 9mm 1fr; column-gap: 3mm;
+                  padding: 3.2mm 0; border-top: 1px solid var(--line); break-inside: avoid; }
+  ol.steps > li::before { content: attr(data-n); font-weight: 600; font-size: 15pt; line-height: 1.1; }
+  h2 { font-size: 12pt; font-weight: 600; margin: 0 0 1mm; }
+  h3 { font-size: 13pt; font-weight: 600; margin: 0 0 2mm; }
+  p { margin: 0 0 1.6mm; }
+  .path { font-weight: 600; white-space: nowrap; }
+  .note { color: var(--text2); font-size: 9.3pt; }
+  figure { margin: 0; }
+  .row { display: grid; grid-template-columns: 1fr 84mm; column-gap: 5mm; align-items: start; }
+  figure img { width: 100%; display: block; border: 1px solid var(--ink); border-radius: 1.2mm; }
+  figcaption { color: var(--text3); font-size: 8.6pt; margin-top: 1.2mm; }
+  .page2 { break-before: page; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 6mm; margin-top: 5mm; }
+  .box { border-top: 1px solid var(--ink); padding-top: 2.5mm; }
+  ul { margin: 1mm 0 0; padding-left: 4.5mm; }
+  li { margin-bottom: 1mm; }
+  .k { font-weight: 600; }
+  footer { margin-top: 6mm; padding-top: 2.5mm; border-top: 1px solid var(--line); color: var(--text3); font-size: 8.4pt; }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="mark"><div class="bar"></div><h1>Tacita</h1></div>
+  <div class="meta">Kurzanleitung · Version 0.4.0<br>Schwärzt medizinische Dokumente auf diesem Rechner</div>
+</header>
+
+<p class="lead">Tacita entfernt Namen, Adressen, Telefonnummern, Kennnummern, Geburtsdaten und sehr seltene
+Erkrankungen aus Ihren Dokumenten, damit Sie die Inhalte mit KI-Systemen verwenden können. Alles läuft auf diesem
+Rechner, kein Dokument verlässt ihn.</p>
+
+<ol class="steps">
+  <li data-n="1"><div><h2>Installieren</h2><p>Starten Sie <span class="path">Tacita-Setup-0.4.0.exe</span>. Windows warnt „Der Computer wurde durch Windows geschützt“, weil das Programm noch keine Signatur hat. Klicken Sie auf <span class="k">Weitere Informationen</span> und dann <span class="k">Trotzdem ausführen</span>. Administratorrechte sind nicht nötig.</p></div></li>
+  <li data-n="2"><div><div class="row"><div><h2>Einmal einrichten</h2><p>Öffnen Sie Tacita über das Startmenü und klicken Sie auf <span class="k">KI-Modelle laden</span> (etwa 1,6 GB). Nur dafür braucht Tacita einmal das Internet, danach arbeitet es offline.</p></div><figure><img src="a-einrichten.png" alt=""></figure></div></div></li>
+  <li data-n="3"><div><h2>Dokumente hineinlegen</h2><p>Kopieren Sie Ihre Dokumente in <span class="path">Dokumente\Tacita\Eingang</span>, gern mit Unterordnern. PDF, Scans und Fotos (JPG, PNG, TIFF) gehen. Den Ordner öffnet auch das Zahnrad unten links → <span class="k">Im Explorer öffnen</span>.</p></div></li>
+  <li data-n="4"><div><div class="row"><div><h2>Schwärzen starten</h2><p>Klicken Sie oben rechts auf <span class="k">Schwärzen starten</span>. Tacita zeigt live, welches Dokument es gerade liest und was es schwärzt. Anhalten ist jederzeit möglich, ein neuer Start macht dort weiter.</p></div><figure><img src="b-live.png" alt=""><figcaption>Rechts stehen die Platzhalter, die im Dokument stehen werden.</figcaption></figure></div></div></li>
+</ol>
+
+<section class="page2">
+<ol class="steps">
+  <li data-n="5"><div><h2>Ergebnisse abholen</h2><p>Die geschwärzten Dokumente liegen in <span class="path">Dokumente\Tacita\Ausgang</span>, in derselben Ordnerstruktur, jeweils als PDF und als Text. Namen in Dateinamen werden ebenfalls entfernt.</p></div></li>
+  <li data-n="6"><div><div class="row"><div><h2>Rückfragen beantworten</h2><p>Was die KI nicht sicher einordnen konnte, ist vorsorglich geschwärzt und steht unter <span class="k">Rückfragen</span>. Eine Antwort gilt für alle Dokumente. Danach <span class="k">Antworten anwenden</span> klicken, nur betroffene Dokumente werden neu geschrieben.</p></div><figure><img src="c-rueckfragen.png" alt=""></figure></div></div></li>
+  <li data-n="7"><div><div class="row"><div><h2>Prüfliste ansehen</h2><p>Dokumente, die Tacita nicht vollständig lesen konnte (Handschrift, schlechte Scans), stehen in der <span class="k">Prüfliste</span>. Diese bitte vor der Weitergabe selbst ansehen.</p></div><figure><img src="d-pruefliste.png" alt=""></figure></div></div></li>
+</ol>
+
+<div class="two">
+  <div class="box">
+    <h3>Gut zu wissen</h3>
+    <ul>
+      <li><span class="k">Erst eine Probe:</span> 20 bis 30 typische Dokumente schwärzen und die Ergebnisse
+      ansehen, bevor der ganze Bestand dran ist.</li>
+      <li><span class="k">Begriffe:</span> Was immer geschwärzt werden soll (etwa der eigene Praxisname), unter
+      Begriffe → Immer schwärzen eintragen. Fachwörter, die stehen bleiben sollen, unter Nie schwärzen.</li>
+      <li><span class="k">Diagnosen bleiben:</span> Gängige Diagnosen und Fachrichtungen werden nicht
+      geschwärzt. Nur sehr seltene Erkrankungen gelten als Identifikationsmerkmal.</li>
+      <li><span class="k">Zweiter Lauf:</span> geht schnell, schon gelesene Dokumente werden nicht noch einmal
+      erkannt.</li>
+    </ul>
+  </div>
+  <div class="box">
+    <h3>Schneller machen</h3>
+    <ul>
+      <li><span class="k">Zahnrad → Leistung:</span> Tacita erkennt den Rechner und schlägt ein Profil vor.</li>
+      <li><span class="k">Sprachmodell:</span> eine zweite Meinung, die den Satzzusammenhang versteht. Per Klick
+      installierbar, am besten mit Grafikkarte.</li>
+      <li><span class="k">KI auf der Grafikkarte:</span> mit einer NVIDIA-Karte per Klick, etwa viermal schneller.</li>
+      <li><span class="k">Turbo</span> (oben neben dem Startknopf): nutzt alles für Tempo und findet etwas weniger.
+      Ausschalten stellt die eigenen Einstellungen wieder her.</li>
+    </ul>
+  </div>
+</div>
+
+<footer>Tacita prüft jedes fertige Dokument noch einmal und schwärzt Reste nach. Eine Garantie für vollständige
+Anonymisierung gibt es trotzdem nicht: Dokumente auf der Prüfliste und Stichproben bitte selbst ansehen.
+Diagnosebegriffe: Alpha-ID-SE des BfArM; seltene Erkrankungen: Orphanet (CC BY 4.0).</footer>
+</section>
+
+</body>
+</html>
