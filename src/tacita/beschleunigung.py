@@ -48,13 +48,15 @@ def ki_device(settings) -> str:
 
 
 def status() -> dict:
-    """Für die App: ist die CUDA-Fassung installiert, sieht torch eine Karte? Legt keinen CUDA-Kontext an."""
+    """Für die App: ist die CUDA-Fassung installiert? Liest nur die Paket-Metadaten. torch wird bewusst nicht
+    geladen: Windows sperrt geladene DLLs, pip könnte torch sonst nicht mehr ersetzen."""
+    from importlib.metadata import PackageNotFoundError, version
     try:
-        import torch
-        return {"paket": torch.version.cuda is not None, "version": torch.__version__,
-                "karte": bool(torch.version.cuda) and torch.cuda.is_available()}
-    except Exception:
+        v = version("torch")
+    except PackageNotFoundError:
         return {"paket": False, "version": "", "karte": False}
+    paket = "+cu" in v
+    return {"paket": paket, "version": v, "karte": paket and nvidia_gb() > 0}
 
 
 def pip_command(python: str, current: str, variant: str) -> list[str]:
@@ -66,13 +68,13 @@ def pip_command(python: str, current: str, variant: str) -> list[str]:
 def main(argv=None):
     """`python -m tacita.beschleunigung install|remove`: eigener Prozess ohne Netzsperre, JSON-Zeilen."""
     argv = argv if argv is not None else sys.argv[1:]
-    import torch
+    from importlib.metadata import version
     variant = CUDA if argv and argv[0] == "install" else "cpu"
 
     def say(**kw):
         print(json.dumps(kw, ensure_ascii=False), flush=True)
     subprocess.run([sys.executable, "-m", "ensurepip", "--upgrade"], capture_output=True)
-    proc = subprocess.Popen(pip_command(sys.executable, torch.__version__, variant), text=True,
+    proc = subprocess.Popen(pip_command(sys.executable, version("torch"), variant), text=True,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     last = ""
     for line in proc.stdout:

@@ -73,6 +73,8 @@ pub struct TacitaApp {
     hardware_requested: bool,
     /// Engine nach einer torch-Nachinstallation neu starten (das neue Paket wird erst beim Start geladen)
     restart_engine: bool,
+    /// Befehl für die frisch gestartete Engine (torch tauschen geht unter Windows nur, solange es nicht geladen ist)
+    pending_after_restart: Option<serde_json::Value>,
 }
 
 impl TacitaApp {
@@ -113,6 +115,7 @@ impl TacitaApp {
             fonts_ready: false,
             hardware_requested: false,
             restart_engine: false,
+            pending_after_restart: None,
         }
     }
 
@@ -149,6 +152,12 @@ impl TacitaApp {
     pub fn feed(&mut self, ev: Event, now: f64) {
         if matches!(&ev, Event::Download { model, status, .. } if model == "ki_gpu" && status == "fertig") {
             self.restart_engine = true;
+        }
+        if matches!(ev, Event::Ready { .. }) {
+            if let Some(cmd) = self.pending_after_restart.take() {
+                self.send(cmd);
+                self.model.downloads.insert("ki_gpu".into(), "läuft".into());
+            }
         }
         let refresh = matches!(ev, Event::Ready { .. } | Event::Done { .. } | Event::Stopped)
             || matches!(&ev, Event::Download { status, .. } if status == "fertig");
@@ -1282,6 +1291,17 @@ impl TacitaApp {
         }
     }
 
+    /// torch austauschen: erst eine frische Engine, in der torch sicher nicht geladen ist (Windows sperrt DLLs).
+    fn swap_torch(&mut self, cmd: serde_json::Value) {
+        if self.engine.is_some() {
+            self.pending_after_restart = Some(cmd);
+            self.restart_engine = true;
+        } else {
+            self.send(cmd); // ohne Engine (Tests): direkt
+        }
+        self.model.downloads.insert("ki_gpu".into(), "läuft".into());
+    }
+
     /// GLiNER und Klinik-Modell auf der NVIDIA-Karte. Ohne NVIDIA keine Zeile.
     fn ki_gpu(&mut self, ui: &mut Ui, p: &Palette, hw: &serde_json::Map<String, serde_json::Value>) {
         let Some(g) = hw.get("ki_gpu").cloned() else { return };
@@ -1300,8 +1320,7 @@ impl TacitaApp {
                         "KI- und Klinik-Modell rechnen auf der NVIDIA-Karte statt auf dem Prozessor. Einmaliger \
                          Download, danach ohne Internet", |ui| {
                 if secondary(ui, p, "Installieren (≈ 2 GB)").clicked() {
-                    self.send(json!({"cmd": "install_ki_gpu"}));
-                    self.model.downloads.insert("ki_gpu".into(), "läuft".into());
+                    self.swap_torch(json!({"cmd": "install_ki_gpu"}));
                 }
             });
             return;
@@ -1316,8 +1335,7 @@ impl TacitaApp {
         };
         setting_row(ui, p, "KI auf der Grafikkarte", desc, |ui| {
             if link(ui, p, "Entfernen").clicked() {
-                self.send(json!({"cmd": "remove_ki_gpu"}));
-                self.model.downloads.insert("ki_gpu".into(), "läuft".into());
+                self.swap_torch(json!({"cmd": "remove_ki_gpu"}));
             }
             ui.add_space(16.0);
             self.choice(ui, p, "ki_gpu", &[("true", "An"), ("false", "Aus")]);

@@ -32,3 +32,13 @@ def test_switch_off_or_missing_card_means_cpu(workspace, monkeypatch):
     monkeypatch.setattr(b, "nvidia_gb", lambda: 24.0)
     set_option(workspace, "ki_gpu", False)
     assert b.ki_device(load_settings(workspace)) == "cpu"
+
+
+def test_status_does_not_load_torch():
+    """Windows sperrt geladene DLLs: lädt die Engine torch schon für die Anzeige, kann pip es nicht ersetzen."""
+    import subprocess
+    import sys
+    code = ("import sys; from tacita.beschleunigung import status; s = status(); "
+            "print('torch' in sys.modules, s['paket'] in (True, False))")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True).stdout.split()
+    assert out == ["False", "True"], out
