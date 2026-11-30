@@ -59,3 +59,15 @@ def test_visible_parts_are_handed_to_the_check():
     year = next(a for a in areas if a.rect.y0 < 150)
     assert year.rect.x0 > 240 and year.rect.x1 >= 290, "Monat und Jahr, ohne den geschwärzten Tag"
     assert sum(1 for a in areas if a.rect.y0 > 150) == 2, "Tel.: und 0421 bleiben sichtbar, 555 nicht"
+
+
+def test_check_ignores_misreadings_that_lack_the_hidden_digits():
+    import pymupdf
+
+    from tacita.output import Box, _allowed
+    kept = Box(0, pymupdf.Rect(250, 179, 290, 190), "14")
+    # wie in der CI: Wort ragt in den schwarzen Tag hinein, enthält die 14 aber nicht
+    assert _allowed(pymupdf.Rect(243, 176, 289, 192), "B06.1957", kept)
+    assert _allowed(pymupdf.Rect(200, 176, 289, 192), "geb.B06.1957", kept), "auch stark verschoben"
+    assert not _allowed(pymupdf.Rect(236, 176, 289, 192), "14.06.1957", kept), "zeigt es den Tag, ist es ein Rest"
+    assert not _allowed(pymupdf.Rect(10, 10, 50, 20), "B06.1957", kept), "woanders auf der Seite: normaler Rest"

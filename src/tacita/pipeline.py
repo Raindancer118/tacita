@@ -375,20 +375,24 @@ def kept_areas(pages, findings: list[Finding], cuts: dict[int, dict]) -> list:
     for i, plan in cuts.items():
         f = findings[i]
         words = pages[f.page].streams.get(f.stream, [])
+        # Die geschwärzten Ziffern dieses Fundes: nur wer sie zeigt, ist ein echter Rest
+        hidden = [words[wi].text if plan.get(pos) is None else words[wi].text[plan[pos][0]:plan[pos][1]]
+                  for pos, wi in enumerate(f.words) if pos in plan and wi < len(words)]
+        secret = "".join(c for c in "".join(hidden) if c.isdigit())
         for pos, wi in enumerate(f.words):
             if wi >= len(words):
                 continue
             w = words[wi]
             if pos not in plan:
-                out.append(Box(f.page, pymupdf.Rect(w.x0, w.y0, w.x1, w.y1), ""))
+                out.append(Box(f.page, pymupdf.Rect(w.x0, w.y0, w.x1, w.y1), secret))
             elif plan[pos] is not None:
                 a, b = plan[pos]
                 fa, fb = x_range(w.text, (a, b))
                 width = w.x1 - w.x0
                 if b < len(w.text):
-                    out.append(Box(f.page, pymupdf.Rect(w.x0 + width * fb, w.y0, w.x1, w.y1), ""))
+                    out.append(Box(f.page, pymupdf.Rect(w.x0 + width * fb, w.y0, w.x1, w.y1), secret))
                 if a > 0:
-                    out.append(Box(f.page, pymupdf.Rect(w.x0, w.y0, w.x0 + width * fa, w.y1), ""))
+                    out.append(Box(f.page, pymupdf.Rect(w.x0, w.y0, w.x0 + width * fa, w.y1), secret))
     return out
 
 

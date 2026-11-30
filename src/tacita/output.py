@@ -79,6 +79,19 @@ def leak_check(words: list[Word], matcher: TermMatcher, categories: set[str]) ->
     return hits
 
 
+def _allowed(rect: pymupdf.Rect, text: str, b: Box) -> bool:
+    """Liegt ein Fund der Gegenprüfung auf einer freigegebenen oder bewusst sichtbaren Stelle?
+    Freigegeben: überwiegend darin. Bewusst sichtbar (Monat und Jahr, Vorwahl): b.label trägt die daneben
+    geschwärzten Ziffern. Berührt ein Wort den Bereich, ohne sie zu enthalten, ist es kein Rest, egal wie die
+    Texterkennung es zuschneidet (»B06.1957«)."""
+    inter = abs(rect & b.rect)
+    secret = re.sub(r"\D", "", b.label)
+    if secret:  # bewusst sichtbar: nur der Inhalt entscheidet, zeigt das Wort den Tag, ist es ein Rest
+        return inter > 0 and secret not in re.sub(r"\D", "", text)
+    area = abs(rect)
+    return bool(area) and inter >= 0.4 * area
+
+
 def render_pdf(src: Path, dst: Path, boxes: list[Box], dpi: int, verify: bool, lang: str,
                matcher: TermMatcher, categories: set[str], tesseract: str | None,
                rotations: dict[int, int] | None = None,
@@ -107,14 +120,13 @@ def render_pdf(src: Path, dst: Path, boxes: list[Box], dpi: int, verify: bool, l
                 words = ocr_pixmap(pix, lang, dpi, tesseract)
                 leaks = leak_check(words, matcher, categories)
                 # Vom Menschen freigegebene Stellen sind keine Reste
-                free = [b.rect for b in (allowed or []) if b.page == page.number]
+                free = [b for b in (allowed or []) if b.page == page.number]
                 if free:
                     def page_rect(w):
                         px = pymupdf.Rect(w.x0 * scale + shift.x, w.y0 * scale + shift.y, w.x1 * scale + shift.x,
                                           w.y1 * scale + shift.y)
                         return (px * ~mat).normalize()
-                    leaks = {i for i in leaks
-                             if not any(abs(page_rect(words[i]) & r) >= 0.4 * abs(page_rect(words[i])) for r in free)}
+                    leaks = {i for i in leaks if not any(_allowed(page_rect(words[i]), words[i].text, b) for b in free)}
                 if not leaks:
                     break
                 new = []
