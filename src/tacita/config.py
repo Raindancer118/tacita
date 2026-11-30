@@ -92,6 +92,9 @@ class Settings:
 
     def opt(self, key, default=None):
         v = self.options.get(key, default)
+        mode = MODUS.get(self.options.get("modus") or "normal", {})
+        if key in mode:  # der Modus gewinnt auch gegen Turbo (aggressiv gibt nie frei)
+            return mode[key]
         if self.options.get("turbo") and key in TURBO:
             over = TURBO[key]
             return {**(v or {}), **over} if isinstance(over, dict) else over
@@ -114,6 +117,13 @@ class Settings:
 # Sprachmodell nur zum Gegenlesen (Sekunden statt Vollprüfung jeder Seite).
 TURBO = {"prozesse": 0, "ki_zweitmodell": "", "sprachmodell": {"aktiv": False}, "gegenlesen": True}
 
+# Modus: wie bereitwillig KI-Funde geschwärzt werden. Feste Regeln und eigene Begriffe gelten immer.
+MODUS = {
+    "zurueckhaltend": {"ki_vorschlag_schwelle": 0.5, "ki_schwelle": 0.7, "deid_schwelle": 0.3},
+    "normal": {},
+    "aggressiv": {"ki_vorschlag_schwelle": 0.15, "ki_schwelle": 0.35, "deid_schwelle": 0.003, "gegenlesen": False},
+}
+
 DEFAULTS = {
     "ocr": "auto", "ocr_sprache": "deu+eng", "ocr_dpi": 300, "ausgabe_dpi": 200, "tesseract_pfad": "",
     "ki_erkennung": True, "ki_modell": "urchade/gliner_multi_pii-v1", "ki_schwelle": 0.5,
@@ -127,6 +137,7 @@ DEFAULTS = {
     "schwaerzen": {"personen": True, "adressen": True, "kontakt": True, "nummern": True},
     "geburtsdatum": "ganz",  # ganz | tag (Monat und Jahr bleiben) | tag_monat (Jahr bleibt) | aus
     "telefon": "ganz",  # ganz | vorwahl (Vorwahl bleibt sichtbar)
+    "modus": "normal", "deid_schwelle": 0.01,
 }
 
 
@@ -207,6 +218,7 @@ OPTIONEN = {
     "schwaerzen.nummern": _bool,
     "geburtsdatum": _choice("ganz", "tag", "tag_monat", "aus"),
     "telefon": _choice("ganz", "vorwahl"),
+    "modus": _choice("zurueckhaltend", "normal", "aggressiv"),
     "prozesse": _int(0, 128),
     "sprachmodell.aktiv": _bool,
     "sprachmodell.quelle": _choice("tacita", "extern"),

@@ -434,3 +434,25 @@ def test_partial_birthdate_and_phone_end_to_end(workspace, make):
     if make == "digital":  # im zweimal gescannten Brief liest die Prüf-OCR die letzte Zeile nicht zuverlässig
         assert "0421" in seen, seen
     assert "14.06" not in seen and "14." not in seen and "555" not in seen and "12-34" not in seen, seen
+
+
+def test_mode_from_cautious_to_aggressive(workspace):
+    """Zurückhaltend schwärzt nur sichere KI-Funde, aggressiv auch unsichere und gibt nichts per Gegenlesen frei."""
+    from tacita.config import load_settings, set_option
+    from tacita.detect import Finding
+    from tacita.pipeline import _keep
+    weak = Finding(0, "ocr", (0,), "PERSON", "x", "ki", 0.2, "Hans Behrendt")
+    mid = Finding(0, "ocr", (0,), "PERSON", "x", "ki", 0.4, "Hans Behrendt")
+    deid_weak = Finding(0, "ocr", (0,), "PERSON", "x", "deid", 0.005, "Hans Behrendt")
+    rule = Finding(0, "ocr", (0,), "TELEFON", "x", "regel", 1.0, "0421 5551234")
+    s = load_settings(workspace)
+    assert (_keep(s, weak), _keep(s, mid), _keep(s, deid_weak)) == (False, True, False)
+    set_option(workspace, "modus", "zurueckhaltend")
+    s = load_settings(workspace)
+    assert (_keep(s, weak), _keep(s, mid), _keep(s, rule)) == (False, False, True), "Regeln gelten immer"
+    set_option(workspace, "modus", "aggressiv")
+    s = load_settings(workspace)
+    assert (_keep(s, weak), _keep(s, mid), _keep(s, deid_weak)) == (True, True, True)
+    assert s.opt("gegenlesen") is False
+    set_option(workspace, "turbo", True)
+    assert load_settings(workspace).opt("gegenlesen") is False, "aggressiv gewinnt auch im Turbo"

@@ -199,6 +199,8 @@ def _keep(s: Settings, f: Finding) -> bool:
         return False
     if f.source == "ki" and f.confidence < float(s.opt("ki_vorschlag_schwelle")):
         return False
+    if f.source == "deid" and f.confidence < float(s.opt("deid_schwelle")):
+        return False
     if f.source in ("ki", "deid", "sprachmodell") and not plausible_model_finding(f.text, f.category, f.source):
         return False
     if f.source == "hinweiswort" and _fachwort(f):
@@ -381,12 +383,17 @@ def risk_reasons(pages: list[PageData]) -> list[str]:
 
 # ---------------------------------------------------------------- Hauptablauf
 
+# Die Modelle liefern immer alles ab der niedrigsten Schwelle (aggressiv), gefiltert wird in _keep. So muss beim
+# Wechsel des Modus nichts neu gerechnet werden.
+KI_MIN, DEID_MIN = 0.15, 0.003
+
+
 def _model_key(s: Settings, kind: str) -> str:
     if kind == "ki":
         from .ner import CHUNK, OVERLAP
-        name = f"{s.opt('ki_modell')}-{CHUNK}-{OVERLAP}"
+        name = f"{s.opt('ki_modell')}-{CHUNK}-{OVERLAP}-{KI_MIN}"
     elif kind == "deid":
-        name = f"{s.opt('ki_zweitmodell')}-{s.opt('datumsangaben')}"
+        name = f"{s.opt('ki_zweitmodell')}-{s.opt('datumsangaben')}-{DEID_MIN}"
     else:
         llm = s.opt("sprachmodell") or {}
         name = (f"tacita-{llm.get('stufe')}" if llm.get("quelle", "tacita") == "tacita"
@@ -692,7 +699,7 @@ def _run_kind(s, kind, analysed, extra, llm_cfg, say, emit, check, stack):
                                        keep_dates=s.opt("datumsangaben") != "schwaerzen")
             elif kind == "ki":
                 from .ner import ner_findings
-                found += ner_findings(model, p.index, st, text, offsets, float(s.opt("ki_vorschlag_schwelle")),
+                found += ner_findings(model, p.index, st, text, offsets, KI_MIN,
                                       s.exceptions)
             else:
                 from .llm import ask
@@ -745,7 +752,7 @@ def _load_model(s: Settings, kind: str, stack: contextlib.ExitStack | None = Non
         from .ner import NerUnavailable
         try:
             from .beschleunigung import ki_device
-            return DeidModel(str(s.opt("ki_zweitmodell")), device=ki_device(s))
+            return DeidModel(str(s.opt("ki_zweitmodell")), threshold=DEID_MIN, device=ki_device(s))
         except DeidUnavailable as e:
             raise NerUnavailable(str(e)) from e
     cfg = s.opt("sprachmodell") or {}
