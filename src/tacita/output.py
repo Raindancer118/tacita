@@ -82,7 +82,7 @@ def leak_check(words: list[Word], matcher: TermMatcher, categories: set[str]) ->
 def render_pdf(src: Path, dst: Path, boxes: list[Box], dpi: int, verify: bool, lang: str,
                matcher: TermMatcher, categories: set[str], tesseract: str | None,
                rotations: dict[int, int] | None = None,
-               preview_dir: Path | None = None) -> tuple[RenderResult, list[Box]]:
+               preview_dir: Path | None = None, allowed: list[Box] | None = None) -> tuple[RenderResult, list[Box]]:
     """Jede Seite wird zum Bild, Schwärzungen werden in die Pixel gebrannt. Keine Textebene, keine Metadaten,
     keine versteckten Inhalte bleiben übrig. Mit verify wird das Bild erneut gelesen und Reste nachgeschwärzt."""
     result = RenderResult()
@@ -106,6 +106,15 @@ def render_pdf(src: Path, dst: Path, boxes: list[Box], dpi: int, verify: bool, l
                     break
                 words = ocr_pixmap(pix, lang, dpi, tesseract)
                 leaks = leak_check(words, matcher, categories)
+                # Vom Menschen freigegebene Stellen sind keine Reste
+                free = [b.rect for b in (allowed or []) if b.page == page.number]
+                if free:
+                    def page_rect(w):
+                        px = pymupdf.Rect(w.x0 * scale + shift.x, w.y0 * scale + shift.y, w.x1 * scale + shift.x,
+                                          w.y1 * scale + shift.y)
+                        return (px * ~mat).normalize()
+                    leaks = {i for i in leaks
+                             if not any(abs(page_rect(words[i]) & r) >= 0.4 * abs(page_rect(words[i])) for r in free)}
                 if not leaks:
                     break
                 new = []
@@ -216,7 +225,8 @@ def _with_punct(prev: str | None, word: str, label: str, keep_lead: bool = False
     return f"{lead}{label}{trail}"
 
 
-def heal_text(text: str, matcher: TermMatcher, categories: set[str]) -> tuple[str, int]:
+def heal_text(text: str, matcher: TermMatcher, categories: set[str],
+              allowed_words: set[str] | None = None) -> tuple[str, int]:
     """Letzte Sicherung für die Textausgabe: Restfunde werden ersetzt."""
     healed = 0
     out_lines = []
@@ -225,6 +235,7 @@ def heal_text(text: str, matcher: TermMatcher, categories: set[str]) -> tuple[st
         words = [Word(t if not _PLACEHOLDER.fullmatch(t.strip("()\"'„“,.;:!?")) else "·", i, 0, i + 1, 1, 100, "0")
                  for i, t in enumerate(tokens)]
         leaks = leak_check(words, matcher, categories) if line.strip() else set()
+        leaks = {i for i in leaks if tokens[i].strip("()\"'„“,.;:!?") not in (allowed_words or set())}
         for i in leaks:
             tokens[i] = "[GESCHWAERZT]"
         healed += len(leaks)

@@ -15,6 +15,8 @@ pub enum Event {
     Focus { phase: String, doc: String, pages: Vec<FocusPage> },
     /// Was gerade im Hintergrund passiert, etwa ein Modell laden. Leer: nichts Besonderes
     Detail { text: String },
+    /// Ein Dokument zum Bearbeiten: Seiten, Funde des letzten Laufs, eigene Balken
+    DocDetail { doc: String, pages: Vec<EditPage> },
     /// Miniaturen der ersten Seiten im Eingang
     Inbox { docs: Vec<InboxDoc>, #[serde(default)] total: usize, #[serde(default)] more: usize },
     DocDone { doc: String, status: String, #[serde(default)] reasons: Vec<String>, #[serde(default)] out: String },
@@ -48,6 +50,64 @@ pub struct FocusPage {
     /// Was die festen Regeln schwärzen (Telefon, Nummern, Daten …), steht schon nach dem Lesen fest
     #[serde(default)]
     pub rules: Vec<(f32, f32, f32, f32, String)>,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct EditBox {
+    pub key: String,
+    pub rect: [f32; 4],
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub frei: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct EditPage {
+    pub page: usize,
+    pub image: String,
+    #[serde(default)]
+    pub boxes: Vec<EditBox>,
+    #[serde(default)]
+    pub manuell: Vec<[f32; 4]>,
+}
+
+/// Was im Editor gerade gilt, bis gespeichert wird.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Editor {
+    pub doc: String,
+    pub pages: Vec<EditPage>,
+    pub page: usize,
+    pub frei: std::collections::BTreeSet<String>,
+    /// eigene Balken: (Seite, Rechteck relativ zur Seite)
+    pub hinzu: Vec<(usize, [f32; 4])>,
+}
+
+impl Editor {
+    pub fn from_detail(doc: String, pages: Vec<EditPage>) -> Self {
+        let frei = pages.iter().flat_map(|p| p.boxes.iter().filter(|b| b.frei).map(|b| b.key.clone())).collect();
+        let hinzu = pages.iter().flat_map(|p| p.manuell.iter().map(move |r| (p.page, *r))).collect();
+        Self { doc, pages, page: 0, frei, hinzu }
+    }
+
+    /// Klick auf einen Fund: freigeben oder wieder schwärzen
+    pub fn toggle(&mut self, key: &str) {
+        if !self.frei.remove(key) {
+            self.frei.insert(key.to_string());
+        }
+    }
+
+    /// Befehl für die Engine
+    pub fn command(&self) -> serde_json::Value {
+        serde_json::json!({
+            "cmd": "set_manual", "doc": self.doc, "frei": self.frei.iter().collect::<Vec<_>>(),
+            "hinzu": self.hinzu.iter().map(|(p, r)| serde_json::json!({"page": p, "rect": r})).collect::<Vec<_>>(),
+        })
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -243,6 +303,7 @@ pub struct Model {
     pub inbox: Vec<InboxDoc>,
     pub inbox_total: usize,
     pub inbox_more: usize,
+    pub editor: Option<Editor>,
     pub pending: Vec<PagePreview>,
     pub recent: VecDeque<Recent>,
     pub summary: Option<Summary>,
@@ -315,6 +376,7 @@ impl Model {
                     .collect();
                 self.promote(now);
             }
+            Event::DocDetail { doc, pages } => self.editor = Some(Editor::from_detail(doc, pages)),
             Event::Detail { text } => {
                 if text != self.detail {
                     self.detail_since = now;
@@ -610,6 +672,24 @@ mod tests {
         assert_eq!(names, vec!["sprachmodell", "deid"], "fertige KI-Zeile macht Platz");
         m.apply(Event::Phase { name: "lernen".into(), total: 10 }, 4.0);
         assert!(m.lanes.is_empty());
+    }
+
+    #[test]
+    fn editor_collects_releases_and_own_boxes() {
+        let d = ev(r#"{"event":"doc_detail","doc":"a.pdf","pages":[{"page":0,"image":"/x.png",
+            "boxes":[{"key":"0:layer:3-4","rect":[0.1,0.1,0.3,0.12],"label":"[PATIENT]","frei":false},
+                     {"key":"0:layer:9-9","rect":[0.1,0.2,0.3,0.22],"label":"[TELEFON_1]","frei":true}],
+            "manuell":[[0.5,0.5,0.6,0.52]]}]}"#);
+        let mut m = Model::default();
+        m.apply(d, 0.0);
+        let e = m.editor.as_mut().unwrap();
+        assert!(e.frei.contains("0:layer:9-9"));
+        e.toggle("0:layer:3-4");
+        e.toggle("0:layer:9-9");
+        e.hinzu.push((0, [0.1, 0.8, 0.2, 0.82]));
+        let c = e.command();
+        assert_eq!(c["frei"], serde_json::json!(["0:layer:3-4"]));
+        assert_eq!(c["hinzu"].as_array().unwrap().len(), 2);
     }
 
     #[test]

@@ -383,3 +383,35 @@ fn every_kind_of_data_and_the_mode_can_be_chosen() {
         assert!(sent.iter().any(|c| c["key"] == key && c["value"] == value), "{key}: {sent:?}");
     }
 }
+
+
+#[test]
+fn editor_releases_a_box_and_adds_an_own_one() {
+    let mut a = app(Page::Pruefliste, true);
+    a.feed(ev(r#"{"event":"done","summary":{"ok":1,"pruefen":2,"fehler":0}}"#), 0.0);
+    let mut h = harness(a);
+    h.get_all_by_label("Bearbeiten").next().unwrap().click();
+    h.run_steps(2);
+    assert!(h.state().outbox.iter().any(|c| c["cmd"] == "doc_detail"), "{:?}", h.state().outbox);
+    let preview: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(fixtures().join("preview.json")).unwrap()).unwrap();
+    let boxes: Vec<serde_json::Value> = preview["boxes"].as_array().unwrap().iter().enumerate()
+        .map(|(i, b)| serde_json::json!({"key": format!("0:layer:{i}"), "rect": [b[0], b[1], b[2], b[3]],
+                                         "label": b[4], "frei": i == 0})).collect();
+    h.state_mut().feed(serde_json::from_value(serde_json::json!({"event": "doc_detail", "doc": "2025/Befunde/Labor_0412.pdf",
+        "pages": [{"page": 0, "image": "preview.png", "boxes": boxes, "manuell": []}]})).unwrap(), 0.0);
+    h.run_steps(3);
+    save(&mut h, "bearbeiten");
+    let e = h.state().model.editor.clone().unwrap();
+    assert!(e.frei.contains("0:layer:0"));
+    h.state_mut().model.editor.as_mut().unwrap().toggle("0:layer:3");
+    h.state_mut().model.editor.as_mut().unwrap().hinzu.push((0, [0.1, 0.5, 0.4, 0.52]));
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("2 freigegeben · 1 eigene Balken").is_some());
+    h.get_by_label("Speichern und neu schwärzen").click();
+    h.run_steps(2);
+    let sent = &h.state().outbox;
+    let set = sent.iter().find(|c| c["cmd"] == "set_manual").expect("set_manual");
+    assert_eq!(set["frei"], serde_json::json!(["0:layer:0", "0:layer:3"]));
+    assert!(sent.iter().position(|c| c["cmd"] == "set_manual") < sent.iter().position(|c| c["cmd"] == "start"));
+}

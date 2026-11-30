@@ -313,13 +313,18 @@ def _render_job(job: dict) -> dict:
         verify_matcher = TermMatcher(known + doc_terms)
         cuts, partial_labels = _partial_cuts(s, pages, findings, labels)
         boxes = boxes_for(pages, findings, labels, cuts)
+        from .bearbeiten import manual_boxes
+        boxes += manual_boxes(pages, job.get("manuell") or [])
+        released = [Finding.from_list(v) for v in job.get("frei_funde") or []]
+        allowed = boxes_for(pages, released, {i: "" for i in range(len(released))})
+        allowed_words = {t for f in released for t in f.text.split()}
         out_pdf = s.ausgang / f"{job['out_rel']}.pdf"
         rendered, extra = render_pdf(
             s.eingang / job["rel"], out_pdf, boxes, int(s.opt("ausgabe_dpi")), s.opt("pruefung") != "aus",
             s.opt("ocr_sprache"), verify_matcher, cats, s.opt("tesseract_pfad"),
-            {p.index: p.ocr_rotation for p in pages}, s.intern / "vorschau" / job["sha"][:16])
+            {p.index: p.ocr_rotation for p in pages}, s.intern / "vorschau" / job["sha"][:16], allowed)
         text = render_text(pages, findings, labels, boxes + extra, cuts, partial_labels)
-        text, healed_text = heal_text(text, verify_matcher, cats)
+        text, healed_text = heal_text(text, verify_matcher, cats, allowed_words)
         (s.ausgang / f"{job['out_rel']}.txt").write_text(text, encoding="utf-8")
         res.healed = rendered.healed + healed_text
         res.reasons += rendered.leaks_left
@@ -518,8 +523,19 @@ def run(ws: Path, progress: Callable[[str], None] | None = None,
         else:
             labels = [f"[{x}]" for x in labels]
         out_rel = _unique(safe_relpath(rel, name_matcher), used_names)
-        job = {"rel": rel, "sha": by_rel[rel]["sha"], "out_rel": out_rel, "findings": findings[rel],
-               "labels": labels, "freed": sorted({f.text for f, _ in freed.get(rel, [])})}
+        # Manuelle Entscheidungen (bearbeiten.py): freigegebene Funde fallen weg, eigene Balken kommen dazu
+        from .bearbeiten import key as fkey
+        from .bearbeiten import load as load_manual
+        from .bearbeiten import save_funde
+        sha = by_rel[rel]["sha"]
+        save_funde(s, sha, flist, {fkey(f): lab for f, lab in zip(flist, labels)})
+        manual = load_manual(s, sha)
+        frei = set(manual["frei"])
+        keep = [i for i, f in enumerate(flist) if fkey(f) not in frei]
+        job = {"rel": rel, "sha": sha, "out_rel": out_rel, "findings": [findings[rel][i] for i in keep],
+               "labels": [labels[i] for i in keep], "freed": sorted({f.text for f, _ in freed.get(rel, [])}),
+               "manuell": manual["hinzu"],
+               "frei_funde": [findings[rel][i] for i, f in enumerate(flist) if fkey(f) in frei]}
         fp = hashlib.sha256(json.dumps([job, _render_options(s), ANALYSE_VERSION], ensure_ascii=False,
                                        sort_keys=True).encode()).hexdigest()
         prev = status.get(rel)

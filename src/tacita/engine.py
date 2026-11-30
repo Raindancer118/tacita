@@ -2,10 +2,10 @@
 
     python -m tacita.engine <arbeitsordner>
 
-Befehle: start, stop, state, inbox(limit), add_term(text, category), remove_term(text), add_exception(text),
+Befehle: start, stop, state, inbox(limit), doc_detail(doc), set_manual(doc, frei, hinzu), add_term(text, category), remove_term(text), add_exception(text),
 remove_exception(text), answer(text, category, decision=schwaerzen|behalten), set_option(key, value), hardware, apply_profile(name), download_model(model), install_llm(model), install_ki_gpu, remove_ki_gpu,
 remove_llm(model), quit
-Ereignisse: ready, phase, progress, detail, focus, inbox, preview, doc_done, done, stopped, state, hardware, download, error
+Ereignisse: ready, phase, progress, detail, focus, inbox, doc_detail, manual_saved, preview, doc_done, done, stopped, state, hardware, download, error
 """
 from __future__ import annotations
 
@@ -117,6 +117,17 @@ class Engine:
         elif name == "remove_llm":
             llm_runtime.entfernen(str(cmd.get("model", "")))
             threading.Thread(target=self._hardware, daemon=True).start()
+        elif name == "doc_detail":
+            from .bearbeiten import detail
+            rel = str(cmd.get("doc", ""))
+            threading.Thread(target=lambda: self.emit(detail(load_settings(self.ws), rel)), daemon=True).start()
+        elif name == "set_manual":
+            from .bearbeiten import save
+            if self.running:
+                return self.emit({"event": "error", "message": "Während eines Laufs kann nicht bearbeitet werden"})
+            save(load_settings(self.ws), str(cmd.get("doc", "")),
+                 {"frei": cmd.get("frei", []), "hinzu": cmd.get("hinzu", [])})
+            self.emit({"event": "manual_saved", "doc": cmd.get("doc", "")})
         elif name == "inbox":
             limit = max(1, min(int(cmd.get("limit") or 48), 200))
             self.inbox_limit = limit

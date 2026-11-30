@@ -22,6 +22,8 @@ pub enum Page {
     Begriffe,
     Pruefliste,
     Einstellungen,
+    /// Ein Dokument nachschwärzen oder Schwärzungen freigeben (kein Eintrag in der Navigation)
+    Bearbeiten,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, Default)]
@@ -73,6 +75,8 @@ pub struct TacitaApp {
     hardware_requested: bool,
     /// Engine nach einer torch-Nachinstallation neu starten (das neue Paket wird erst beim Start geladen)
     restart_engine: bool,
+    /// Startpunkt beim Ziehen eines eigenen Balkens im Editor
+    drag_from: Option<egui::Pos2>,
     /// Befehl für die frisch gestartete Engine (torch tauschen geht unter Windows nur, solange es nicht geladen ist)
     pending_after_restart: Option<serde_json::Value>,
 }
@@ -115,6 +119,7 @@ impl TacitaApp {
             fonts_ready: false,
             hardware_requested: false,
             restart_engine: false,
+            drag_from: None,
             pending_after_restart: None,
         }
     }
@@ -262,6 +267,7 @@ impl TacitaApp {
                         Page::Begriffe => self.begriffe(ui, &p),
                         Page::Pruefliste => self.pruefliste(ui, &p),
                         Page::Einstellungen => self.einstellungen(ui, &p),
+                        Page::Bearbeiten => self.bearbeiten(ui, &p),
                     }
                     ui.add_space(32.0);
                 });
@@ -341,6 +347,7 @@ impl TacitaApp {
             Page::Begriffe => "Begriffe",
             Page::Pruefliste => "Prüfliste",
             Page::Einstellungen => "Einstellungen",
+            Page::Bearbeiten => "Bearbeiten",
         };
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 64.0), Sense::hover());
         ui.painter().text(rect.left_center(), egui::Align2::LEFT_CENTER, title, strong(24.0), p.text1);
@@ -622,7 +629,9 @@ impl TacitaApp {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
                 for d in row {
-                    let (rect, resp) = ui.allocate_exact_size(vec2(card_w, img_h + 54.0), Sense::hover());
+                    let done = status.contains_key(&d.doc);
+                    let (rect, resp) = ui.allocate_exact_size(vec2(card_w, img_h + 54.0),
+                                                              if done { Sense::click() } else { Sense::hover() });
                     let img_rect = Rect::from_min_size(rect.min, vec2(card_w, img_h));
                     ui.painter().rect_filled(img_rect, CornerRadius::same(2), p.surface);
                     if let Some(tex) = self.thumb(ui.ctx(), &d.image) {
@@ -651,7 +660,10 @@ impl TacitaApp {
                     let pages = if d.pages == 1 { "1 Seite".to_string() } else { format!("{} Seiten", d.pages) };
                     ui.painter().text(pos2(rect.left(), img_rect.bottom() + 34.0), egui::Align2::LEFT_TOP, pages,
                                       sans(12.0), p.text3);
-                    resp.on_hover_text(&d.doc);
+                    let resp = resp.on_hover_text(if done { format!("{} · zum Bearbeiten klicken", d.doc) } else { d.doc.clone() });
+                    if done && resp.clicked() {
+                        self.open_editor(&d.doc);
+                    }
                 }
             });
             ui.add_space(16.0);
@@ -786,6 +798,12 @@ impl TacitaApp {
         });
         ui.add_space(4.0);
         ui.label(RichText::new(&shown[0].doc).font(strong(17.0)).color(p.text1));
+        if !self.model.running && mode == Mode::Final {
+            let doc = shown[0].doc.clone();
+            if link(ui, p, "Dieses Dokument bearbeiten").clicked() {
+                self.open_editor(&doc);
+            }
+        }
         if self.model.running && self.model.total > 0 {
             ui.label(RichText::new(format!("Dokument {} von {}", thousands(self.model.done.max(1)),
                                            thousands(self.model.total))).font(sans(13.0)).color(p.text3));
@@ -963,6 +981,147 @@ impl TacitaApp {
         }
     }
 
+    // ------------------------------------------------------------------ Bearbeiten
+
+    pub fn open_editor(&mut self, doc: &str) {
+        self.model.editor = None;
+        self.drag_from = None;
+        self.send(json!({"cmd": "doc_detail", "doc": doc}));
+        self.page = Page::Bearbeiten;
+    }
+
+    fn bearbeiten(&mut self, ui: &mut Ui, p: &Palette) {
+        let Some(editor) = self.model.editor.clone() else {
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new().size(16.0).color(p.live));
+                ui.label(RichText::new("Dokument wird geladen").font(sans(15.0)).color(p.text2));
+            });
+            return;
+        };
+        ui.label(RichText::new(&editor.doc).font(strong(17.0)).color(p.text1));
+        ui.add_space(4.0);
+        ui.label(RichText::new("Klicken Sie auf einen Balken, um die Stelle freizugeben, und noch einmal, um sie wieder \
+            zu schwärzen. Ziehen Sie mit der Maus über eine Stelle, um sie zusätzlich zu schwärzen.")
+            .font(sans(14.0)).color(p.text2));
+        ui.add_space(12.0);
+        let own: usize = editor.hinzu.len();
+        let released = editor.frei.len();
+        ui.horizontal(|ui| {
+            let busy = self.model.running;
+            let save = ui.add_enabled_ui(!busy, |ui| primary(ui, p, "Speichern und neu schwärzen")).inner;
+            if save.on_disabled_hover_text("Erst wenn der laufende Durchgang fertig ist").clicked() {
+                self.send(editor.command());
+                self.send(json!({"cmd": "start"}));
+                self.page = Page::Live;
+            }
+            if secondary(ui, p, "Verwerfen").clicked() {
+                self.model.editor = None;
+                self.page = Page::Pruefliste;
+            }
+            ui.add_space(12.0);
+            ui.label(RichText::new(format!("{released} freigegeben · {own} eigene Balken")).font(sans(13.0)).color(p.text3));
+        });
+        ui.add_space(12.0);
+        if editor.pages.len() > 1 {
+            ui.horizontal(|ui| {
+                for (i, pg) in editor.pages.iter().enumerate() {
+                    let sel = i == editor.page;
+                    let t = RichText::new(format!("Seite {}", pg.page + 1)).font(if sel { strong(13.0) } else { sans(13.0) })
+                        .color(if sel { p.text1 } else { p.text3 });
+                    if ui.add(egui::Button::new(t).frame(false)).clicked() {
+                        if let Some(e) = self.model.editor.as_mut() {
+                            e.page = i;
+                        }
+                    }
+                }
+            });
+            ui.add_space(8.0);
+        }
+        let pg = editor.pages[editor.page.min(editor.pages.len() - 1)].clone();
+        let Some(tex) = self.texture(ui.ctx(), &pg.image) else {
+            ui.label(RichText::new("Seite nicht verfügbar").color(p.text3));
+            return;
+        };
+        let size = tex.size_vec2();
+        let scale = ui.available_width().min(980.0) / size.x;
+        let (rect, resp) = ui.allocate_exact_size(size * scale, Sense::click_and_drag());
+        let painter = ui.painter().with_clip_rect(rect);
+        painter.image(tex.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        painter.rect_stroke(rect, CornerRadius::ZERO, Stroke::new(1.0, p.line), egui::StrokeKind::Outside);
+        let to_screen = |r: &[f32; 4]| Rect::from_min_max(pos2(rect.left() + r[0] * rect.width(), rect.top() + r[1] * rect.height()),
+                                                          pos2(rect.left() + r[2] * rect.width(), rect.top() + r[3] * rect.height()));
+        let to_norm = |a: egui::Pos2, b: egui::Pos2| {
+            let r = Rect::from_two_pos(a, b).intersect(rect);
+            [(r.left() - rect.left()) / rect.width(), (r.top() - rect.top()) / rect.height(),
+             (r.right() - rect.left()) / rect.width(), (r.bottom() - rect.top()) / rect.height()]
+        };
+        let hover = resp.hover_pos();
+        let page_no = pg.page;
+        // Funde: schwarz (halb durchsichtig, damit man sieht, was darunter steht), freigegebene nur umrandet
+        let mut clicked_key: Option<String> = None;
+        for b in &pg.boxes {
+            let r = to_screen(&b.rect).expand(1.0);
+            let free = editor.frei.contains(&b.key);
+            let hot = hover.is_some_and(|h| r.contains(h));
+            if free {
+                painter.rect_stroke(r, CornerRadius::same(1), Stroke::new(if hot { 2.0 } else { 1.5 }, p.live),
+                                    egui::StrokeKind::Outside);
+            } else {
+                painter.rect_filled(r, CornerRadius::same(1), Color32::from_black_alpha(if hot { 150 } else { 205 }));
+            }
+            if hot && resp.clicked() {
+                clicked_key = Some(b.key.clone());
+            }
+        }
+        // eigene Balken: schwarz mit Rahmen, Klick entfernt sie
+        let mut remove_own: Option<usize> = None;
+        for (i, (pg_no, r)) in editor.hinzu.iter().enumerate() {
+            if *pg_no != page_no {
+                continue;
+            }
+            let sr = to_screen(r);
+            let hot = hover.is_some_and(|h| sr.contains(h));
+            painter.rect_filled(sr, CornerRadius::same(1), Color32::from_black_alpha(if hot { 150 } else { 205 }));
+            painter.rect_stroke(sr, CornerRadius::same(1), Stroke::new(1.5, p.ink), egui::StrokeKind::Outside);
+            if hot && resp.clicked() {
+                remove_own = Some(i);
+            }
+        }
+        // Ziehen: neuer Balken
+        if resp.drag_started() {
+            self.drag_from = resp.interact_pointer_pos();
+        }
+        if let (Some(a), Some(b)) = (self.drag_from, resp.interact_pointer_pos()) {
+            if resp.dragged() {
+                let r = Rect::from_two_pos(a, b);
+                painter.rect_filled(r, CornerRadius::same(1), Color32::from_black_alpha(160));
+                painter.rect_stroke(r, CornerRadius::same(1), Stroke::new(1.5, p.live), egui::StrokeKind::Outside);
+            }
+        }
+        let mut add: Option<[f32; 4]> = None;
+        if resp.drag_stopped() {
+            if let (Some(a), Some(b)) = (self.drag_from.take(), resp.interact_pointer_pos()) {
+                let n = to_norm(a, b);
+                if n[2] - n[0] > 0.004 && n[3] - n[1] > 0.004 {
+                    add = Some(n);
+                }
+            }
+        }
+        if let Some(e) = self.model.editor.as_mut() {
+            if let Some(k) = clicked_key {
+                e.toggle(&k);
+            } else if let Some(i) = remove_own {
+                e.hinzu.remove(i);
+            }
+            if let Some(n) = add {
+                e.hinzu.push((page_no, n));
+            }
+        }
+        if hover.is_some() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+        }
+    }
+
     // ------------------------------------------------------------------ Prüfliste
 
     fn pruefliste(&mut self, ui: &mut Ui, p: &Palette) {
@@ -996,6 +1155,9 @@ impl TacitaApp {
                     }
                     if secondary(ui, p, "Original öffnen").clicked() {
                         let _ = open::that(self.workspace.join("Eingang").join(&d.doc));
+                    }
+                    if !d.out.is_empty() && primary(ui, p, "Bearbeiten").clicked() {
+                        self.open_editor(&d.doc);
                     }
                 });
             });
