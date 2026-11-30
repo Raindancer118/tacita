@@ -1,6 +1,6 @@
 [project]
 name = "tacita"
-version = "0.5.0"
+version = "0.5.1"
 description = "Lokale, regelbasierte Schwärzung medizinischer Dokumente vor der Nutzung in KI-Systemen"
 requires-python = ">=3.11"
 dependencies = [

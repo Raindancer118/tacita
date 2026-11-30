@@ -66,6 +66,16 @@ jobs:
           Start-Process -Wait $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER"
           $app = "$env:LOCALAPPDATA\Programs\Tacita"
           if (-not (Test-Path "$app\Tacita.exe")) { throw "App fehlt nach der Installation" }
+          # Das Fenster muss wirklich aufgehen (bei einem Nutzer passierte beim Start »gar nichts«)
+          $log = "$env:LOCALAPPDATA\Tacita\tacita.log"
+          Remove-Item $log -ErrorAction SilentlyContinue
+          $gui = Start-Process -PassThru "$app\Tacita.exe"
+          Start-Sleep -Seconds 20
+          Get-Process Tacita -ErrorAction SilentlyContinue | Stop-Process -Force
+          Get-Process python -ErrorAction SilentlyContinue | Stop-Process -Force
+          $text = if (Test-Path $log) { Get-Content $log -Raw } else { "(kein Protokoll)" }
+          Write-Host "Startprotokoll:`n$text"
+          if ($text -notmatch "Fenster ge") { throw "Tacita hat kein Fenster geöffnet" }
           $env:TACITA_TESSERACT = "$app\tesseract\tesseract.exe"
           $ws = Join-Path $env:RUNNER_TEMP "tacita-test"
           & "$app\engine\python.exe" -I -m tacita.cli einrichten $ws

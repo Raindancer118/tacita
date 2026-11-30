@@ -910,6 +910,7 @@ dependencies = [
  "egui-winit",
  "egui_glow",
  "egui_system_font_provider",
+ "glow",
  "glutin",
  "glutin-winit",
  "image",
@@ -3632,7 +3633,7 @@ dependencies = [
 
 [[package]]
 name = "tacita-app"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "dirs",
  "eframe",
