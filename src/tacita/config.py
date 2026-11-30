@@ -123,6 +123,10 @@ DEFAULTS = {
                      "modell": "qwen3:8b"}, "datumsangaben": "behalten",
     "organisationen": "schwaerzen", "seltene_erkrankungen": "sehr_selten", "ersetzen": "platzhalter", "pruefung": "voll", "prozesse": 0,
     "gegenlesen": True, "turbo": False, "ki_gpu": True,
+    # Was überhaupt geschwärzt wird. Eigene Begriffe (begriffe.txt) gelten immer.
+    "schwaerzen": {"personen": True, "adressen": True, "kontakt": True, "nummern": True},
+    "geburtsdatum": "ganz",  # ganz | tag (Monat und Jahr bleiben) | tag_monat (Jahr bleibt) | aus
+    "telefon": "ganz",  # ganz | vorwahl (Vorwahl bleibt sichtbar)
 }
 
 
@@ -197,6 +201,12 @@ OPTIONEN = {
     "gegenlesen": _bool,
     "turbo": _bool,
     "ki_gpu": _bool,
+    "schwaerzen.personen": _bool,
+    "schwaerzen.adressen": _bool,
+    "schwaerzen.kontakt": _bool,
+    "schwaerzen.nummern": _bool,
+    "geburtsdatum": _choice("ganz", "tag", "tag_monat", "aus"),
+    "telefon": _choice("ganz", "vorwahl"),
     "prozesse": _int(0, 128),
     "sprachmodell.aktiv": _bool,
     "sprachmodell.quelle": _choice("tacita", "extern"),

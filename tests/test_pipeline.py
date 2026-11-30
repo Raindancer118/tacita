@@ -379,3 +379,58 @@ def test_cached_model_results_count_as_progress(workspace):
     pipeline._run_kind(s, "ki", analysed, defaultdict(list), {}, lambda m: None, events.append, lambda: None, None)
     done = [e["done"] for e in events if e.get("event") == "progress"]
     assert done == [1, 2, 3]
+
+
+@pytest.mark.parametrize("group, category", [("personen", "PERSON"), ("adressen", "ADRESSE"), ("adressen", "ORT"),
+                                             ("kontakt", "TELEFON"), ("kontakt", "EMAIL"), ("nummern", "KENNUMMER"),
+                                             ("nummern", "IBAN")])
+def test_each_kind_of_data_can_be_switched_off(workspace, group, category):
+    """»Ich möchte nur das und das schwärzen«: jede Art lässt sich abschalten, eigene Begriffe gelten trotzdem."""
+    from tacita.config import load_settings, set_option
+    from tacita.detect import Finding
+    from tacita.pipeline import _keep
+    f = Finding(0, "ocr", (0,), category, "x", "regel", 1.0, "Hans Behrendt")
+    assert _keep(load_settings(workspace), f)
+    set_option(workspace, f"schwaerzen.{group}", False)
+    s = load_settings(workspace)
+    assert not _keep(s, f)
+    assert not _keep(s, Finding(0, "ocr", (0,), category, "x", "profil", 1.0, "Hans Behrendt"))
+    assert _keep(s, Finding(0, "ocr", (0,), category, "x", "begriff", 1.0, "Hans Behrendt")), "eigene Begriffe"
+
+
+def test_birthdate_can_be_kept(workspace):
+    from tacita.config import load_settings, set_option
+    from tacita.detect import Finding
+    from tacita.pipeline import _keep, leak_categories
+    f = Finding(0, "ocr", (0,), "GEBURTSDATUM", "x", "regel", 1.0, "14.06.1957")
+    s = load_settings(workspace)
+    assert _keep(s, f) and "GEBURTSDATUM" in leak_categories(s)
+    set_option(workspace, "geburtsdatum", "aus")
+    s = load_settings(workspace)
+    assert not _keep(s, f)
+    assert "GEBURTSDATUM" not in leak_categories(s), "die Gegenprüfung schwärzt es dann auch nicht nach"
+    set_option(workspace, "schwaerzen.kontakt", False)
+    assert "TELEFON" not in leak_categories(load_settings(workspace))
+
+
+@pytest.mark.parametrize("make", ["digital", "scan"])
+def test_partial_birthdate_and_phone_end_to_end(workspace, make):
+    """Nur der Tag des Geburtsdatums und die Telefonnummer ohne Vorwahl werden geschwärzt, im Text und im Bild."""
+    from tacita.config import set_option
+    from tacita.ocr import ocr_pixmap
+    set_option(workspace, "geburtsdatum", "tag")
+    set_option(workspace, "telefon", "vorwahl")
+    (make_digital if make == "digital" else make_scan)(workspace / "Eingang" / "brief.pdf", ARZTBRIEF)
+    run(workspace)
+    text = (workspace / "Ausgang" / "brief.txt").read_text(encoding="utf-8")
+    assert "TT.06.1957" in text, text
+    assert "14.06.1957" not in text and "555 12-34" not in text
+    assert "0421" in text, "Vorwahl bleibt"
+    doc = pymupdf.open(workspace / "Ausgang" / "brief.pdf")
+    seen = " ".join(w.text for w in ocr_pixmap(doc[0].get_pixmap(dpi=300), "deu", 300))
+    # Die Texterkennung liest den Balken direkt vor der 0 gern als Buchstaben mit ("EED6.1957"), deshalb nur:
+    # Jahr und Vorwahl sichtbar, Tag und Rufnummer nicht
+    assert "1957" in seen, seen
+    if make == "digital":  # im zweimal gescannten Brief liest die Prüf-OCR die letzte Zeile nicht zuverlässig
+        assert "0421" in seen, seen
+    assert "14.06" not in seen and "14." not in seen and "555" not in seen and "12-34" not in seen, seen

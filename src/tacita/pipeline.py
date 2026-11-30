@@ -163,8 +163,34 @@ def _fachwort(f: Finding) -> bool:
     return harmless_model_text(f.text) or common_diagnosis(f.text, f.category)
 
 
+# Welche Art von Angaben zu welchem Schalter unter »Was geschwärzt wird« gehört
+GRUPPE = {"PERSON": "personen", "ADRESSE": "adressen", "ORT": "adressen", "TELEFON": "kontakt", "EMAIL": "kontakt",
+          "URL": "kontakt", "KENNUMMER": "nummern", "NUMMER": "nummern", "IBAN": "nummern"}
+
+
+def enabled(s: Settings, category: str) -> bool:
+    """Soll diese Art von Angaben überhaupt geschwärzt werden?"""
+    if category == "GEBURTSDATUM":
+        return s.opt("geburtsdatum") != "aus"
+    if category == "DATUM":
+        return s.opt("datumsangaben") == "schwaerzen"
+    if category == "ORGANISATION":
+        return s.opt("organisationen") != "behalten"
+    group = GRUPPE.get(category)
+    return group is None or (s.opt("schwaerzen") or {}).get(group, True) is not False
+
+
+def leak_categories(s: Settings) -> set[str]:
+    """Was die Gegenprüfung im fertigen Dokument nachschwärzt: nur, was auch geschwärzt werden soll."""
+    from .output import LEAK_CATEGORIES
+    return {c for c in LEAK_CATEGORIES | {"DATUM"} if enabled(s, c)}
+
+
 def _keep(s: Settings, f: Finding) -> bool:
-    """Gilt der Fund nach den Einstellungen? Begriffe, Profil und seltene Erkrankungen gelten immer."""
+    """Gilt der Fund nach den Einstellungen? Eigene Begriffe gelten immer, alles andere nur, wenn seine Art
+    eingeschaltet ist."""
+    if f.source != "begriff" and not enabled(s, f.category):
+        return False
     if f.category == "DATUM" and s.opt("datumsangaben") != "schwaerzen":
         return False
     if f.source in ("profil", "begriff", "selten"):
@@ -272,19 +298,26 @@ def _render_job(job: dict) -> dict:
         res.pages = len(pages)
         res.ocr_pages = sum(1 for p in pages if "ocr" in p.streams)
         res.findings = len(findings)
-        redact_dates = s.opt("datumsangaben") == "schwaerzen"
-        # Prüf-Matcher: alle bekannten Begriffe plus alles, was in diesem Dokument geschwärzt wurde
+        cats = leak_categories(s)
+        # Prüf-Matcher: bekannte Begriffe der eingeschalteten Arten plus alles, was in diesem Dokument ganz
+        # geschwärzt wurde. Ein teilweise geschwärztes Geburtsdatum darf nicht als Rest gelten.
+        partial = {c for c, on in (("GEBURTSDATUM", s.opt("geburtsdatum") in ("tag", "tag_monat")),
+                                    ("TELEFON", s.opt("telefon") == "vorwahl")) if on}
         doc_terms = [Term(f.text, f.category, "nachpruefung") for f in findings
-                     if f.category != "DATUM" and len(fold(f.text, False)) >= 3]
-        verify_matcher = TermMatcher(_W["terms"] + doc_terms)
-        boxes = boxes_for(pages, findings, labels)
+                     if f.category != "DATUM" and f.category not in partial
+                     and len(fold(f.text, False)) >= 3]
+        known = [t for t in _W["terms"] if t.source == "begriff" or enabled(s, t.category)
+                 and t.category not in partial]
+        verify_matcher = TermMatcher(known + doc_terms)
+        cuts, partial_labels = _partial_cuts(s, pages, findings, labels)
+        boxes = boxes_for(pages, findings, labels, cuts)
         out_pdf = s.ausgang / f"{job['out_rel']}.pdf"
         rendered, extra = render_pdf(
             s.eingang / job["rel"], out_pdf, boxes, int(s.opt("ausgabe_dpi")), s.opt("pruefung") != "aus",
-            s.opt("ocr_sprache"), verify_matcher, redact_dates, s.opt("tesseract_pfad"),
+            s.opt("ocr_sprache"), verify_matcher, cats, s.opt("tesseract_pfad"),
             {p.index: p.ocr_rotation for p in pages}, s.intern / "vorschau" / job["sha"][:16])
-        text = render_text(pages, findings, labels, boxes + extra)
-        text, healed_text = heal_text(text, verify_matcher, redact_dates)
+        text = render_text(pages, findings, labels, boxes + extra, cuts, partial_labels)
+        text, healed_text = heal_text(text, verify_matcher, cats)
         (s.ausgang / f"{job['out_rel']}.txt").write_text(text, encoding="utf-8")
         res.healed = rendered.healed + healed_text
         res.reasons += rendered.leaks_left
@@ -304,6 +337,24 @@ def _render_job(job: dict) -> dict:
         res.reasons.append(f"{type(e).__name__}: {e}")
         previews = []
     return {**asdict(res), "previews": previews}
+
+
+def _partial_cuts(s: Settings, pages: list[PageData], findings: list[Finding], labels: dict[int, str]):
+    """Geburtsdatum nur zum Teil, Telefon ohne Vorwahl (teilweise.py). Gilt nicht für eigene Begriffe."""
+    from .teilweise import cuts_for
+    opts = {"geburtsdatum": s.opt("geburtsdatum"), "telefon": s.opt("telefon")}
+    marker = {"tag": "TT", "tag_monat": "TT.MM"}.get(opts["geburtsdatum"], "")
+    cuts, partial_labels = {}, {}
+    for i, f in enumerate(findings):
+        if f.category not in ("GEBURTSDATUM", "TELEFON") or f.source == "begriff":
+            continue
+        words = pages[f.page].streams.get(f.stream, [])
+        plan = cuts_for(f.category, [words[w].text if w < len(words) else "" for w in f.words], opts)
+        if len(plan) < len(f.words) or any(v is not None for v in plan.values()):
+            cuts[i] = plan
+            if f.category == "GEBURTSDATUM":
+                partial_labels[i] = marker
+    return cuts, partial_labels
 
 
 def risk_reasons(pages: list[PageData]) -> list[str]:
@@ -526,7 +577,8 @@ def _save_json(path: Path, data):
 
 
 def _render_options(s: Settings) -> list:
-    return [s.opt(k) for k in ("ausgabe_dpi", "pruefung", "ocr_sprache", "datumsangaben")]
+    return [s.opt(k) for k in ("ausgabe_dpi", "pruefung", "ocr_sprache", "datumsangaben", "schwaerzen",
+                               "geburtsdatum", "telefon", "organisationen")]
 
 
 def _unique(rel: str, used: set[str]) -> str:

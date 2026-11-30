@@ -31,16 +31,30 @@ class RenderResult:
     previews: list[dict] = field(default_factory=list)
 
 
-def boxes_for(pages: list[PageData], findings: list[Finding], labels: dict[int, str]) -> list[Box]:
+def boxes_for(pages: list[PageData], findings: list[Finding], labels: dict[int, str],
+              cuts: dict[int, dict] | None = None) -> list[Box]:
+    """cuts: je Fund, welche Wörter (Position im Fund) ganz (None) oder teilweise ((a, b) Zeichen) schwarz werden.
+    Fehlt ein Fund, wird er ganz geschwärzt, fehlt ein Wort in seinem Eintrag, bleibt es sichtbar."""
+    from .teilweise import x_range
     boxes = []
     for i, f in enumerate(findings):
         words = pages[f.page].streams.get(f.stream, [])
+        plan = (cuts or {}).get(i)
         by_line: dict[str, pymupdf.Rect] = {}
-        for wi in f.words:
-            if wi >= len(words):
+        for pos, wi in enumerate(f.words):
+            if wi >= len(words) or (plan is not None and pos not in plan):
                 continue
             w = words[wi]
-            r = pymupdf.Rect(w.x0 - PAD, w.y0 - PAD, w.x1 + PAD, w.y1 + PAD)
+            x0, x1 = w.x0 - PAD, w.x1 + PAD
+            if plan is not None and plan[pos] is not None:
+                # Schnitt im Wort: zur sichtbaren Seite kein Rand, dort deckt der mitgeschwärzte Trenner ab
+                a, b = plan[pos]
+                fa, fb = x_range(w.text, plan[pos])
+                if a > 0:
+                    x0 = w.x0 + (w.x1 - w.x0) * fa
+                if b < len(w.text):
+                    x1 = w.x0 + (w.x1 - w.x0) * fb
+            r = pymupdf.Rect(x0, w.y0 - PAD, x1, w.y1 + PAD)
             by_line[w.line] = by_line[w.line] | r if w.line in by_line else r
         boxes.extend(Box(f.page, r, labels[i]) for r in by_line.values())
     return boxes
@@ -52,21 +66,21 @@ def _overlap(word: Word, rect: pymupdf.Rect) -> float:
     return abs(wr & rect) / area if area else 0.0
 
 
-def leak_check(words: list[Word], matcher: TermMatcher, dates_redacted: bool) -> set[int]:
-    """Indizes von Wörtern, die nach dem Schwärzen noch Geheimes zeigen."""
+def leak_check(words: list[Word], matcher: TermMatcher, categories: set[str]) -> set[int]:
+    """Indizes von Wörtern, die nach dem Schwärzen noch Geheimes zeigen. categories: welche Arten von Mustern
+    (Telefon, Kennnummer …) überhaupt geschwärzt werden sollen."""
     hits: set[int] = set()
     if matcher:
         for m in matcher.find([w.text for w in words]):
             hits.update(range(m.start, m.end))
-    cats = LEAK_CATEGORIES | ({"DATUM"} if dates_redacted else set())
     for f in pattern_findings(0, "pruefung", words):
-        if f.category in cats:
+        if f.category in categories:
             hits.update(f.words)
     return hits
 
 
 def render_pdf(src: Path, dst: Path, boxes: list[Box], dpi: int, verify: bool, lang: str,
-               matcher: TermMatcher, dates_redacted: bool, tesseract: str | None,
+               matcher: TermMatcher, categories: set[str], tesseract: str | None,
                rotations: dict[int, int] | None = None,
                preview_dir: Path | None = None) -> tuple[RenderResult, list[Box]]:
     """Jede Seite wird zum Bild, Schwärzungen werden in die Pixel gebrannt. Keine Textebene, keine Metadaten,
@@ -91,7 +105,7 @@ def render_pdf(src: Path, dst: Path, boxes: list[Box], dpi: int, verify: bool, l
                 if not verify:
                     break
                 words = ocr_pixmap(pix, lang, dpi, tesseract)
-                leaks = leak_check(words, matcher, dates_redacted)
+                leaks = leak_check(words, matcher, categories)
                 if not leaks:
                     break
                 new = []
@@ -137,16 +151,26 @@ def _preview(page, mat, shift, pix, page_boxes: list[Box], preview_dir: Path) ->
     return {"page": page.number, "image": str(path.resolve()), "boxes": boxes}
 
 
-def render_text(pages: list[PageData], findings: list[Finding], labels: dict[int, str], boxes: list[Box]) -> str:
+def render_text(pages: list[PageData], findings: list[Finding], labels: dict[int, str], boxes: list[Box],
+                cuts: dict[int, dict] | None = None, partial_labels: dict[int, str] | None = None) -> str:
+    from .teilweise import text_after
     out_pages = []
     for page in pages:
         stream = page.text_stream()
         words = page.streams.get(stream, [])
         assigned: dict[int, int] = {}
+        kept: set[int] = set()  # Wörter eines teilweise geschwärzten Fundes, die sichtbar bleiben
+        partial: dict[int, tuple[int, tuple[int, int]]] = {}
         for i, f in enumerate(findings):
             if f.page == page.index and f.stream == stream:
-                for wi in f.words:
-                    assigned.setdefault(wi, i)
+                plan = (cuts or {}).get(i)
+                for pos, wi in enumerate(f.words):
+                    if plan is not None and pos not in plan:
+                        kept.add(wi)
+                    elif plan is not None and plan[pos] is not None:
+                        partial.setdefault(wi, (i, plan[pos]))
+                    else:
+                        assigned.setdefault(wi, i)
         page_boxes = [b for b in boxes if b.page == page.index]
         lines: list[list[str]] = []
         last_line, last_key = None, None
@@ -155,6 +179,15 @@ def render_text(pages: list[PageData], findings: list[Finding], labels: dict[int
                 lines.append([])
                 last_line, last_key = w.line, None
             key, label = None, None
+            if wi in partial and wi not in assigned:
+                i, cut = partial[wi]
+                lines[-1].append(text_after(w.text, cut, (partial_labels or {}).get(i, labels[i])))
+                last_key = None
+                continue
+            if wi in kept and wi not in assigned:
+                lines[-1].append(w.text)
+                last_key = None
+                continue
             if wi in assigned:
                 key, label = ("f", assigned[wi]), labels[assigned[wi]]
             else:
@@ -183,7 +216,7 @@ def _with_punct(prev: str | None, word: str, label: str, keep_lead: bool = False
     return f"{lead}{label}{trail}"
 
 
-def heal_text(text: str, matcher: TermMatcher, dates_redacted: bool) -> tuple[str, int]:
+def heal_text(text: str, matcher: TermMatcher, categories: set[str]) -> tuple[str, int]:
     """Letzte Sicherung für die Textausgabe: Restfunde werden ersetzt."""
     healed = 0
     out_lines = []
@@ -191,7 +224,7 @@ def heal_text(text: str, matcher: TermMatcher, dates_redacted: bool) -> tuple[st
         tokens = line.split(" ")
         words = [Word(t if not _PLACEHOLDER.fullmatch(t.strip("()\"'„“,.;:!?")) else "·", i, 0, i + 1, 1, 100, "0")
                  for i, t in enumerate(tokens)]
-        leaks = leak_check(words, matcher, dates_redacted) if line.strip() else set()
+        leaks = leak_check(words, matcher, categories) if line.strip() else set()
         for i in leaks:
             tokens[i] = "[GESCHWAERZT]"
         healed += len(leaks)
