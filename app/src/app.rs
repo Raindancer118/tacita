@@ -77,6 +77,8 @@ pub struct TacitaApp {
     restart_engine: bool,
     /// Startpunkt beim Ziehen eines eigenen Balkens im Editor
     drag_from: Option<egui::Pos2>,
+    /// Aufgeklappte Abschnitte der Einstellungen
+    pub open_sections: std::collections::HashSet<String>,
     /// Befehl für die frisch gestartete Engine (torch tauschen geht unter Windows nur, solange es nicht geladen ist)
     pending_after_restart: Option<serde_json::Value>,
 }
@@ -120,6 +122,7 @@ impl TacitaApp {
             hardware_requested: false,
             restart_engine: false,
             drag_from: None,
+            open_sections: Default::default(),
             pending_after_restart: None,
         }
     }
@@ -1230,7 +1233,94 @@ impl TacitaApp {
         });
 
         ui.add_space(32.0);
-        section(ui, p, "Was geschwärzt wird");
+        let summary = self.summary_schwaerzen();
+        if self.fold(ui, p, "schwaerzen", "Was geschwärzt wird", &summary) {
+            self.schwaerzen_rows(ui, p);
+        }
+        ui.add_space(32.0);
+        let summary = ["ki_erkennung", "pruefung", "gegenlesen"].iter()
+            .zip(["KI", "Gegenprüfung", "Gegenlesen"])
+            .map(|(k, name)| format!("{name} {}", if matches!(self.option_str(k).as_str(), "false" | "aus") { "aus" } else { "an" }))
+            .collect::<Vec<_>>().join(" · ");
+        if self.fold(ui, p, "erkennung", "Erkennung", &summary) {
+            self.erkennung_rows(ui, p);
+        }
+        ui.add_space(32.0);
+        self.leistung(ui, p);
+
+        ui.add_space(32.0);
+        section(ui, p, "Über");
+        let engine = self.model.version.clone().unwrap_or_else(|| "nicht verbunden".into());
+        ui.label(RichText::new(format!("Tacita {} · Engine {}", env!("CARGO_PKG_VERSION"), engine))
+            .font(sans(14.0)).color(p.text2));
+        ui.label(RichText::new("Alles läuft auf diesem Rechner. Eine Netzsperre blockiert Verbindungen nach außen.")
+            .font(sans(14.0)).color(p.text3));
+    }
+
+    /// Einklappbarer Abschnitt: Überschrift mit Pfeil, zugeklappt rechts die Kurzfassung. Gibt zurück, ob offen.
+    fn fold(&mut self, ui: &mut Ui, p: &Palette, id: &str, title: &str, summary: &str) -> bool {
+        let open = self.open_sections.contains(id);
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
+        let hot = resp.hovered();
+        let c = rect.left_center() + vec2(5.0, 0.0);
+        let tri = if open {
+            vec![c + vec2(-4.0, -2.5), c + vec2(4.0, -2.5), c + vec2(0.0, 3.0)]
+        } else {
+            vec![c + vec2(-2.5, -4.0), c + vec2(3.0, 0.0), c + vec2(-2.5, 4.0)]
+        };
+        ui.painter().add(egui::Shape::convex_polygon(tri, if hot { p.text1 } else { p.text2 }, Stroke::NONE));
+        ui.painter().text(rect.left_center() + vec2(18.0, 0.0), egui::Align2::LEFT_CENTER, title, strong(15.0),
+                          if hot { p.text1 } else { p.text2 });
+        if !open && !summary.is_empty() {
+            let galley = ui.painter().layout(summary.to_string(), sans(13.0), p.text3, rect.width() * 0.6);
+            ui.painter().galley(pos2(rect.right() - galley.size().x, rect.center().y - galley.size().y / 2.0),
+                                galley, p.text3);
+        }
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
+        if resp.clicked() {
+            if open {
+                self.open_sections.remove(id);
+            } else {
+                self.open_sections.insert(id.to_string());
+            }
+        }
+        hline(ui, p);
+        open
+    }
+
+    fn summary_schwaerzen(&self) -> String {
+        let mut parts = vec![match self.option_str("modus").as_str() {
+            "zurueckhaltend" => "Zurückhaltend",
+            "aggressiv" => "Aggressiv",
+            _ => "Normal",
+        }.to_string()];
+        let kept: Vec<&str> = [("schwaerzen.personen", "Namen"), ("schwaerzen.adressen", "Adressen"),
+                               ("schwaerzen.kontakt", "Kontaktdaten"), ("schwaerzen.nummern", "Kennnummern")]
+            .iter().filter(|(k, _)| self.option_str(k) == "false").map(|(_, n)| *n).collect();
+        let mut kept: Vec<String> = kept.into_iter().map(String::from).collect();
+        if self.option_str("organisationen") == "behalten" {
+            kept.push("Kliniken".into());
+        }
+        if self.option_str("datumsangaben") != "schwaerzen" {
+            kept.push("Datumsangaben".into());
+        }
+        if !kept.is_empty() {
+            parts.push(format!("bleiben: {}", kept.join(", ")));
+        }
+        match self.option_str("geburtsdatum").as_str() {
+            "tag" => parts.push("Geburtsdatum nur Tag".into()),
+            "tag_monat" => parts.push("Geburtsdatum Tag und Monat".into()),
+            "aus" => parts.push("Geburtsdatum bleibt".into()),
+            _ => {}
+        }
+        if self.option_str("telefon") == "vorwahl" {
+            parts.push("Telefon mit Vorwahl".into());
+        }
+        parts.join(" · ")
+    }
+
+    fn schwaerzen_rows(&mut self, ui: &mut Ui, p: &Palette) {
+        ui.add_space(8.0);
         ui.label(RichText::new("Änderungen gelten ab dem nächsten Lauf. Begriffe unter »Immer schwärzen« werden \
             unabhängig davon immer geschwärzt.").font(sans(14.0)).color(p.text3));
         setting_row(ui, p, "Modus",
@@ -1273,9 +1363,9 @@ impl TacitaApp {
             self.choice(ui, p, "seltene_erkrankungen",
                         &[("sehr_selten", "Unter 1 : 1 Mio."), ("selten", "Unter 1 : 100.000"), ("aus", "Aus")]);
         });
+    }
 
-        ui.add_space(32.0);
-        section(ui, p, "Erkennung");
+    fn erkennung_rows(&mut self, ui: &mut Ui, p: &Palette) {
         setting_row(ui, p, "KI-Erkennung", "Findet Namen und Einrichtungen, die keine Regel kennt. Läuft lokal", |ui| {
             self.choice(ui, p, "ki_erkennung", &[("true", "An"), ("false", "Aus")]);
         });
@@ -1286,20 +1376,15 @@ impl TacitaApp {
                     "Ein Sprachmodell prüft zweifelhafte KI-Funde im Satz. Freigaben landen unter Rückfragen", |ui| {
             self.choice(ui, p, "gegenlesen", &[("true", "An"), ("false", "Aus")]);
         });
-        ui.add_space(32.0);
-        self.leistung(ui, p);
-
-        ui.add_space(32.0);
-        section(ui, p, "Über");
-        let engine = self.model.version.clone().unwrap_or_else(|| "nicht verbunden".into());
-        ui.label(RichText::new(format!("Tacita {} · Engine {}", env!("CARGO_PKG_VERSION"), engine))
-            .font(sans(14.0)).color(p.text2));
-        ui.label(RichText::new("Alles läuft auf diesem Rechner. Eine Netzsperre blockiert Verbindungen nach außen.")
-            .font(sans(14.0)).color(p.text3));
     }
 
     fn leistung(&mut self, ui: &mut Ui, p: &Palette) {
-        section(ui, p, "Leistung und Modelle");
+        let hw_line = self.model.hardware.as_ref()
+            .and_then(|h| h.get("hardware")).and_then(|h| h["summary"].as_str()).unwrap_or("").to_string();
+        let turbo = if self.option_str("turbo") == "true" { "Turbo an · " } else { "" };
+        if !self.fold(ui, p, "leistung", "Leistung und Modelle", &format!("{turbo}{hw_line}")) {
+            return;
+        }
         if !self.hardware_requested {
             self.hardware_requested = true;
             self.send(json!({"cmd": "hardware"}));

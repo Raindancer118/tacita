@@ -20,6 +20,9 @@ fn app(page: Page, dark: bool) -> TacitaApp {
     let mut a = TacitaApp::detached(PathBuf::from("/home/tom/Dokumente/Tacita"), dark)
         .with_image_base(fixtures());
     a.page = page;
+    for id in ["schwaerzen", "erkennung", "leistung"] {
+        a.open_sections.insert(id.into());
+    }
     a.feed(ev(r#"{"event":"ready","version":"0.1.0"}"#), 0.0);
     a.feed(ev(r#"{"event":"state","workspace":"/w","running":false,"inbox":6000,"persons":[],
         "terms":[{"text":"Praxis am Markt","category":"ORGANISATION"},{"text":"Dr. Kurt Wenzel","category":"PERSON"},
@@ -414,4 +417,19 @@ fn editor_releases_a_box_and_adds_an_own_one() {
     let set = sent.iter().find(|c| c["cmd"] == "set_manual").expect("set_manual");
     assert_eq!(set["frei"], serde_json::json!(["0:layer:0", "0:layer:3"]));
     assert!(sent.iter().position(|c| c["cmd"] == "set_manual") < sent.iter().position(|c| c["cmd"] == "start"));
+}
+
+
+#[test]
+fn settings_sections_fold_with_a_summary() {
+    let mut a = app(Page::Einstellungen, true);
+    a.open_sections.clear();
+    a.model.state.options.insert("geburtsdatum".into(), serde_json::json!("tag"));
+    a.model.state.options.insert("modus".into(), serde_json::json!("aggressiv"));
+    let mut h = harness(a);
+    save(&mut h, "einstellungen-zu");
+    assert!(h.query_by_label("Namen von Personen").is_none(), "zugeklappt");
+    h.get_by_label("Was geschwärzt wird").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("Namen von Personen").is_some(), "aufgeklappt");
 }
