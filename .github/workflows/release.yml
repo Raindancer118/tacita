@@ -66,6 +66,11 @@ jobs:
           Start-Process -Wait $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER"
           $app = "$env:LOCALAPPDATA\Programs\Tacita"
           if (-not (Test-Path "$app\Tacita.exe")) { throw "App fehlt nach der Installation" }
+          # Ohne Visual-C++-Laufzeit muss alles starten (fehlt auf frischen Rechnern, hier ist sie immer da)
+          if (Select-String -Path "$app\Tacita.exe" -Pattern "VCRUNTIME140" -SimpleMatch -Quiet) {
+            throw "Tacita.exe braucht VCRUNTIME140.dll" }
+          if (-not (Test-Path "$app\engine\vcruntime140.dll")) { throw "Engine ohne vcruntime140.dll" }
+          $env:TACITA_KEINE_MELDUNG = "1"
           # Das Fenster muss wirklich aufgehen (bei einem Nutzer passierte beim Start »gar nichts«)
           $log = "$env:LOCALAPPDATA\Tacita\tacita.log"
           Remove-Item $log -ErrorAction SilentlyContinue
@@ -76,6 +81,17 @@ jobs:
           $text = if (Test-Path $log) { Get-Content $log -Raw } else { "(kein Protokoll)" }
           Write-Host "Startprotokoll:`n$text"
           if ($text -notmatch "Fenster ge") { throw "Tacita hat kein Fenster geöffnet" }
+          # Harter Absturz der ersten Grafikausgabe: der Wächter muss auf OpenGL umschalten
+          Remove-Item $log -ErrorAction SilentlyContinue
+          $env:TACITA_TEST_ABSTURZ = "wgpu"
+          Start-Process "$app\Tacita.exe"
+          Start-Sleep -Seconds 20
+          Remove-Item Env:TACITA_TEST_ABSTURZ
+          Get-Process Tacita -ErrorAction SilentlyContinue | Stop-Process -Force
+          Get-Process python -ErrorAction SilentlyContinue | Stop-Process -Force
+          $text = if (Test-Path $log) { Get-Content $log -Raw } else { "(kein Protokoll)" }
+          Write-Host "Absturz-Protokoll:`n$text"
+          if ($text -notmatch "starte Fenster mit glow") { throw "Wächter hat nach dem Absturz nicht umgeschaltet" }
           $env:TACITA_TESSERACT = "$app\tesseract\tesseract.exe"
           $ws = Join-Path $env:RUNNER_TEMP "tacita-test"
           & "$app\engine\python.exe" -I -m tacita.cli einrichten $ws

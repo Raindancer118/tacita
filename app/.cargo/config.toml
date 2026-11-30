@@ -1,0 +1,4 @@
+# Visual-C++-Laufzeit fest in die Exe: frische Windows-Rechner haben VCRUNTIME140.dll oft nicht, dann startete
+# Tacita dort ohne jede Meldung gar nicht (die GitHub-Testrechner haben sie immer, dort fiel es nicht auf).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

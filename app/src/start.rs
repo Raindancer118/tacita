@@ -27,7 +27,7 @@ pub fn log(msg: &str) {
 }
 
 pub fn wants_glow() -> bool {
-    std::env::var(ENV).is_ok_and(|v| v == "glow")
+    std::env::var(ENV).is_ok_and(|v| v == "glow") || std::env::var(FENSTER).is_ok_and(|v| v == "glow")
 }
 
 /// Ein zweiter Versuch mit OpenGL im eigenen Prozess. Gibt false zurück, wenn das schon der zweite Versuch war.
@@ -48,6 +48,9 @@ pub fn retry_with_glow(reason: &str) -> bool {
 /// Fehlermeldung für den Menschen, damit ein gescheiterter Start nie still bleibt.
 pub fn show_error(text: &str) {
     log(&format!("Fehlermeldung: {text}"));
+    if std::env::var("TACITA_KEINE_MELDUNG").is_ok() {
+        return; // Selbsttest: ein Dialog würde ihn endlos blockieren
+    }
     let body = format!("{text}\n\nDetails stehen in {}", log_path().display());
     let _ = rfd::MessageDialog::new()
         .set_title("Tacita konnte nicht starten")
@@ -56,14 +59,65 @@ pub fn show_error(text: &str) {
         .show();
 }
 
-/// Absturz (panic): erst Rückfall versuchen, sonst Meldung zeigen.
+/// Als Fenster-Prozess unter einem Wächter gestartet? Dann meldet der Wächter Fehler, nicht das Fenster.
+pub const FENSTER: &str = "TACITA_FENSTER";
+pub const MARKE: &str = "TACITA_MARKE";
+
+pub fn is_window_process() -> bool {
+    std::env::var(FENSTER).is_ok()
+}
+
+/// Absturz (panic): im Fenster-Prozess nur protokollieren und beenden, der Wächter reagiert.
 pub fn install_panic_hook() {
     std::panic::set_hook(Box::new(|info| {
         let msg = format!("Absturz: {info}");
         log(&msg);
-        if !retry_with_glow(&msg) {
+        if !is_window_process() {
             show_error(&msg);
         }
-        std::process::exit(1);
+        std::process::exit(3);
     }));
+}
+
+/// Wächter: startet das Fenster als eigenen Prozess und beobachtet ihn. Stirbt er, bevor ein Fenster offen ist,
+/// egal wie hart (fehlende DLL, Absturz im Grafiktreiber), folgt ein zweiter Versuch mit OpenGL, danach eine
+/// Fehlermeldung. Ein Absturz im Treiber reißt nur den Fenster-Prozess mit, der Wächter kann noch reden.
+pub fn guard() -> i32 {
+    let exe = match std::env::current_exe() {
+        Ok(e) => e,
+        Err(e) => {
+            show_error(&format!("Programmpfad unbekannt: {e}"));
+            return 1;
+        }
+    };
+    let marker = log_path().with_file_name(format!("fenster-{}.ok", std::process::id()));
+    let mut reasons = vec![];
+    for renderer in ["wgpu", "glow"] {
+        let _ = std::fs::remove_file(&marker);
+        log(&format!("Wächter: starte Fenster mit {renderer}"));
+        let status = std::process::Command::new(&exe).env(FENSTER, renderer).env(MARKE, &marker).status();
+        let opened = marker.exists();
+        let _ = std::fs::remove_file(&marker);
+        match status {
+            Ok(s) if s.success() => return 0,
+            Ok(s) if opened => {
+                log(&format!("Wächter: Fenster ({renderer}) nach dem Öffnen beendet mit {s}"));
+                show_error(&format!("Tacita wurde unerwartet beendet ({s})."));
+                return 1;
+            }
+            Ok(s) => reasons.push(format!("{renderer}: beendet mit {s}")),
+            Err(e) => reasons.push(format!("{renderer}: {e}")),
+        }
+        log(&format!("Wächter: kein Fenster mit {renderer} ({})", reasons.last().unwrap()));
+    }
+    show_error(&format!("Tacita konnte kein Fenster öffnen. {}", reasons.join("; ")));
+    1
+}
+
+/// Im Fenster-Prozess: Fenster ist offen, der Wächter darf nicht mehr auf andere Grafik umschalten.
+pub fn mark_window_open() {
+    log("Fenster geöffnet");
+    if let Ok(path) = std::env::var(MARKE) {
+        let _ = std::fs::write(path, b"ok");
+    }
 }
