@@ -77,10 +77,14 @@ jobs:
           $text = Get-Content "$ws\Ausgang\brief.txt" -Raw
           if ($text -notmatch "Diabetes" -or $text -notmatch "\[PATIENT|\[PERSON") { throw "Ergebnis unplausibel: $text" }
           # Update über die bestehende Installation, so wie die App es auslöst (/UPDATE=1 startet Tacita neu)
-          Start-Process -Wait $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", "/UPDATE=1"
-          if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw "Update-Installation fehlgeschlagen" }
-          Start-Sleep -Seconds 3
-          Get-Process Tacita -ErrorAction SilentlyContinue | Stop-Process -Force
+          # Nur auf den Installer warten: -Wait würde auch auf das danach neu gestartete Tacita warten
+          $p = Start-Process -PassThru $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", "/UPDATE=1"
+          if (-not $p.WaitForExit(600000)) { throw "Update-Installation hängt" }
+          if ($p.ExitCode -ne 0) { throw "Update-Installation fehlgeschlagen ($($p.ExitCode))" }
+          Start-Sleep -Seconds 5
+          $restarted = Get-Process Tacita -ErrorAction SilentlyContinue
+          if (-not $restarted) { Write-Warning "Tacita wurde nach dem Update nicht neu gestartet (auf CI-Rechnern ohne Desktop möglich)" }
+          $restarted | Stop-Process -Force
           Get-Process python -ErrorAction SilentlyContinue | Stop-Process -Force
           if (-not (Test-Path "$app\Tacita.exe")) { throw "App fehlt nach dem Update" }
           Start-Process -Wait "$app\unins000.exe" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES"
