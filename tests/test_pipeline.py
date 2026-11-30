@@ -415,25 +415,43 @@ def test_birthdate_can_be_kept(workspace):
 
 @pytest.mark.parametrize("make", ["digital", "scan"])
 def test_partial_birthdate_and_phone_end_to_end(workspace, make):
-    """Nur der Tag des Geburtsdatums und die Telefonnummer ohne Vorwahl werden geschwärzt, im Text und im Bild."""
-    from tacita.config import set_option
-    from tacita.ocr import ocr_pixmap
+    """Nur der Tag des Geburtsdatums und die Telefonnummer ohne Vorwahl werden geschwärzt, im Text und im Bild.
+    Das Bild wird an den bekannten Wortpositionen geprüft, nicht per Texterkennung (die liest je nach
+    Tesseract-Version 0421 als 0427)."""
+    import hashlib
+
+    from tacita.config import load_settings, set_option
+    from tacita.pipeline import load_pages
     set_option(workspace, "geburtsdatum", "tag")
     set_option(workspace, "telefon", "vorwahl")
-    (make_digital if make == "digital" else make_scan)(workspace / "Eingang" / "brief.pdf", ARZTBRIEF)
+    src = (make_digital if make == "digital" else make_scan)(workspace / "Eingang" / "brief.pdf", ARZTBRIEF)
     run(workspace)
     text = (workspace / "Ausgang" / "brief.txt").read_text(encoding="utf-8")
     assert "TT.06.1957" in text, text
     assert "14.06.1957" not in text and "555 12-34" not in text
     assert "0421" in text, "Vorwahl bleibt"
-    doc = pymupdf.open(workspace / "Ausgang" / "brief.pdf")
-    seen = " ".join(w.text for w in ocr_pixmap(doc[0].get_pixmap(dpi=300), "deu", 300))
-    # Die Texterkennung liest den Balken direkt vor der 0 gern als Buchstaben mit ("EED6.1957"), deshalb nur:
-    # Jahr und Vorwahl sichtbar, Tag und Rufnummer nicht
-    assert "1957" in seen, seen
-    if make == "digital":  # im zweimal gescannten Brief liest die Prüf-OCR die letzte Zeile nicht zuverlässig
-        assert "0421" in seen, seen
-    assert "14.06" not in seen and "14." not in seen and "555" not in seen and "12-34" not in seen, seen
+    s = load_settings(workspace)
+    page = load_pages(s, hashlib.sha256(src.read_bytes()).hexdigest())[0]
+    words = page.streams[page.text_stream()]
+    pix = pymupdf.open(workspace / "Ausgang" / "brief.pdf")[0].get_pixmap(dpi=100, colorspace=pymupdf.csGRAY)
+    k = 100 / 72
+
+    def dark(x0, y0, x1, y1):
+        """Anteil dunkler Pixel im Rechteck (Seitenpunkte)."""
+        xs, ys = range(int(x0 * k) + 1, int(x1 * k) - 1), range(int(y0 * k) + 1, int(y1 * k) - 1)
+        vals = [pix.pixel(x, y)[0] for x in xs for y in ys]
+        return sum(v < 80 for v in vals) / max(1, len(vals))
+
+    def word(pred):
+        return next(w for w in words if pred(w.text))
+    birth = word(lambda t: "1957" in t)
+    wd = birth.x1 - birth.x0
+    assert dark(birth.x0, birth.y0, birth.x0 + wd * 0.2, birth.y1) > 0.9, "Tag schwarz"
+    assert dark(birth.x0 + wd * 0.6, birth.y0, birth.x1, birth.y1) < 0.5, "Jahr bleibt lesbar"
+    area = word(lambda t: t == "0421")
+    assert dark(area.x0, area.y0, area.x1, area.y1) < 0.5, "Vorwahl bleibt lesbar"
+    rest = word(lambda t: t == "555")
+    assert dark(rest.x0, rest.y0, rest.x1, rest.y1) > 0.9, "Rufnummer schwarz"
 
 
 def test_mode_from_cautious_to_aggressive(workspace):

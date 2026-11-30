@@ -157,3 +157,11 @@ def test_birthdates_with_birth_name_and_more_streets(text, value, category):
 ])
 def test_more_id_labels(text, value):
     assert (value, "KENNUMMER") in found(text)
+
+
+@pytest.mark.parametrize("text", ["geb. 06.1957", "seit 06.2019 in Behandlung", "Erstdiagnose 3.2021"])
+def test_month_and_year_is_a_date_not_an_id(text):
+    """Bleibt beim teilweise geschwärzten Geburtsdatum »06.1957« stehen, darf die Gegenprüfung das nicht als
+    Kennnummer nachschwärzen. Monat.Jahr ist auch sonst ein Datum, keine Nummer."""
+    from tacita.patterns import find_patterns
+    assert not [m for m in find_patterns(text) if m.category in ("KENNUMMER", "NUMMER")]

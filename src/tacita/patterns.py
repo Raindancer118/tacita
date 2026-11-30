@@ -103,6 +103,8 @@ def find_patterns(text: str) -> list[Span]:
                     continue
             if category == "TELEFON" and not _plausible_phone(value):
                 continue
+            if category in ("NUMMER", "KENNUMMER") and _MONAT_JAHR.fullmatch(value.strip()):
+                continue  # "06.1957", "3.2021": Monat und Jahr, keine Nummer
             if category == "NUMMER":
                 if not _TAUSENDER.fullmatch(value):
                     spans.append(Span(start, end, "KENNUMMER", 0.9))
@@ -112,6 +114,7 @@ def find_patterns(text: str) -> list[Span]:
     return _dedupe(spans)
 
 
+_MONAT_JAHR = re.compile(r"(?:0?[1-9]|1[0-2])[./](?:19|20)\d{2}")
 _PLZ_ZEILE = re.compile(r"^(?:(?:D|A|CH)-)?\d{4,5}\s[A-ZÄÖÜ]", re.M)
 
 
