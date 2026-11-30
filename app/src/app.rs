@@ -1069,8 +1069,37 @@ impl TacitaApp {
 
         ui.add_space(32.0);
         section(ui, p, "Was geschwärzt wird");
-        ui.label(RichText::new("Namen, Adressen, Kontaktdaten, Kennnummern und Geburtsdaten werden immer geschwärzt. \
-            Änderungen gelten ab dem nächsten Lauf.").font(sans(14.0)).color(p.text3));
+        ui.label(RichText::new("Änderungen gelten ab dem nächsten Lauf. Begriffe unter »Immer schwärzen« werden \
+            unabhängig davon immer geschwärzt.").font(sans(14.0)).color(p.text3));
+        setting_row(ui, p, "Modus",
+                    "Wie bereitwillig unsichere KI-Funde geschwärzt werden. Aggressiv übersieht am wenigsten, \
+                     schwärzt aber auch mehr, was eigentlich stehen bleiben dürfte", |ui| {
+            self.choice(ui, p, "modus", &[("zurueckhaltend", "Zurückhaltend"), ("normal", "Normal"),
+                                          ("aggressiv", "Aggressiv")]);
+        });
+        setting_row(ui, p, "Namen von Personen", "Patienten, Angehörige, Ärztinnen und Ärzte, Personal", |ui| {
+            self.choice(ui, p, "schwaerzen.personen", &[("true", "Schwärzen"), ("false", "Behalten")]);
+        });
+        setting_row(ui, p, "Adressen und Orte", "Straßen, Postleitzahlen, Städte", |ui| {
+            self.choice(ui, p, "schwaerzen.adressen", &[("true", "Schwärzen"), ("false", "Behalten")]);
+        });
+        setting_row(ui, p, "Kontaktdaten", "Telefon, Fax, E-Mail und Internetadressen", |ui| {
+            self.choice(ui, p, "schwaerzen.kontakt", &[("true", "Schwärzen"), ("false", "Behalten")]);
+        });
+        if self.option_str("schwaerzen.kontakt") != "false" {
+            setting_row(ui, p, "Telefonnummern", "Mit sichtbarer Vorwahl bleibt erkennbar, aus welcher Gegend sie stammt",
+                        |ui| {
+                self.choice(ui, p, "telefon", &[("ganz", "Ganz"), ("vorwahl", "Vorwahl behalten")]);
+            });
+        }
+        setting_row(ui, p, "Kennnummern", "Versicherten-, Patienten-, Fall- und Rechnungsnummern, Bankverbindungen", |ui| {
+            self.choice(ui, p, "schwaerzen.nummern", &[("true", "Schwärzen"), ("false", "Behalten")]);
+        });
+        setting_row(ui, p, "Geburtsdatum",
+                    "Nur den Tag zu schwärzen lässt das Alter ablesbar, etwa TT.06.1957", |ui| {
+            self.choice(ui, p, "geburtsdatum", &[("ganz", "Ganz"), ("tag", "Nur Tag"), ("tag_monat", "Tag und Monat"),
+                                                 ("aus", "Behalten")]);
+        });
         setting_row(ui, p, "Datumsangaben", "Behandlungs- und Befunddaten. Für die KI oft wichtig, um Verläufe zu verstehen", |ui| {
             self.choice(ui, p, "datumsangaben", &[("schwaerzen", "Schwärzen"), ("behalten", "Behalten")]);
         });

@@ -163,12 +163,12 @@ fn navigation_and_stop() {
 
 #[test]
 fn settings_change_theme_and_options() {
-    let mut h = harness_sized(app(Page::Einstellungen, true), 2200.0);
+    let mut h = harness_sized(app(Page::Einstellungen, true), 3000.0);
     save(&mut h, "einstellungen-ganz");
     h.get_by_label("Hell").click();
     h.run_steps(3);
     assert!(!h.state().dark, "Hell ist sofort aktiv");
-    h.get_all_by_label("Schwärzen").next().unwrap().click();
+    h.get_all_by_label("Schwärzen").nth(4).unwrap().click(); // nach Personen, Adressen, Kontakt, Nummern
     h.run_steps(2);
     assert!(h.state().outbox.iter().any(|c| c["cmd"] == "set_option" && c["key"] == "datumsangaben"
         && c["value"] == "schwaerzen"), "{:?}", h.state().outbox);
@@ -365,4 +365,21 @@ fn finished_parallel_phase_disappears() {
     let h = harness(a);
     assert!(h.query_by_label("KI-Erkennung").is_none(), "fertige KI-Zeile ist weg");
     assert!(h.query_by_label_contains("7 von 15").is_some());
+}
+
+
+#[test]
+fn every_kind_of_data_and_the_mode_can_be_chosen() {
+    let mut h = harness_sized(app(Page::Einstellungen, true), 2800.0);
+    save(&mut h, "einstellungen-schwaerzen");
+    h.get_by_label("Nur Tag").click();
+    h.run_steps(2);
+    h.get_by_label("Vorwahl behalten").click();
+    h.run_steps(2);
+    h.get_by_label("Aggressiv").click();
+    h.run_steps(2);
+    let sent = &h.state().outbox;
+    for (key, value) in [("geburtsdatum", "tag"), ("telefon", "vorwahl"), ("modus", "aggressiv")] {
+        assert!(sent.iter().any(|c| c["key"] == key && c["value"] == value), "{key}: {sent:?}");
+    }
 }
