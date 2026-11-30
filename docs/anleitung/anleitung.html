@@ -43,7 +43,7 @@
 
 <header>
   <div class="mark"><div class="bar"></div><h1>Tacita</h1></div>
-  <div class="meta">Kurzanleitung · Version 0.4.0<br>Schwärzt medizinische Dokumente auf diesem Rechner</div>
+  <div class="meta">Kurzanleitung · Version 0.5.0<br>Schwärzt medizinische Dokumente auf diesem Rechner</div>
 </header>
 
 <p class="lead">Tacita entfernt Namen, Adressen, Telefonnummern, Kennnummern, Geburtsdaten und sehr seltene
@@ -51,7 +51,7 @@ Erkrankungen aus Ihren Dokumenten, damit Sie die Inhalte mit KI-Systemen verwend
 Rechner, kein Dokument verlässt ihn.</p>
 
 <ol class="steps">
-  <li data-n="1"><div><h2>Installieren</h2><p>Starten Sie <span class="path">Tacita-Setup-0.4.0.exe</span>. Windows warnt „Der Computer wurde durch Windows geschützt“, weil das Programm noch keine Signatur hat. Klicken Sie auf <span class="k">Weitere Informationen</span> und dann <span class="k">Trotzdem ausführen</span>. Administratorrechte sind nicht nötig.</p></div></li>
+  <li data-n="1"><div><h2>Installieren</h2><p>Starten Sie <span class="path">Tacita-Setup-0.5.0.exe</span>. Windows warnt „Der Computer wurde durch Windows geschützt“, weil das Programm noch keine Signatur hat. Klicken Sie auf <span class="k">Weitere Informationen</span> und dann <span class="k">Trotzdem ausführen</span>. Administratorrechte sind nicht nötig.</p></div></li>
   <li data-n="2"><div><div class="row"><div><h2>Einmal einrichten</h2><p>Öffnen Sie Tacita über das Startmenü und klicken Sie auf <span class="k">KI-Modelle laden</span> (etwa 1,6 GB). Nur dafür braucht Tacita einmal das Internet, danach arbeitet es offline.</p></div><figure><img src="a-einrichten.png" alt=""></figure></div></div></li>
   <li data-n="3"><div><h2>Dokumente hineinlegen</h2><p>Kopieren Sie Ihre Dokumente in <span class="path">Dokumente\Tacita\Eingang</span>, gern mit Unterordnern. PDF, Scans und Fotos (JPG, PNG, TIFF) gehen. Den Ordner öffnet auch das Zahnrad unten links → <span class="k">Im Explorer öffnen</span>.</p></div></li>
   <li data-n="4"><div><div class="row"><div><h2>Schwärzen starten</h2><p>Klicken Sie oben rechts auf <span class="k">Schwärzen starten</span>. Tacita zeigt live, welches Dokument es gerade liest und was es schwärzt. Anhalten ist jederzeit möglich, ein neuer Start macht dort weiter.</p></div><figure><img src="b-live.png" alt=""><figcaption>Rechts stehen die Platzhalter, die im Dokument stehen werden.</figcaption></figure></div></div></li>
@@ -61,7 +61,7 @@ Rechner, kein Dokument verlässt ihn.</p>
 <ol class="steps">
   <li data-n="5"><div><h2>Ergebnisse abholen</h2><p>Die geschwärzten Dokumente liegen in <span class="path">Dokumente\Tacita\Ausgang</span>, in derselben Ordnerstruktur, jeweils als PDF und als Text. Namen in Dateinamen werden ebenfalls entfernt.</p></div></li>
   <li data-n="6"><div><div class="row"><div><h2>Rückfragen beantworten</h2><p>Was die KI nicht sicher einordnen konnte, ist vorsorglich geschwärzt und steht unter <span class="k">Rückfragen</span>. Eine Antwort gilt für alle Dokumente. Danach <span class="k">Antworten anwenden</span> klicken, nur betroffene Dokumente werden neu geschrieben.</p></div><figure><img src="c-rueckfragen.png" alt=""></figure></div></div></li>
-  <li data-n="7"><div><div class="row"><div><h2>Prüfliste ansehen</h2><p>Dokumente, die Tacita nicht vollständig lesen konnte (Handschrift, schlechte Scans), stehen in der <span class="k">Prüfliste</span>. Diese bitte vor der Weitergabe selbst ansehen.</p></div><figure><img src="d-pruefliste.png" alt=""></figure></div></div></li>
+  <li data-n="7"><div><div class="row"><div><h2>Prüfliste ansehen</h2><p>Dokumente, die Tacita nicht vollständig lesen konnte (Handschrift, schlechte Scans), stehen in der <span class="k">Prüfliste</span>. Diese bitte vor der Weitergabe selbst ansehen. Mit <span class="k">Bearbeiten</span> lässt sich jedes Dokument korrigieren: Klick auf einen Balken gibt die Stelle frei, mit der Maus über eine Stelle ziehen schwärzt sie zusätzlich.</p></div><figure><img src="d-pruefliste.png" alt=""></figure></div></div></li>
 </ol>
 
 <div class="two">
@@ -74,6 +74,7 @@ Rechner, kein Dokument verlässt ihn.</p>
       Begriffe → Immer schwärzen eintragen. Fachwörter, die stehen bleiben sollen, unter Nie schwärzen.</li>
       <li><span class="k">Diagnosen bleiben:</span> Gängige Diagnosen und Fachrichtungen werden nicht
       geschwärzt. Nur sehr seltene Erkrankungen gelten als Identifikationsmerkmal.</li>
+      <li><span class="k">Was geschwärzt wird</span> (Zahnrad): jede Art einzeln, Geburtsdatum auch nur der Tag, Telefon ohne Vorwahl, Modus von zurückhaltend bis aggressiv.</li>
       <li><span class="k">Zweiter Lauf:</span> geht schnell, schon gelesene Dokumente werden nicht noch einmal
       erkannt.</li>
     </ul>
@@ -87,6 +88,7 @@ Rechner, kein Dokument verlässt ihn.</p>
       <li><span class="k">KI auf der Grafikkarte:</span> mit einer NVIDIA-Karte per Klick, etwa viermal schneller.</li>
       <li><span class="k">Turbo</span> (oben neben dem Startknopf): nutzt alles für Tempo und findet etwas weniger.
       Ausschalten stellt die eigenen Einstellungen wieder her.</li>
+      <li><span class="k">Updates</span> kommen von selbst: Tacita lädt neue Versionen im Hintergrund und installiert sie beim nächsten Start.</li>
     </ul>
   </div>
 </div>
