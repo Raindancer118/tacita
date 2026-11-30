@@ -491,5 +491,13 @@ def test_check_misreading_the_kept_year_does_not_black_it_out(workspace, monkeyp
         return [Word("B06.1957", w.x0, w.y0, w.x1, w.y1, w.conf, w.line) if "1957" in w.text else w
                 for w in real(pix, lang, dpi, binary)]
     monkeypatch.setattr(output, "ocr_pixmap", misread)
+    seen = []
+    real_check = output.leak_check
+
+    def spy(words, matcher, categories):
+        hits = real_check(words, matcher, categories)
+        seen.extend((words[i].text, round(words[i].x0), round(words[i].x1)) for i in hits)
+        return hits
+    monkeypatch.setattr(output, "leak_check", spy)
     result = run(workspace)
-    assert result.documents[0].healed == 0, "nichts nachgeschwärzt"
+    assert result.documents[0].healed == 0, f"nachgeschwärzt wurde: {seen}"
