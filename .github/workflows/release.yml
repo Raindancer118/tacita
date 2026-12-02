@@ -33,6 +33,17 @@ jobs:
           if (-not (Test-Path "$d/engine/python.exe")) { Get-ChildItem -Recurse -Depth 2 build/py, "$d/engine" | Out-String | Write-Host; throw "python.exe fehlt" }
           $wheel = (Get-ChildItem dist/wheel -Filter "*.whl" | Select-Object -First 1).FullName
           uv pip install --python "$d/engine/python.exe" --break-system-packages "tacita[ner] @ $wheel"
+          # Visual-C++-Laufzeit neben python.exe: pymupdf, torch und onnxruntime brauchen msvcp140*.dll,
+          # die auf frischen Rechnern fehlt (der Runner hat sie in System32, deshalb fiel es hier nie auf)
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $redist = Get-ChildItem "$vs\VC\Redist\MSVC" -Directory | Where-Object Name -match '^\d+\.\d+\.\d+$' |
+            Sort-Object { [version]$_.Name } | Select-Object -Last 1
+          if (-not $redist) { throw "VC-Redist nicht gefunden unter $vs" }
+          Get-ChildItem "$($redist.FullName)\x64" -Directory | Where-Object Name -match '^Microsoft\.VC\d+\.(CRT|OpenMP)$' |
+            ForEach-Object { Copy-Item "$($_.FullName)\*.dll" "$d/engine" -Force }
+          Get-ChildItem "$d/engine" -Filter *.dll | ForEach-Object Name
+          & "$d/engine/python.exe" -I scripts/check_runtime_dlls.py "$d/engine"
+          if ($LASTEXITCODE -ne 0) { throw "Engine bringt nicht alle Laufzeit-DLLs mit" }
           & "$d/engine/python.exe" -I -m tacita.cli --version
       - name: Texterkennung beilegen
         shell: pwsh
@@ -69,7 +80,8 @@ jobs:
           # Ohne Visual-C++-Laufzeit muss alles starten (fehlt auf frischen Rechnern, hier ist sie immer da)
           if (Select-String -Path "$app\Tacita.exe" -Pattern "VCRUNTIME140" -SimpleMatch -Quiet) {
             throw "Tacita.exe braucht VCRUNTIME140.dll" }
-          if (-not (Test-Path "$app\engine\vcruntime140.dll")) { throw "Engine ohne vcruntime140.dll" }
+          & "$app\engine\python.exe" -I scripts/check_runtime_dlls.py "$app\engine"
+          if ($LASTEXITCODE -ne 0) { throw "Installierte Engine ohne alle Laufzeit-DLLs" }
           $env:TACITA_KEINE_MELDUNG = "1"
           # Das Fenster muss wirklich aufgehen (bei einem Nutzer passierte beim Start »gar nichts«)
           $log = "$env:LOCALAPPDATA\Tacita\tacita.log"
