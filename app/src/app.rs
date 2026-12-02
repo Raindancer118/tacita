@@ -527,7 +527,12 @@ impl TacitaApp {
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(3.0, 20.0), Sense::hover());
                     ui.painter().rect_filled(r, CornerRadius::ZERO, p.err);
-                    ui.label(RichText::new(msg).color(p.text1));
+                    // Platz für den Knopf rechts lassen, sonst bricht ein langer Text nicht um und läuft aus dem Fenster
+                    let text_w = (ui.available_width() - 170.0).max(120.0);
+                    ui.scope(|ui| {
+                        ui.set_max_width(text_w);
+                        ui.add(egui::Label::new(RichText::new(msg).color(p.text1)).wrap());
+                    });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if secondary(ui, p, "Erneut verbinden").clicked() {
                             let ctx = ui.ctx().clone();

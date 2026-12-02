@@ -422,7 +422,7 @@ impl Model {
                     self.download_progress.insert(model.clone(), (erledigt, gesamt, was));
                 }
                 if status == "fehler" {
-                    self.error = Some(format!("Download von {model} fehlgeschlagen: {message}"));
+                    self.error = Some(format!("Download von {model} fehlgeschlagen: {}", error_line(&message)));
                 }
                 self.downloads.insert(model, status);
             }
@@ -727,4 +727,10 @@ mod tests {
         assert_eq!(clock(5.0), "0:05");
         assert_eq!(duration_label(7800.0), "etwa 2 Std. 10 Min.");
     }
+}
+
+/// Die eigentliche Fehlerzeile aus einer Python-Ausgabe: die letzte nicht leere Zeile unter dem Traceback.
+pub fn error_line(text: &str) -> String {
+    let line = text.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("");
+    line.chars().take(300).collect()
 }

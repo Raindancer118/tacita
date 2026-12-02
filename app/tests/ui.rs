@@ -433,3 +433,19 @@ fn settings_sections_fold_with_a_summary() {
     h.run_steps(2);
     assert!(h.query_by_label("Namen von Personen").is_some(), "aufgeklappt");
 }
+
+#[test]
+fn long_download_error_stays_inside_the_window() {
+    // So kam es in der Win11-VM an: Traceback-Ende mit langen Pfaden, Banner lief rechts aus dem Fenster
+    let mut a = idle_app(true);
+    a.feed(ev(r#"{"event":"download","model":"LukasKunhardt/german-clinical-deid-base","status":"fehler",
+        "message":"Data\\Local\\Programs\\Tacita\\engine\\Lib\\site-packages\\tacita\\ner.py\", line 100, in download\n    GLiNER.from_pretrained(model_name)\n  File \"C:\\Users\\tom\\AppData\\Local\\Programs\\Tacita\\engine\\Lib\\site-packages\\gliner\\model.py\", line 7257, in from_pretrained\n    raise FileNotFoundError(f\"No config file found in {model_dir}\")\nFileNotFoundError: No config file found in C:\\Users\\tom\\.cache\\huggingface\\hub\\models--LukasKunhardt--german-clinical-deid-base\\snapshots\\5b717ddf0123456789abcdef0123456789abcdef\n"}"#), 0.0);
+    let mut h = harness(a);
+    save(&mut h, "downloadfehler");
+    let shown = h.get_by_label_contains("Download von LukasKunhardt/german-clinical-deid-base fehlgeschlagen");
+    let text = shown.value().or_else(|| egui_kittest::kittest::NodeT::accesskit_node(&shown).label()).unwrap_or_default();
+    assert!(text.contains("FileNotFoundError: No config file found"), "{text}");
+    assert!(!text.contains("Traceback") && !text.contains("line 7257"), "nur die Fehlerzeile: {text}");
+    let right = shown.rect().max.x.max(h.get_by_label("Erneut verbinden").rect().max.x);
+    assert!(right <= 1440.0, "Banner endet bei x={right}, Fenster ist 1440 breit");
+}

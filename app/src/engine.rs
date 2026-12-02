@@ -87,9 +87,8 @@ fn last_error_line(path: &Path) -> Option<String> {
     // Die Engine ist zu diesem Zeitpunkt beendet oder gerade dabei, kurz warten, bis stderr geschrieben ist
     std::thread::sleep(std::time::Duration::from_millis(300));
     let bytes = std::fs::read(path).ok()?;
-    let text = String::from_utf8_lossy(&bytes[bytes.len().saturating_sub(4096)..]).into_owned();
-    let line = text.lines().map(str::trim).rfind(|l| !l.is_empty())?;
-    Some(line.chars().take(300).collect())
+    let line = crate::model::error_line(&String::from_utf8_lossy(&bytes[bytes.len().saturating_sub(4096)..]));
+    (!line.is_empty()).then_some(line)
 }
 
 /// Datei aus dem Installationsordner neben der Exe (vom Setup mitgeliefert).
