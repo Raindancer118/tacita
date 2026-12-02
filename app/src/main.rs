@@ -26,6 +26,7 @@ fn main() {
     };
     let result = eframe::run_native("Tacita", options, Box::new(|cc| {
         start::mark_window_open();
+        start::log(&graphics_info(cc));
         Ok(Box::new(TacitaApp::new(&cc.egui_ctx)))
     }));
     if let Err(e) = result {
@@ -37,4 +38,21 @@ fn main() {
         std::process::exit(2);
     }
     start::log("Beendet");
+}
+
+/// Welcher Grafikadapter wirklich rendert. Zeigt im Protokoll, ob Software-Rendering (WARP, llvmpipe) läuft.
+fn graphics_info(cc: &eframe::CreationContext) -> String {
+    if let Some(rs) = &cc.wgpu_render_state {
+        let i = rs.adapter.get_info();
+        return format!("Grafik: wgpu {:?} auf {} ({:?}, Treiber {} {})",
+                       i.backend, i.name, i.device_type, i.driver, i.driver_info);
+    }
+    if let Some(gl) = &cc.gl {
+        use eframe::glow::HasContext;
+        let (renderer, version) = unsafe {
+            (gl.get_parameter_string(eframe::glow::RENDERER), gl.get_parameter_string(eframe::glow::VERSION))
+        };
+        return format!("Grafik: OpenGL auf {renderer} ({version})");
+    }
+    "Grafik: unbekannt".into()
 }
