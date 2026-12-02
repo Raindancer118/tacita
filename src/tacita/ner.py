@@ -96,5 +96,11 @@ def ner_findings(model: NerModel, page: int, stream: str, text: str, offsets, th
 
 
 def download(model_name: str):
+    from .deid_model import STANDARD as DEID
+    if model_name == DEID:  # Token-Klassifikator, kein GLiNER-Modell (hat keine gliner_config.json)
+        from transformers import AutoModelForTokenClassification, AutoTokenizer
+        AutoTokenizer.from_pretrained(model_name)
+        AutoModelForTokenClassification.from_pretrained(model_name)
+        return
     from gliner import GLiNER
     GLiNER.from_pretrained(model_name)
