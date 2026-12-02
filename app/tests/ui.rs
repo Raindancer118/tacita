@@ -449,3 +449,12 @@ fn long_download_error_stays_inside_the_window() {
     let right = shown.rect().max.x.max(h.get_by_label("Erneut verbinden").rect().max.x);
     assert!(right <= 1440.0, "Banner endet bei x={right}, Fenster ist 1440 breit");
 }
+
+#[test]
+fn placeholders_from_the_engine_are_shown_with_single_brackets() {
+    // Die Engine schickt die Platzhalter so, wie sie im Text stehen: [ADRESSE_4]. Die App machte [[ADRESSE_4]] daraus.
+    use tacita_app::model::placeholder_text;
+    assert_eq!(placeholder_text("[ADRESSE_4]"), "[ADRESSE_4]");
+    assert_eq!(placeholder_text("ADRESSE_4"), "[ADRESSE_4]");
+    assert_eq!(placeholder_text("[GESCHWAERZT]"), "[GESCHWAERZT]");
+}

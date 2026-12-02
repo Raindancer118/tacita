@@ -957,7 +957,7 @@ impl TacitaApp {
         }
         for (label, n) in labels {
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
-            let text = if mode == Mode::Final { format!("[{label}]") } else { category_label(&label).to_string() };
+            let text = if mode == Mode::Final { crate::model::placeholder_text(&label) } else { category_label(&label).to_string() };
             ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, text, sans(13.0), p.text1);
             ui.painter().text(r.right_center(), egui::Align2::RIGHT_CENTER, format!("{n}×"), sans(13.0), p.text3);
         }

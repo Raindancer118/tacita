@@ -734,3 +734,8 @@ pub fn error_line(text: &str) -> String {
     let line = text.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("");
     line.chars().take(300).collect()
 }
+
+/// Platzhalter so, wie er im Text steht. Die Engine liefert ihn mit Klammern, ältere Vorschauen ohne.
+pub fn placeholder_text(label: &str) -> String {
+    format!("[{}]", label.trim_start_matches('[').trim_end_matches(']'))
+}
