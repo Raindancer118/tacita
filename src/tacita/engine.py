@@ -15,6 +15,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import traceback
 from pathlib import Path
 
@@ -307,6 +308,47 @@ def _detach_std_handles():
     kernel32.SetStdHandle(-11, msvcrt.get_osfhandle(sys.stderr.fileno()))  # STD_OUTPUT_HANDLE
 
 
+def _split_lines(chunks):
+    """Bytes-Stücke zu UTF-8-Zeilen. Die App schickt rohes UTF-8, egal welche Codepage Windows eingestellt hat."""
+    buf = b""
+    for chunk in chunks:
+        buf += chunk
+        *lines, buf = buf.split(b"\n")
+        for line in lines:
+            yield line.decode("utf-8", "replace") + "\n"
+    if buf:
+        yield buf.decode("utf-8", "replace")
+
+
+def _peek_chunks(fd: int):
+    """Windows: nur lesen, was schon in der Pipe liegt. Ein blockierendes ReadFile auf der stdin-Pipe sperrt das
+    Pipe-Objekt, dann hängt in anderen Threads das Laden von DLLs, deren C-Laufzeit beim Start die
+    Standard-Handles abfragt (numpy/OpenBLAS beim Laden des KI-Modells, in der Win11-VM endlos)."""
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+    peek = ctypes.windll.kernel32.PeekNamedPipe
+    peek.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p,
+                     ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
+    handle, avail = wintypes.HANDLE(msvcrt.get_osfhandle(fd)), wintypes.DWORD()
+    while peek(handle, None, 0, None, ctypes.byref(avail), None):  # scheitert, wenn die App die Pipe schließt
+        if avail.value:
+            yield os.read(fd, avail.value)
+        else:
+            time.sleep(0.02)
+
+
+def _stdin_lines():
+    fd = sys.stdin.fileno()
+    if os.name == "nt":
+        import ctypes
+        import msvcrt
+        if ctypes.windll.kernel32.GetFileType(msvcrt.get_osfhandle(fd)) == 3:  # FILE_TYPE_PIPE
+            yield from _split_lines(_peek_chunks(fd))
+            return
+    yield from _split_lines(iter(lambda: os.read(fd, 65536), b""))
+
+
 def main(argv=None):
     argv = argv if argv is not None else sys.argv[1:]
     ws = Path(argv[0] if argv else os.environ.get("TACITA_ORDNER", ".")).resolve()
@@ -323,7 +365,7 @@ def main(argv=None):
     engine = Engine(ws, proto)
     threading.Thread(target=engine.watch_inbox, args=(engine.inbox_signature(),), daemon=True).start()
     engine.emit({"event": "ready", "version": __version__, "workspace": str(ws)})
-    for line in sys.stdin:
+    for line in _stdin_lines():
         if not line.strip():
             continue
         try:

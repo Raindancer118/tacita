@@ -8,6 +8,8 @@ import threading
 import time
 from pathlib import Path
 
+import pytest
+
 from conftest import ARZTBRIEF, RECHNUNG, make_digital, make_scan
 
 
@@ -295,3 +297,50 @@ def test_language_model_servers_are_tracked_for_cleanup():
     from tacita import llm_runtime as rt
     assert hasattr(rt, "stop_all")
     rt.stop_all()  # ohne laufende Server: nichts passiert
+
+
+def test_umlauts_from_the_app_arrive_intact(workspace):
+    # Die App schickt rohes UTF-8 (serde_json maskiert nichts). Unter Windows las Python die stdin-Pipe mit der
+    # Systemcodepage, aus „Müßig“ wurde „MÃ¼ÃŸig“.
+    e = Engine(workspace)
+    try:
+        e.until("ready")
+        e.p.stdin.write(json.dumps({"cmd": "add_term", "text": "Jürgen Müßig"}, ensure_ascii=False) + "\n")
+        e.p.stdin.flush()
+        state = e.until("state")
+        assert "Jürgen Müßig" in [t["text"] for t in state["terms"]]
+    finally:
+        e.close()
+
+
+def test_stdin_lines_are_split_across_chunks():
+    from tacita.engine import _split_lines
+    chunks = [b'{"a": 1}\n{"b"', b': "\xc3\xbc"}\n', b"\n", b'{"c": 3}']
+    assert list(_split_lines(chunks)) == ['{"a": 1}\n', '{"b": "ü"}\n', "\n", '{"c": 3}']
+
+
+CHILD_LOADS_NUMPY = """
+import os, sys, threading
+from tacita.engine import _stdin_lines
+def load():
+    import numpy  # noqa: F401  (bringt OpenBLAS mit eigener C-Laufzeit mit)
+    print("geladen", flush=True)
+    os._exit(0)
+threading.Thread(target=load, daemon=True).start()
+for _ in _stdin_lines():
+    pass
+"""
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows serialisiert synchrone Zugriffe auf dieselbe Pipe")
+def test_reading_commands_does_not_block_dll_loads_in_other_threads():
+    # In der Win11-VM hing „KI-Modell wird geladen“ endlos: der Hauptthread las blockierend von der stdin-Pipe,
+    # der Lade-Thread kam beim Import von numpy nicht weiter.
+    p = subprocess.Popen([sys.executable, "-c", CHILD_LOADS_NUMPY], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         text=True)
+    out = []  # stdin bleibt offen wie bei der App, sonst endet die Leseschleife sofort
+    reader = threading.Thread(target=lambda: out.append(p.stdout.readline()), daemon=True)
+    reader.start()
+    reader.join(60)
+    p.kill()
+    assert out and out[0].strip() == "geladen", "numpy-Import hängt, solange die Engine auf Befehle wartet"
