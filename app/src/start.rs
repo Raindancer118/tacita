@@ -10,6 +10,9 @@ use std::path::PathBuf;
 pub const ENV: &str = "TACITA_RENDERER";
 
 pub fn log_path() -> PathBuf {
+    if let Some(dir) = std::env::var_os("TACITA_LOG_DIR") {
+        return PathBuf::from(dir).join("tacita.log");
+    }
     dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("Tacita").join("tacita.log")
 }
 

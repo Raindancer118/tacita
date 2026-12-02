@@ -20,7 +20,13 @@ impl Engine {
         args.push("engine".into());
         args.push(workspace.to_string_lossy().into_owned());
         let mut cmd = Command::new(&program);
-        cmd.args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        // stderr in eine Datei, nie in eine Pipe: eine ungelesene Pipe läuft voll und blockiert die Engine
+        let err_log = crate::start::log_path().with_file_name("engine.log");
+        let stderr = std::fs::create_dir_all(err_log.parent().unwrap())
+            .and_then(|_| std::fs::File::create(&err_log))
+            .map(Stdio::from)
+            .unwrap_or_else(|_| Stdio::null());
+        cmd.args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(stderr);
         if let Some(tess) = bundled("tesseract", if cfg!(windows) { "tesseract.exe" } else { "tesseract" }) {
             cmd.env("TACITA_TESSERACT", tess);
         }
@@ -45,7 +51,12 @@ impl Engine {
                 }
                 wake();
             }
-            let _ = tx.send(Event::Error { message: "Die Engine wurde beendet.".into() });
+            let mut message = "Die Engine wurde beendet.".to_string();
+            if let Some(reason) = last_error_line(&err_log) {
+                message = format!("{message} {reason}");
+            }
+            crate::start::log(&format!("{message} (Details in {})", err_log.display()));
+            let _ = tx.send(Event::Error { message });
             wake();
         });
         Ok(Engine { child, stdin, events: rx })
@@ -69,6 +80,16 @@ impl Drop for Engine {
         }
         let _ = self.child.kill();
     }
+}
+
+/// Letzte nicht leere Zeile aus dem stderr-Protokoll, bei Python der eigentliche Fehler unter dem Traceback.
+fn last_error_line(path: &Path) -> Option<String> {
+    // Die Engine ist zu diesem Zeitpunkt beendet oder gerade dabei, kurz warten, bis stderr geschrieben ist
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let bytes = std::fs::read(path).ok()?;
+    let text = String::from_utf8_lossy(&bytes[bytes.len().saturating_sub(4096)..]).into_owned();
+    let line = text.lines().map(str::trim).rfind(|l| !l.is_empty())?;
+    Some(line.chars().take(300).collect())
 }
 
 /// Datei aus dem Installationsordner neben der Exe (vom Setup mitgeliefert).
