@@ -97,6 +97,8 @@ pub struct TacitaApp {
     pub auto_update: bool,
     last_update_check: u64,
     pub update: std::sync::Arc<std::sync::Mutex<crate::updater::Status>>,
+    /// Von Hand angestoßene Suche, gilt auch bei abgeschalteter Automatik
+    pub update_requested: bool,
 }
 
 impl TacitaApp {
@@ -154,6 +156,7 @@ impl TacitaApp {
             auto_update: true,
             last_update_check: 0,
             update: Default::default(),
+            update_requested: false,
         }
     }
 
@@ -432,15 +435,23 @@ impl TacitaApp {
         }
     }
 
-    /// Einmal täglich im Hintergrund nach einem neuen Release fragen und es laden (nur echte App, nie in Tests).
+    fn update_busy(&self) -> bool {
+        matches!(*self.update.lock().unwrap(), crate::updater::Status::Checking
+                 | crate::updater::Status::Downloading(_) | crate::updater::Status::Ready { .. })
+    }
+
+    /// Einmal täglich oder auf Knopfdruck im Hintergrund nach einem neuen Release fragen und es laden (nur echte
+    /// App, nie in Tests).
     fn maybe_check_update(&mut self, ctx: &egui::Context) {
-        if !self.persist || !self.auto_update || unix_now() < self.last_update_check + 24 * 3600 {
+        if !self.persist {
             return;
         }
-        if matches!(*self.update.lock().unwrap(), crate::updater::Status::Checking
-                    | crate::updater::Status::Downloading(_) | crate::updater::Status::Ready { .. }) {
+        let daily = self.auto_update && unix_now() >= self.last_update_check + 24 * 3600;
+        if !(daily || self.update_requested) || self.update_busy() {
+            self.update_requested = false;
             return;
         }
+        self.update_requested = false;
         self.last_update_check = unix_now();
         self.save_config();
         let state = self.update.clone();
@@ -483,9 +494,12 @@ impl TacitaApp {
     fn update_banner(&mut self, ui: &mut Ui, p: &Palette) {
         let status = self.update.lock().unwrap().clone();
         let (text, action): (String, Option<&str>) = match &status {
-            crate::updater::Status::Ready { version, .. } =>
+            // Beim Start installiert nur die Automatik, eine Handsuche bei abgeschalteter Automatik nicht
+            crate::updater::Status::Ready { version, .. } if self.auto_update =>
                 (format!("Tacita {version} ist bereit. Ohne Klick wird beim nächsten Start aktualisiert."),
                  Some("Jetzt aktualisieren")),
+            crate::updater::Status::Ready { version, .. } =>
+                (format!("Tacita {version} ist bereit."), Some("Jetzt aktualisieren")),
             crate::updater::Status::Available { version } =>
                 (format!("Tacita {version} ist erschienen."), Some("Zur Download-Seite")),
             _ => return,
@@ -1395,11 +1409,12 @@ impl TacitaApp {
                 self.auto_update = v == "true";
                 self.save_config();
             }
-            ui.add_space(8.0);
-            if self.auto_update && link(ui, p, "Jetzt suchen").clicked() {
-                self.last_update_check = 0;
-            }
         });
+        ui.add_space(8.0);
+        let busy = self.update_busy();
+        if ui.add_enabled_ui(!busy, |ui| secondary(ui, p, "Nach Updates suchen")).inner.clicked() && !busy {
+            self.update_requested = true;
+        }
     }
 
     /// Einklappbarer Abschnitt: Überschrift mit Pfeil, zugeklappt rechts die Kurzfassung. Gibt zurück, ob offen.

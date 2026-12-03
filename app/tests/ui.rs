@@ -458,3 +458,37 @@ fn placeholders_from_the_engine_are_shown_with_single_brackets() {
     assert_eq!(placeholder_text("ADRESSE_4"), "[ADRESSE_4]");
     assert_eq!(placeholder_text("[GESCHWAERZT]"), "[GESCHWAERZT]");
 }
+
+#[test]
+fn update_search_button_works_even_with_auto_update_off() {
+    // Am Telefon: »Einstellungen, ganz unten, Nach Updates suchen« muss immer gehen, auch ohne Automatik
+    use tacita_app::updater::Status;
+    let mut a = app(Page::Einstellungen, true);
+    a.auto_update = false;
+    let mut h = harness_sized(a, 3600.0); // der Knopf steht ganz unten
+    h.get_by_label("Nach Updates suchen").click();
+    h.run_steps(2);
+    assert!(h.state().update_requested, "Klick fordert eine Suche an");
+
+    h.state_mut().update_requested = false;
+    *h.state().update.lock().unwrap() = Status::Downloading(0.4);
+    h.run_steps(2);
+    save(&mut h, "einstellungen-update-laedt");
+    let _ = h.get_by_label_contains("Lädt die neue Version (40 %)");
+    h.get_by_label("Nach Updates suchen").click();
+    h.run_steps(2);
+    assert!(!h.state().update_requested, "während des Downloads gesperrt");
+}
+
+#[test]
+fn ready_update_only_promises_the_next_start_when_automatic() {
+    use tacita_app::updater::Status;
+    for auto in [true, false] {
+        let mut a = idle_app(true);
+        a.auto_update = auto;
+        *a.update.lock().unwrap() = Status::Ready { version: "9.9.9".into(), path: "setup.exe".into() };
+        let h = harness(a);
+        let _ = h.get_by_label("Jetzt aktualisieren");
+        assert_eq!(h.query_by_label_contains("beim nächsten Start").is_some(), auto, "auto_update = {auto}");
+    }
+}
