@@ -9,11 +9,12 @@ dependencies = [
     "pyyaml>=6.0",
     "wordfreq>=3.1",
     "psutil>=5.9",
+    "pillow>=10",  # liest Bilder, die MuPDF wegen ihrer Größe ablehnt
 ]
 
 [project.optional-dependencies]
 ner = ["gliner>=0.2.13"]
-dev = ["pytest>=8", "pillow>=10", "numpy"]  # numpy: Windows-Test für das Lesen der stdin-Pipe
+dev = ["pytest>=8", "numpy"]  # numpy: Windows-Test für das Lesen der stdin-Pipe
 
 [project.scripts]
 tacita = "tacita.cli:main"

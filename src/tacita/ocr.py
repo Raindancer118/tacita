@@ -48,6 +48,21 @@ def tesseract_binary(configured: str | None = None) -> str:
                      "Linux: Paket 'tesseract' mit deutscher Sprache (tesseract-data-deu) installieren.")
 
 
+# Bilder ohne dpi-Angabe (Handyfotos) öffnet MuPDF mit 96 dpi als riesige Seite. Mit 300 dpi gerendert
+# wären das bei 48 MP über 400 Mio. Pixel, MuPDF bricht dann mit "Overly large image" ab. Mehr als
+# A3 bei 400 dpi bringt der OCR nichts.
+MAX_PIXELS = 30_000_000
+
+
+def render_dpi(rect: pymupdf.Rect, dpi: int) -> int:
+    """Gewünschte dpi, aber höchstens so viel, dass die Seite in MAX_PIXELS passt."""
+    area = abs(rect)
+    if not area:
+        return dpi
+    cap = int((MAX_PIXELS / area) ** 0.5 * 72)
+    return max(1, min(dpi, cap))
+
+
 def _run_tesseract(png: bytes, lang: str, dpi: int, binary: str | None) -> str:
     env = dict(os.environ, OMP_THREAD_LIMIT="1")
     flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
@@ -84,6 +99,7 @@ def ocr_page(page: pymupdf.Page, lang: str, dpi: int = 300, binary: str | None =
              first_rotation: int = 0) -> tuple[list[Word], int]:
     """OCR einer Seite in Seitenkoordinaten. Quer oder kopfüber eingescannte Seiten werden gedreht erkannt."""
     best_words, best_rot, best_q = None, 0, -1
+    dpi = render_dpi(page.rect, dpi)
     order = [first_rotation] + [r for r in (0, 90, 270, 180) if r != first_rotation]
     for n, rot in enumerate(order):
         mat = pymupdf.Matrix(dpi / 72, dpi / 72).prerotate(rot)

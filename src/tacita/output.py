@@ -9,7 +9,7 @@ import pymupdf
 
 from .detect import Finding, pattern_findings, stream_text
 from .document import PageData, open_document
-from .ocr import Word, ocr_pixmap
+from .ocr import Word, ocr_pixmap, render_dpi
 from .terms import TermMatcher
 
 PAD = 0.8  # Punkt: deckt Pixelkanten der Buchstaben ab, ohne in die Nachbarzeile zu ragen
@@ -100,10 +100,11 @@ def render_pdf(src: Path, dst: Path, boxes: list[Box], dpi: int, verify: bool, l
     keine versteckten Inhalte bleiben übrig. Mit verify wird das Bild erneut gelesen und Reste nachgeschwärzt."""
     result = RenderResult()
     out = pymupdf.open()
-    scale = dpi / 72
     extra: list[Box] = []
     with open_document(src) as doc:
         for page in doc:
+            page_dpi = render_dpi(page.rect, dpi)
+            scale = page_dpi / 72
             page_boxes = [b for b in boxes if b.page == page.number]
             # Quer eingescannte Seiten kommen aufrecht heraus, damit Bild-KIs sie direkt lesen können
             mat = pymupdf.Matrix(scale, scale).prerotate((rotations or {}).get(page.number, 0))
@@ -116,7 +117,7 @@ def render_pdf(src: Path, dst: Path, boxes: list[Box], dpi: int, verify: bool, l
                     pix.set_rect((b.rect * mat).normalize().irect & pix.irect, (0, 0, 0))
                 if not verify:
                     break
-                words = ocr_pixmap(pix, lang, dpi, tesseract)
+                words = ocr_pixmap(pix, lang, page_dpi, tesseract)
                 leaks = leak_check(words, matcher, categories)
                 # Vom Menschen freigegebene Stellen sind keine Reste
                 free = [b for b in (allowed or []) if b.page == page.number]
@@ -157,7 +158,7 @@ def _preview(page, mat, shift, pix, page_boxes: list[Box], preview_dir: Path) ->
     """Unschwärzte Seite klein als PNG plus Balken relativ zur Seite (0..1): die App zeichnet sie live darüber.
     Liegt im internen Ordner, nie im Ausgang."""
     preview_dir.mkdir(parents=True, exist_ok=True)
-    k = 150 / 72 / mat.a if mat.a else 1  # Vorschau mit etwa 150 dpi, die App zeigt die Seite groß
+    k = render_dpi(page.rect, 150) / 72 / mat.a if mat.a else 1  # Vorschau mit etwa 150 dpi, die App zeigt die Seite groß
     small = page.get_pixmap(matrix=mat * pymupdf.Matrix(k, k), alpha=False)
     path = preview_dir / f"{page.number}.png"
     small.save(path)

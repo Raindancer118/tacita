@@ -1,12 +1,14 @@
 """Liest PDFs und Bilder seitenweise: vorhandene Textebene und eigene OCR als getrennte Wortströme."""
 from __future__ import annotations
 
+import functools
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import pymupdf
 
-from .ocr import Word, ocr_page
+from .ocr import MAX_PIXELS, Word, ocr_page
 
 SUPPORTED = {".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".gif", ".webp"}
 ANALYSE_VERSION = 5
@@ -46,12 +48,87 @@ class PageData:
 
 
 def open_document(path: Path) -> pymupdf.Document:
+    if Path(path).suffix.lower() != ".pdf" and _image_pixels(path) > MAX_PIXELS:
+        return pymupdf.open("pdf", _image_pdf(*_stamp(path)))
     doc = pymupdf.open(path)
     if doc.needs_pass and not doc.authenticate(""):
         raise ValueError("Dokument ist passwortgeschützt")
     if not doc.is_pdf:
-        doc = pymupdf.open("pdf", doc.convert_to_pdf())
+        try:
+            doc = pymupdf.open("pdf", doc.convert_to_pdf())
+        except Exception:
+            # MuPDF lehnt Bilder ab etwa 500 MP schon beim Dekodieren ab (z. B. A4 mit 2400 dpi)
+            doc.close()
+            doc = pymupdf.open("pdf", _image_pdf(*_stamp(path)))
     return doc
+
+
+def _stamp(path: Path) -> tuple[str, int, int]:
+    st = os.stat(path)
+    return str(path), st.st_mtime_ns, st.st_size
+
+
+def _pillow():
+    from PIL import Image, ImageSequence
+
+    Image.MAX_IMAGE_PIXELS = None  # eigene Scans: die Warnung vor Dekompressionsbomben wäre ein Fehlalarm
+    return Image, ImageSequence
+
+
+def _image_pixels(path: Path) -> int:
+    """Größtes Bild der Datei laut Kopfdaten, ohne zu dekodieren. 0, wenn Pillow die Datei nicht kennt."""
+    Image, ImageSequence = _pillow()
+    try:
+        with Image.open(path) as img:
+            return max(f.width * f.height for f in ImageSequence.Iterator(img))
+    except Exception:
+        return 0
+
+
+@functools.lru_cache(maxsize=2)
+def _image_pdf(path: str, _mtime: int, _size: int) -> bytes:
+    """Bild über Pillow lesen, je Bild auf MAX_PIXELS verkleinern, mit unveränderter Seitengröße als PDF.
+    Mehr Pixel kann die OCR ohnehin nicht nutzen (render_dpi). Zwischengespeichert, weil Analyse,
+    Live-Ansicht und Ausgabe dieselbe Datei nacheinander öffnen und das Dekodieren teuer ist."""
+    Image, ImageSequence = _pillow()
+    out = pymupdf.open()
+    with Image.open(path) as img:
+        for frame in ImageSequence.Iterator(img):
+            dpi_x, dpi_y = (float(d) or 96.0 for d in frame.info.get("dpi") or (96, 96))  # 96 wie MuPDF
+            page = out.new_page(width=frame.width / dpi_x * 72, height=frame.height / dpi_y * 72)
+            im = frame
+            factor = (im.width * im.height / MAX_PIXELS) ** 0.5
+            if factor > 1 and img.format == "JPEG":  # dekodiert gleich verkleinert (1/2 bis 1/8), spart Speicher
+                im.draft(im.mode, (int(im.width / factor) + 1, int(im.height / factor) + 1))
+                factor = (im.width * im.height / MAX_PIXELS) ** 0.5
+            im = _eight_bit(im, Image)
+            if factor > 1:
+                im = im.resize((max(1, int(im.width / factor)), max(1, int(im.height / factor))),
+                               Image.Resampling.LANCZOS, reducing_gap=3.0)
+            if im.mode not in ("L", "RGB"):
+                im = im.convert("L" if im.mode == "1" else "RGB")
+            cs = pymupdf.csGRAY if im.mode == "L" else pymupdf.csRGB
+            page.insert_image(page.rect, pixmap=pymupdf.Pixmap(cs, im.width, im.height, im.tobytes(), 0))
+    data = out.tobytes(deflate=True)
+    out.close()
+    return data
+
+
+def _eight_bit(im, Image):
+    """1, L, RGB und CMYK bleiben, wie sie sind. 16-Bit-Scans werden auf ihren Wertebereich gestreckt (ein
+    convert("L") schneidet bei 255 ab, das Papier und hellgrauer Text wären gleich weiß). Transparentes kommt
+    auf weißes Papier statt auf Schwarz."""
+    if im.mode in ("1", "L", "RGB", "CMYK"):
+        return im
+    if im.mode.startswith("I") or im.mode == "F":
+        im = im.convert("I") if im.mode != "F" else im
+        lo, hi = im.getextrema()
+        span = (hi - lo) or 1
+        return im.point(lambda v: (v - lo) * 255 / span).convert("L")
+    im = im.convert("RGBA")
+    paper = Image.new("RGB", im.size, (255, 255, 255))
+    paper.paste(im, mask=im.getchannel("A"))
+    return paper
 
 
 def _image_coverage(page: pymupdf.Page) -> float:

@@ -11,6 +11,7 @@ import pymupdf
 
 from .detect import Finding
 from .document import PageData, open_document
+from .ocr import render_dpi
 
 DPI = 110  # die App zeigt die Seite höchstens ~980 px breit
 THUMB_WIDTH = 280  # Pixel, für die Miniaturen auf der Startseite (2x für scharfe Bildschirme)
@@ -42,7 +43,8 @@ def page_images(src: Path, pages: list[PageData], folder: Path) -> list[dict]:
     out = []
     with open_document(src) as doc:
         for p in pages:
-            mat = pymupdf.Matrix(DPI / 72, DPI / 72).prerotate(p.ocr_rotation)
+            z = render_dpi(doc[p.index].rect, DPI) / 72
+            mat = pymupdf.Matrix(z, z).prerotate(p.ocr_rotation)
             path = folder / f"live_{p.index}.png"
             if not path.exists():
                 doc[p.index].get_pixmap(matrix=mat, alpha=False).save(path)

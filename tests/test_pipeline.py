@@ -4,8 +4,9 @@ from pathlib import Path
 import pymupdf
 import pytest
 
+from conftest import _text_page as conftest_text_page
 from conftest import ARZTBRIEF, BLEIBT, GEHEIM, RECHNUNG, make_digital, make_photo, make_scan
-from tacita.ocr import ocr_pixmap
+from tacita.ocr import ocr_pixmap, render_dpi
 from tacita.pipeline import run
 
 
@@ -15,7 +16,8 @@ def visible_text(pdf: Path) -> str:
     parts = [str(doc.metadata)]
     for page in doc:
         parts.append(page.get_text())
-        words = ocr_pixmap(page.get_pixmap(dpi=300), "deu+eng", 300)
+        dpi = render_dpi(page.rect, 300)
+        words = ocr_pixmap(page.get_pixmap(dpi=dpi), "deu+eng", dpi)
         parts.append(" ".join(w.text for w in words))
     return "\n".join(parts)
 
@@ -503,8 +505,63 @@ def test_check_misreading_the_kept_year_does_not_black_it_out(workspace, monkeyp
     assert result.documents[0].healed == 0, f"nachgeschwärzt wurde: {seen}"
 
 
+def test_render_dpi_is_capped_for_huge_pages():
+    from tacita.ocr import MAX_PIXELS, render_dpi
+
+    a4 = pymupdf.Rect(0, 0, 595, 842)
+    assert render_dpi(a4, 300) == 300  # normale Seiten bleiben unverändert
+    foto = pymupdf.Rect(0, 0, 6000, 4500)  # 48-MP-Handyfoto ohne dpi-Angabe
+    dpi = render_dpi(foto, 300)
+    assert dpi < 300
+    assert (foto.width * dpi / 72) * (foto.height * dpi / 72) <= MAX_PIXELS
+
+
+def test_large_phone_photo_is_redacted(workspace: Path):
+    """Handyfotos ohne dpi-Angabe wurden als riesige Seite mit 300 dpi gerendert (MuPDF: Overly large image)."""
+    eingang = workspace / "Eingang"
+    src = pymupdf.open()
+    page = conftest_text_page(src, ARZTBRIEF)
+    page.get_pixmap(matrix=pymupdf.Matrix(8000 / 595, 8000 / 595), alpha=False).save(
+        eingang / "foto_gross.jpg", jpg_quality=80)
+    result = run(workspace)
+    doc = result.documents[0]
+    assert doc.status != "FEHLER", doc.reasons
+    out = workspace / "Ausgang" / f"{doc.out_relpath}.pdf"
+    assert_clean((workspace / "Ausgang" / f"{doc.out_relpath}.txt").read_text(encoding="utf-8"), "txt")
+    assert_clean(visible_text(out), "pdf")
+
+
+def test_images_mupdf_refuses_are_opened_scaled_down(tmp_path, monkeypatch):
+    """Scans mit z. B. 2400 dpi überschreiten MuPDFs Bildgrenze schon beim Öffnen. Dann liest Pillow das Bild,
+    verkleinert es und die Seite behält ihre echte Größe."""
+    from PIL import Image
+
+    from tacita import document
+    from tacita.document import analyse, open_document
+
+    src = make_scan(tmp_path / "x.pdf", ARZTBRIEF)
+    pix = pymupdf.open(src)[0].get_pixmap(dpi=200, alpha=False)
+    img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+    frames = [img, img.rotate(180)]
+    path = tmp_path / "scan.tif"
+    frames[0].save(path, dpi=(200, 200), save_all=True, append_images=frames[1:])
+
+    def refuse(*_a, **_k):
+        raise pymupdf.mupdf.FzErrorLimit(5, "Overly large image")
+    monkeypatch.setattr(pymupdf.Document, "convert_to_pdf", refuse)
+    monkeypatch.setattr(document, "MAX_PIXELS", 2_000_000)  # erzwingt das Verkleinern
+
+    document._image_pdf.cache_clear()
+    with open_document(path) as doc:
+        assert len(doc) == 2
+        assert doc[0].rect.width == pytest.approx(595, abs=2) and doc[0].rect.height == pytest.approx(842, abs=2)
+    pages = analyse(path, "deu", "auto", 300, None)
+    for page in pages:
+        assert "Behrendt" in " ".join(w.text for w in page.ocr_words)
+
+
 @pytest.mark.parametrize("rotation", [0, 90, 180, 270])
-@pytest.mark.parametrize("size", [(595, 842)])
+@pytest.mark.parametrize("size", [(595, 842), (12000, 9000)])
 def test_boxes_are_burned_in_for_every_rotation(tmp_path, rotation, size):
     """Gedrehte Seiten kommen aufrecht heraus. Die Balken müssen dabei genau auf dem Wort landen, auch wenn die
     Seite so groß ist, dass mit weniger dpi gerendert wird."""
@@ -528,3 +585,31 @@ def test_boxes_are_burned_in_for_every_rotation(tmp_path, rotation, size):
     shift = (page.rect * rot).tl
     centre = (pymupdf.Point((target.x0 + target.x1) / 2, (target.y0 + target.y1) / 2) * rot - shift) * mat
     assert pix.pixel(int(centre.x), int(centre.y))[0] < 20
+
+
+@pytest.mark.parametrize("mode", ["I;16", "RGBA", "P", "1", "CMYK"])
+def test_large_image_modes_keep_white_paper_and_dark_text(tmp_path, monkeypatch, mode):
+    """16-Bit-Scans, Transparenz und Paletten dürfen beim Verkleinern weder weiß absaufen noch schwarz werden."""
+    from PIL import Image, ImageDraw
+
+    from tacita import document
+
+    img = Image.new("L", (400, 300), 255)
+    ImageDraw.Draw(img).rectangle((100, 100, 300, 200), fill=0)
+    if mode == "I;16":
+        img = img.convert("I").point(lambda v: 6000 + v * 212).convert("I;16")  # Text 6000, Papier 60000 von 65535
+    elif mode == "RGBA":
+        rgba = Image.new("RGBA", img.size, (0, 0, 0, 0))  # Papier durchsichtig
+        rgba.paste((0, 0, 0, 255), (100, 100, 300, 200))
+        img = rgba
+    else:
+        img = img.convert(mode)
+    path = tmp_path / ("scan.tif" if mode in ("I;16", "CMYK", "1") else "scan.png")
+    img.save(path)
+    monkeypatch.setattr(document, "MAX_PIXELS", 50_000)
+    document._image_pdf.cache_clear()
+    page = pymupdf.open("pdf", document._image_pdf(*document._stamp(path)))[0]
+    pix = page.get_pixmap(dpi=72, colorspace=pymupdf.csGRAY)
+    sx, sy = pix.width / 400, pix.height / 300
+    assert pix.pixel(int(20 * sx), int(20 * sy))[0] > 200, "Papier muss hell bleiben"
+    assert pix.pixel(int(200 * sx), int(150 * sy))[0] < 60, "Text muss dunkel bleiben"

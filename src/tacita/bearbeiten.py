@@ -16,6 +16,7 @@ import pymupdf
 from .config import Settings
 from .detect import Finding
 from .document import PageData, open_document
+from .ocr import render_dpi
 
 DPI = 110
 LABEL = "[MANUELL]"
@@ -128,7 +129,8 @@ def detail(s: Settings, rel: str) -> dict:
         for p in pages:
             img = folder / f"seite_{p.index}.png"
             if not img.exists():
-                mat = pymupdf.Matrix(DPI / 72, DPI / 72).prerotate(p.ocr_rotation)
+                z = render_dpi(doc[p.index].rect, DPI) / 72
+                mat = pymupdf.Matrix(z, z).prerotate(p.ocr_rotation)
                 doc[p.index].get_pixmap(matrix=mat, alpha=False).save(img)
             out.append({"page": p.index, "image": str(img.resolve()), "boxes": by_page.get(p.index, []),
                         "manuell": [b["rect"] for b in manual["hinzu"] if b["page"] == p.index]})
