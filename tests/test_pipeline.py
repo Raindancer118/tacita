@@ -501,3 +501,30 @@ def test_check_misreading_the_kept_year_does_not_black_it_out(workspace, monkeyp
     monkeypatch.setattr(output, "leak_check", spy)
     result = run(workspace)
     assert result.documents[0].healed == 0, f"nachgeschwärzt wurde: {seen}"
+
+
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+@pytest.mark.parametrize("size", [(595, 842)])
+def test_boxes_are_burned_in_for_every_rotation(tmp_path, rotation, size):
+    """Gedrehte Seiten kommen aufrecht heraus. Die Balken müssen dabei genau auf dem Wort landen, auch wenn die
+    Seite so groß ist, dass mit weniger dpi gerendert wird."""
+    from tacita.output import Box, render_pdf
+
+    w, h = size
+    src = pymupdf.open()
+    page = src.new_page(width=w, height=h)
+    target = pymupdf.Rect(w * 0.1, h * 0.2, w * 0.4, h * 0.3)
+    page.draw_rect(target, color=None, fill=(0.2, 0.2, 0.2))  # graue Fläche, der Balken macht sie schwarz
+    src.save(tmp_path / "in.pdf")
+    result, _ = render_pdf(tmp_path / "in.pdf", tmp_path / "out.pdf", [Box(0, target, "[X]")], 100, False, "deu",
+                           None, set(), None, rotations={0: rotation}, preview_dir=tmp_path / "vorschau")
+    x0, y0, x1, y1, _label = result.previews[0]["boxes"][0]  # die App zeichnet den Balken relativ zur Seite
+    assert 0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1 and (x1 - x0) * (y1 - y0) == pytest.approx(0.03, abs=0.005)
+    out = pymupdf.open(tmp_path / "out.pdf")[0]
+    pix = out.get_pixmap(dpi=int(min(72, 72 * 800 / max(w, h))), colorspace=pymupdf.csGRAY)
+    mat = pymupdf.Matrix(pix.width / out.rect.width, pix.height / out.rect.height)
+    # Mitte des Wortes in der aufrecht gedrehten Ausgabe
+    rot = pymupdf.Matrix(1, 1).prerotate(rotation)
+    shift = (page.rect * rot).tl
+    centre = (pymupdf.Point((target.x0 + target.x1) / 2, (target.y0 + target.y1) / 2) * rot - shift) * mat
+    assert pix.pixel(int(centre.x), int(centre.y))[0] < 20

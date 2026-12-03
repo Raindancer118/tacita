@@ -112,9 +112,8 @@ def render_pdf(src: Path, dst: Path, boxes: list[Box], dpi: int, verify: bool, l
             leaks = set()
             for _ in range(3):
                 for b in page_boxes:
-                    px = (b.rect * mat).normalize()
-                    pix.set_rect(pymupdf.Rect(px.x0 - shift.x, px.y0 - shift.y, px.x1 - shift.x,
-                                              px.y1 - shift.y).irect & pix.irect, (0, 0, 0))
+                    # set_rect rechnet absolut, inklusive Ursprung der Pixmap (bei gedrehten Seiten negativ)
+                    pix.set_rect((b.rect * mat).normalize().irect & pix.irect, (0, 0, 0))
                 if not verify:
                     break
                 words = ocr_pixmap(pix, lang, dpi, tesseract)
@@ -165,7 +164,8 @@ def _preview(page, mat, shift, pix, page_boxes: list[Box], preview_dir: Path) ->
     boxes = []
     for b in page_boxes:
         px = (b.rect * mat).normalize()
-        r = pymupdf.Rect(px.x0 - shift.x, px.y0 - shift.y, px.x1 - shift.x, px.y1 - shift.y) & pix.irect
+        r = pymupdf.Rect(px.x0 - shift.x, px.y0 - shift.y, px.x1 - shift.x, px.y1 - shift.y) & (0, 0, pix.width,
+                                                                                                pix.height)
         if not r.is_empty:
             boxes.append([round(r.x0 / pix.width, 4), round(r.y0 / pix.height, 4), round(r.x1 / pix.width, 4),
                           round(r.y1 / pix.height, 4), b.label])
