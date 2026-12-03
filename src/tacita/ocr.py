@@ -95,12 +95,34 @@ def quality(words: list[Word]) -> float:
     return sum(1 for w in words if w.conf >= 60 and any(c.isalnum() for c in w.text))
 
 
-def ocr_page(page: pymupdf.Page, lang: str, dpi: int = 300, binary: str | None = None,
-             first_rotation: int = 0) -> tuple[list[Word], int]:
+def orientation(page: pymupdf.Page, binary: str | None = None) -> int | None:
+    """Drehung, die die Seite aufrecht stellt, laut Tesseract-OSD. None, wenn OSD unsicher ist, zu wenig Text
+    findet oder osd.traineddata fehlt. Die Lesequalität taugt dafür nicht: Tesseract liest auch um 90° gedrehte
+    Zeilen fast fehlerfrei."""
+    dpi = render_dpi(page.rect, 150)
+    pix = page.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY, alpha=False)
+    flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    try:
+        proc = subprocess.run([tesseract_binary(binary), "stdin", "stdout", "--psm", "0", "--dpi", str(dpi)],
+                              input=pix.tobytes("png"), capture_output=True, timeout=120, creationflags=flags,
+                              env=dict(os.environ, OMP_THREAD_LIMIT="1"))
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    info = dict(line.split(":", 1) for line in proc.stdout.decode(errors="replace").splitlines() if ":" in line)
+    try:
+        rotate, confidence = int(info["Rotate"]), float(info["Orientation confidence"])
+    except (KeyError, ValueError):
+        return None
+    return rotate % 360 if confidence >= 2 and rotate % 90 == 0 else None
+
+
+def ocr_page(page: pymupdf.Page, lang: str, dpi: int = 300, binary: str | None = None) -> tuple[list[Word], int]:
     """OCR einer Seite in Seitenkoordinaten. Quer oder kopfüber eingescannte Seiten werden gedreht erkannt."""
     best_words, best_rot, best_q = None, 0, -1
     dpi = render_dpi(page.rect, dpi)
-    order = [first_rotation] + [r for r in (0, 90, 270, 180) if r != first_rotation]
+    first = orientation(page, binary) or 0
+    # Ohne verlässliche OSD die übrigen Lagen durchprobieren, damit wenigstens der Text vollständig wird
+    order = [first] + [r for r in (0, 90, 270, 180) if r != first]
     for n, rot in enumerate(order):
         mat = pymupdf.Matrix(dpi / 72, dpi / 72).prerotate(rot)
         pix = page.get_pixmap(matrix=mat)

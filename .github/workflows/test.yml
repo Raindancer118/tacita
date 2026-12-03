@@ -13,7 +13,7 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - name: Tesseract (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y tesseract-ocr tesseract-ocr-deu
+        run: sudo apt-get update && sudo apt-get install -y tesseract-ocr tesseract-ocr-deu tesseract-ocr-osd
       - name: Tesseract (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -26,6 +26,7 @@ jobs:
           }
           if (-not (Test-Path $td)) { throw "Tesseract wurde nicht installiert" }
           Invoke-WebRequest "https://github.com/tesseract-ocr/tessdata_fast/raw/main/deu.traineddata" -OutFile "$td\deu.traineddata"
+          Invoke-WebRequest "https://github.com/tesseract-ocr/tessdata/raw/main/osd.traineddata" -OutFile "$td\osd.traineddata"
           echo "C:\Program Files\Tesseract-OCR" >> $env:GITHUB_PATH
       - name: Installieren
         run: uv venv --python 3.12 && uv pip install -e ".[dev]"

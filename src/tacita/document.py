@@ -11,7 +11,7 @@ import pymupdf
 from .ocr import MAX_PIXELS, Word, ocr_page
 
 SUPPORTED = {".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".gif", ".webp"}
-ANALYSE_VERSION = 5
+ANALYSE_VERSION = 6
 
 
 @dataclass

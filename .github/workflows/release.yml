@@ -57,6 +57,8 @@ jobs:
           Copy-Item -Recurse $src "dist/Tacita/tesseract"
           Remove-Item "dist/Tacita/tesseract/unins*" -ErrorAction SilentlyContinue
           Invoke-WebRequest "https://github.com/tesseract-ocr/tessdata/raw/main/deu.traineddata" -OutFile "dist/Tacita/tesseract/tessdata/deu.traineddata"
+          # OSD erkennt quer und kopfüber eingescannte Seiten, nicht jede choco-Version bringt es mit
+          Invoke-WebRequest "https://github.com/tesseract-ocr/tessdata/raw/main/osd.traineddata" -OutFile "dist/Tacita/tesseract/tessdata/osd.traineddata"
       - name: Setup bauen
         shell: pwsh
         run: |

@@ -613,3 +613,21 @@ def test_large_image_modes_keep_white_paper_and_dark_text(tmp_path, monkeypatch,
     sx, sy = pix.width / 400, pix.height / 300
     assert pix.pixel(int(20 * sx), int(20 * sy))[0] > 200, "Papier muss hell bleiben"
     assert pix.pixel(int(200 * sx), int(150 * sy))[0] < 60, "Text muss dunkel bleiben"
+
+
+@pytest.mark.parametrize("rotation", [90, 180, 270])
+def test_rotated_scans_are_turned_upright(tmp_path, rotation):
+    """Tesseract liest auch um 90° gedrehte Zeilen gut, die Lesequalität verrät die Lage deshalb nicht. Die
+    Ausgabe muss trotzdem aufrecht sein."""
+    from tacita.document import analyse
+
+    path = make_scan(tmp_path / "scan.pdf", ARZTBRIEF, rotate=rotation)
+    page = analyse(path, "deu+eng", "auto", 300, None)[0]
+    assert page.ocr_rotation == (360 - rotation) % 360
+
+    from tacita.ocr import orientation
+    from tacita.output import render_pdf
+    render_pdf(path, tmp_path / "out.pdf", [], 150, False, "deu", None, set(), None,
+               rotations={0: page.ocr_rotation})
+    out = pymupdf.open(tmp_path / "out.pdf")[0]
+    assert out.rect.width < out.rect.height and orientation(out) == 0
