@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <g id="wort" fill="#1c1c1c">
+    <path id="bar" d="M0 0H256V256H0Z"/>
+  </g>
+  <rect data-op="cut" data-target="bar" x="40" y="56" width="176" height="30"/>
+  <rect data-op="cut" data-target="bar" x="76" y="56" width="33" height="144"/>
+</svg>

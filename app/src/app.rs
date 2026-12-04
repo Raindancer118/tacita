@@ -326,12 +326,9 @@ impl TacitaApp {
     // ------------------------------------------------------------------ Seitenleiste
 
     fn sidebar(&mut self, ui: &mut Ui, p: &Palette) {
-        ui.horizontal(|ui| {
-            let (r, _) = ui.allocate_exact_size(vec2(18.0, 8.0), Sense::hover());
-            ui.painter().rect_filled(r, CornerRadius::same(1), p.text1);
-            ui.add_space(2.0);
-            ui.label(RichText::new("Tacita").font(strong(18.0)).color(p.text1));
-        });
+        // Wortmarke: Schrift aus dem Balken ausgespart, eingefärbt in der Textfarbe, passt so zu Hell und Dunkel
+        ui.add(egui::Image::new(egui::include_image!("../assets/wortmarke.svg")).tint(p.text1)
+            .fit_to_exact_size(vec2(112.0, 36.0)).alt_text("Tacita"));
         ui.add_space(28.0);
         let fragen = self.model.open_questions();
         let pruef = self.model.review_docs().len();

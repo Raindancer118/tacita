@@ -1,0 +1,225 @@
+{
+ "text": "Tacita",
+ "schrift": {
+  "path": "/home/tom/.cache/wortmarke/fonts/plusjakartasans/plusjakartasans-600.ttf",
+  "familie": "Plus Jakarta Sans",
+  "schnitt": "SemiBold",
+  "lizenz": "SIL Open Font License 1.1",
+  "source": "google"
+ },
+ "groesse": 200,
+ "tracking": 0,
+ "metriken": {
+  "grundlinie_y": 257.6,
+  "x_hoehe_y": 149.4,
+  "cap_y": 108.6,
+  "oberlaenge_y": 50.0,
+  "unterlaenge_y": 302.0,
+  "strich": 22.6,
+  "breite": 675.8,
+  "hoehe": 352.0
+ },
+ "glyphen": [
+  {
+   "id": "g0",
+   "char": "T",
+   "glyph": "T",
+   "bbox": [
+    52.2,
+    108.6,
+    154.2,
+    257.6
+   ],
+   "vorschub": [
+    50.0,
+    144.4
+   ],
+   "konturen": [
+    {
+     "index": 0,
+     "rolle": "aussen",
+     "bbox": [
+      52.2,
+      108.6,
+      154.2,
+      257.6
+     ],
+     "flaeche": 5137.2
+    }
+   ]
+  },
+  {
+   "id": "g1",
+   "char": "a",
+   "glyph": "a",
+   "bbox": [
+    153.2,
+    147.0,
+    246.8,
+    260.0
+   ],
+   "vorschub": [
+    144.4,
+    260.0
+   ],
+   "konturen": [
+    {
+     "index": 0,
+     "rolle": "aussen",
+     "bbox": [
+      153.2,
+      147.0,
+      246.8,
+      260.0
+     ],
+     "flaeche": 7646.9
+    },
+    {
+     "index": 1,
+     "rolle": "innen",
+     "bbox": [
+      176.8,
+      206.76,
+      224.2,
+      242.2
+     ],
+     "flaeche": 1215.8
+    }
+   ]
+  },
+  {
+   "id": "g2",
+   "char": "c",
+   "glyph": "c",
+   "bbox": [
+    268.8,
+    147.0,
+    372.4,
+    260.0
+   ],
+   "vorschub": [
+    260.0,
+    381.2
+   ],
+   "konturen": [
+    {
+     "index": 0,
+     "rolle": "aussen",
+     "bbox": [
+      268.8,
+      147.0,
+      372.4,
+      260.0
+     ],
+     "flaeche": 5261.1
+    }
+   ]
+  },
+  {
+   "id": "g3",
+   "char": "i",
+   "glyph": "i",
+   "bbox": [
+    394.4,
+    108.6,
+    417.0,
+    257.6
+   ],
+   "vorschub": [
+    381.2,
+    430.2
+   ],
+   "konturen": [
+    {
+     "index": 0,
+     "rolle": "aussen",
+     "bbox": [
+      394.4,
+      149.4,
+      417.0,
+      257.6
+     ],
+     "flaeche": 2445.3
+    },
+    {
+     "index": 1,
+     "rolle": "aussen",
+     "bbox": [
+      394.4,
+      108.6,
+      417.0,
+      134.6
+     ],
+     "flaeche": 587.6
+    }
+   ]
+  },
+  {
+   "id": "g4",
+   "char": "t",
+   "glyph": "t",
+   "bbox": [
+    435.4,
+    124.6,
+    502.4,
+    258.8
+   ],
+   "vorschub": [
+    430.2,
+    510.2
+   ],
+   "konturen": [
+    {
+     "index": 0,
+     "rolle": "aussen",
+     "bbox": [
+      435.4,
+      124.6,
+      502.4,
+      258.8
+     ],
+     "flaeche": 4291.2
+    }
+   ]
+  },
+  {
+   "id": "g5",
+   "char": "a",
+   "glyph": "a",
+   "bbox": [
+    519.0,
+    147.0,
+    612.6,
+    260.0
+   ],
+   "vorschub": [
+    510.2,
+    625.8
+   ],
+   "konturen": [
+    {
+     "index": 0,
+     "rolle": "aussen",
+     "bbox": [
+      519.0,
+      147.0,
+      612.6,
+      260.0
+     ],
+     "flaeche": 7646.9
+    },
+    {
+     "index": 1,
+     "rolle": "innen",
+     "bbox": [
+      542.6,
+      206.76,
+      590.0,
+      242.2
+     ],
+     "flaeche": 1215.8
+    }
+   ]
+  }
+ ]
+}
