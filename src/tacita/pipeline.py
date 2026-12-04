@@ -13,9 +13,10 @@ import shutil
 import threading
 import multiprocessing
 import os
+import pickle
 import re
 from collections import Counter, defaultdict
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -456,24 +457,69 @@ def _model_key(s: Settings, kind: str) -> str:
 
 
 _SAMMLER: taetigkeit.Sammler | None = None
+_VORAB: dict = {}  # Art → Future des schon während des Lesens geladenen Modells
+_POOL: "_Pool | None" = None
 
 
-def _map(fn, items, settings, terms, workers):
-    if workers <= 1 or len(items) <= 1:
-        _init_worker(settings, terms)
-        yield from map(fn, items)
-        return
-    # spawn wie unter Windows: kein fork eines Prozesses, der schon KI-Threads hat
-    ctx = multiprocessing.get_context("spawn")
-    meldungen = _SAMMLER.queue if _SAMMLER is not None else None
-    ex = ProcessPoolExecutor(max_workers=workers, mp_context=ctx, initializer=_init_worker,
-                             initargs=(settings, terms, meldungen))
-    try:
-        yield from ex.map(fn, items, chunksize=1)
-    finally:  # bei Abbruch laufen nur noch die schon gestarteten Dokumente zu Ende
-        ex.shutdown(wait=True, cancel_futures=True)
-        if _SAMMLER is not None:
-            _SAMMLER.vergiss_worker()
+class _Pool:
+    """Ein Prozess-Pool für den ganzen Lauf. Neue Pools je Phase kosteten jedes Mal den Start von bis zu 15 Prozessen
+    samt Orphanet, Diagnosen und Begriffen. Die Begriffe wechseln zwischen den Phasen (Gelerntes kommt dazu): sie
+    liegen als Datei im internen Ordner, jeder Auftrag nennt sie, ein Worker lädt sie nur bei einem Wechsel neu."""
+
+    def __init__(self, settings: Settings, workers: int):
+        self.settings, self.workers, self.ex, self.files = settings, workers, None, {}
+
+    def map(self, fn, items, terms):
+        items = list(items)
+        if self.workers <= 1 or len(items) <= 1:
+            _init_worker(self.settings, terms)
+            yield from map(fn, items)
+            return
+        if self.ex is None:
+            # spawn wie unter Windows: kein fork eines Prozesses, der schon KI-Threads hat
+            meldungen = _SAMMLER.queue if _SAMMLER is not None else None
+            self.ex = ProcessPoolExecutor(max_workers=self.workers, mp_context=multiprocessing.get_context("spawn"),
+                                          initializer=_init_worker, initargs=(self.settings, [], meldungen))
+        path = self._terms_file(terms)
+        futures = [self.ex.submit(_task, fn, path, item) for item in items]
+        try:
+            for f in futures:
+                yield f.result()
+        finally:  # bei Abbruch laufen nur noch die schon gestarteten Dokumente zu Ende
+            for f in futures:
+                f.cancel()
+            if _SAMMLER is not None:
+                _SAMMLER.vergiss_worker()
+
+    def _terms_file(self, terms: list[Term]) -> str:
+        key = id(terms), len(terms)
+        if key not in self.files:
+            path = self.settings.intern / f"begriffe-{len(self.files)}.pickle"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(pickle.dumps(terms))
+            self.files[key] = str(path)
+        return self.files[key]
+
+    def close(self):
+        if self.ex is not None:
+            self.ex.shutdown(wait=True, cancel_futures=True)
+        for path in self.files.values():
+            Path(path).unlink(missing_ok=True)
+
+
+def _pool(s: Settings, workers: int) -> _Pool:
+    global _POOL
+    if _POOL is None:
+        _POOL = _Pool(s, workers)
+    return _POOL
+
+
+def _task(fn, terms_path: str, item):
+    """Auftrag im Worker: erst die Begriffe dieser Phase sicherstellen, dann die eigentliche Arbeit."""
+    if _W.get("terms_path") != terms_path:
+        terms = pickle.loads(Path(terms_path).read_bytes())
+        _W.update(terms=terms, matcher=TermMatcher(terms), terms_path=terms_path)
+    return fn(item)
 
 
 @contextlib.contextmanager
@@ -514,7 +560,7 @@ def run(ws: Path, progress: Callable[[str], None] | None = None,
         on_event: Callable[[dict], None] | None = None, cancel=None) -> RunResult:
     """progress bekommt Textzeilen (Kommandozeile), on_event strukturierte Ereignisse (App), cancel ist ein
     threading.Event: gesetzt, endet der Lauf nach den gerade laufenden Dokumenten."""
-    global _SAMMLER
+    global _SAMMLER, _POOL
     send = on_event or (lambda _e: None)
     done: list[dict] = []
 
@@ -527,6 +573,9 @@ def run(ws: Path, progress: Callable[[str], None] | None = None,
     try:
         result = _run(ws, progress, emit, cancel)
     finally:
+        if _POOL is not None:
+            _POOL.close()
+        _POOL = None
         _SAMMLER = None
         taetigkeit.verbinde(None)
         sammler.schluss()
@@ -552,26 +601,48 @@ def _run(ws: Path, progress, emit, cancel) -> RunResult:
                      if p.is_file() and p.suffix.lower() not in SUPPORTED and not p.name.startswith("."))
     base_terms = profile_terms(s) + s.user_terms
 
+    # KI- und Klinik-Modell laden, während die Dokumente gelesen werden (GLiNER allein braucht etwa 7 s)
+    _VORAB.clear()
+    if s.opt("ki_erkennung"):
+        # ein Faden, nacheinander: zwei Fäden, die gleichzeitig transformers importieren, sehen halbfertige Module
+        loader = ThreadPoolExecutor(max_workers=1, thread_name_prefix="vorladen")
+        for kind in ("ki", "deid") if s.opt("ki_zweitmodell") else ("ki",):
+            _VORAB[kind] = loader.submit(_load_model, s, kind)
+        loader.shutdown(wait=False)
+
     # 1. Lesen + OCR (alte Live-Bilder vorher weg, sie sind nur Anzeige)
     shutil.rmtree(s.intern / "vorschau", ignore_errors=True)
     analysed, errors, hits = [], {}, 0
     berichte: dict[str, dict | None] = {}
     emit({"event": "phase", "name": "lesen", "total": len(files)})
-    for i, r in enumerate(_map(_analyse_job, files, s, base_terms, workers), 1):
-        if "error" in r:
-            errors[r["rel"]] = r["error"]
-            berichte[r["rel"]] = r.get("bericht")
-        else:
-            analysed.append(r)
-            hits += r["hit"]
-        say(f"[{i}/{len(files)}] gelesen: {r['rel']}")
-        emit({"event": "progress", "phase": "lesen", "done": i, "total": len(files), "doc": r["rel"]})
-        if r.get("live"):
-            emit({"event": "focus", "phase": "lesen", "doc": r["rel"], "pages": r["live"]})
-        check()
+    streams = _start_streams(s, len(files), say, emit, check) if workers > 1 and len(files) > 1 else None
+    try:
+        reading = enumerate(_pool(s, workers).map(_analyse_job, files, base_terms), 1)
+        for i, r in reading:
+            if "error" in r:
+                errors[r["rel"]] = r["error"]
+                berichte[r["rel"]] = r.get("bericht")
+            else:
+                analysed.append(r)
+                hits += r["hit"]
+            if streams:
+                streams[0].put(r if "error" not in r else {"rel": r["rel"], "skip": True})
+            say(f"[{i}/{len(files)}] gelesen: {r['rel']}")
+            emit({"event": "progress", "phase": "lesen", "done": i, "total": len(files), "doc": r["rel"]})
+            if r.get("live"):
+                emit({"event": "focus", "phase": "lesen", "doc": r["rel"], "pages": r["live"]})
+            check()
+    finally:
+        if streams:
+            streams[0].close()
 
-    # 2. KI und Sprachmodell
-    extra = _run_models(s, analysed, base_terms, say, emit, check)
+    # 2. KI und Sprachmodell (KI und Klinik-Sprachmodell liefen beim Lesen schon mit, wenn es mehrere Prozesse gibt)
+    extra = defaultdict(list)
+    if streams:
+        extra = _finish_streams(streams, check)
+    done_kinds = tuple(lane["kind"] for lane in streams[1]) if streams else ()
+    for rel, found in _run_models(s, analysed, base_terms, say, emit, check, skip=done_kinds).items():
+        extra[rel] += found
 
     # 3. Lernen
     check()
@@ -585,7 +656,7 @@ def _run(ws: Path, progress, emit, cancel) -> RunResult:
     by_rel = {a["rel"]: a for a in analysed}
     findings: dict[str, list[list]] = {}
     emit({"event": "phase", "name": "funde", "total": len(analysed)})
-    for rel, flist in _map(_findings_job, [(a["rel"], a["sha"]) for a in analysed], s, all_terms, workers):
+    for rel, flist in _pool(s, workers).map(_findings_job, [(a["rel"], a["sha"]) for a in analysed], all_terms):
         if flist and flist[0][0] == "ERROR":
             errors[rel] = flist[0][1]
             berichte[rel] = flist[0][2] if len(flist[0]) > 2 else None
@@ -647,7 +718,7 @@ def _run(ws: Path, progress, emit, cancel) -> RunResult:
     fps = {j["rel"]: j["fp"] for j in jobs}
     emit({"event": "phase", "name": "schwaerzen", "total": len(jobs)})
     try:
-        for i, r in enumerate(_map(_render_job, jobs, s, all_terms, workers), 1):
+        for i, r in enumerate(_pool(s, workers).map(_render_job, jobs, all_terms), 1):
             previews = r.pop("previews", [])
             res = DocResult(**r)
             results[res.relpath] = res
@@ -728,14 +799,83 @@ def safe_relpath(rel: str, matcher: TermMatcher) -> str:
     return "/".join(out)
 
 
+class _Strom:
+    """Gelesene Dokumente für KI und Klinik-Sprachmodell, die schon während des Lesens rechnen. Jeder Leser bekommt
+    alle Einträge in Reihenfolge; ein Eintrag mit »skip« steht für ein Dokument, das nicht gelesen werden konnte."""
+
+    def __init__(self):
+        self.items: list[dict] = []
+        self.closed = False
+        self.cond = threading.Condition()
+
+    def put(self, item: dict):
+        with self.cond:
+            self.items.append(item)
+            self.cond.notify_all()
+
+    def close(self):
+        with self.cond:
+            self.closed = True
+            self.cond.notify_all()
+
+    def read(self, check):
+        i = 0
+        while True:
+            with self.cond:
+                while i >= len(self.items) and not self.closed:
+                    self.cond.wait(0.2)
+                    check()
+                if i >= len(self.items):
+                    return
+                item = self.items[i]
+            i += 1
+            yield item
+
+
+def _start_streams(s: Settings, total: int, say, emit, check) -> tuple[_Strom, list] | None:
+    """KI und Klinik-Sprachmodell als eigene Fäden, die am Strom mitlesen. Beim Lesen sind die Worker ausgelastet,
+    der Hauptprozess aber fast frei. Jeder Faden sammelt eigene Funde, gemischt wird in fester Reihenfolge."""
+    if not s.opt("ki_erkennung"):
+        return None
+    strom, lanes = _Strom(), []
+    for kind in ("ki", "deid") if s.opt("ki_zweitmodell") else ("ki",):
+        lane = {"kind": kind, "extra": defaultdict(list), "error": None}
+
+        def work(lane=lane):
+            try:
+                _run_kind(s, lane["kind"], strom.read(check), lane["extra"], {}, say, emit, check, None, total=total)
+            except BaseException as e:  # noqa: BLE001 - wird im Hauptfaden erneut geworfen
+                lane["error"] = e
+        lane["thread"] = threading.Thread(target=work, daemon=True, name=f"strom-{kind}")
+        lane["thread"].start()
+        lanes.append(lane)
+    return strom, lanes
+
+
+def _finish_streams(streams, check) -> dict[str, list[Finding]]:
+    strom, lanes = streams
+    strom.close()
+    for lane in lanes:
+        while lane["thread"].is_alive():  # warten, aber Anhalten weiter beachten
+            lane["thread"].join(0.2)
+            check()
+    extra: dict[str, list[Finding]] = defaultdict(list)
+    for lane in lanes:  # erst KI, dann Klinik-Sprachmodell: dieselbe Reihenfolge wie nacheinander
+        if lane["error"] is not None:
+            raise lane["error"]
+        for rel, found in lane["extra"].items():
+            extra[rel] += found
+    return extra
+
+
 def _run_models(s: Settings, analysed: list[dict], base_terms: list[Term], say, emit=lambda _e: None,
-                check=lambda: None) -> dict[str, list[Finding]]:
+                check=lambda: None, skip: tuple[str, ...] = ()) -> dict[str, list[Finding]]:
     """KI und Sprachmodell laufen im Hauptprozess (ein Modell im Speicher), Ergebnisse werden zwischengespeichert."""
     extra: dict[str, list[Finding]] = defaultdict(list)
     llm_cfg = s.opt("sprachmodell") or {}
     kinds = [k for k, on in (("ki", bool(s.opt("ki_erkennung"))),
                              ("deid", bool(s.opt("ki_erkennung")) and bool(s.opt("ki_zweitmodell"))),
-                             ("sprachmodell", bool(llm_cfg.get("aktiv")))) if on]
+                             ("sprachmodell", bool(llm_cfg.get("aktiv")))) if on and k not in skip]
     # Das Sprachmodell rechnet auf der GPU, KI- und Klinik-Modell auf der CPU: beide gleichzeitig, dann zählt die
     # langsamere Seite statt der Summe. Jeder Faden schreibt in eigene Ergebnisse, gemischt wird am Ende.
     side = None
@@ -777,22 +917,27 @@ def _run_models(s: Settings, analysed: list[dict], base_terms: list[Term], say, 
     return extra
 
 
-def _run_kind(s, kind, analysed, extra, llm_cfg, say, emit, check, stack):
+def _run_kind(s, kind, analysed, extra, llm_cfg, say, emit, check, stack, total: int | None = None):
     model = None
-    emit({"event": "phase", "name": kind, "total": len(analysed)})
+    total = len(analysed) if total is None else total
+    emit({"event": "phase", "name": kind, "total": total})
     for i, a in enumerate(analysed, 1):
         check()
+        if a.get("skip"):  # nicht lesbar, zählt aber für den Fortschritt
+            emit({"event": "progress", "phase": kind, "done": i, "total": total, "doc": a["rel"]})
+            continue
         cache = _cache_path(s, kind, f"{a['sha']}-{_model_key(s, kind)}")
         if cache.exists():
             cached = [Finding.from_list(v) for v in json.loads(cache.read_text(encoding="utf-8"))]
             extra[a["rel"]] += cached
             _emit_focus(s, emit, kind, a, cached)
-            emit({"event": "progress", "phase": kind, "done": i, "total": len(analysed), "doc": a["rel"]})
+            emit({"event": "progress", "phase": kind, "done": i, "total": total, "doc": a["rel"]})
             continue
         if model is None:
             emit({"event": "detail", "text": {"ki": "KI-Modell wird geladen", "deid": "Klinik-Sprachmodell wird geladen",
                                               "sprachmodell": "Sprachmodell wird geladen"}.get(kind, "")})
-            model = _interruptible(lambda: _load_model(s, kind, stack), check)
+            vorab = _VORAB.pop(kind, None)
+            model = _interruptible(lambda: vorab.result() if vorab else _load_model(s, kind, stack), check)
             emit({"event": "detail", "text": ""})
         found = []
         pages = load_pages(s, a["sha"])
@@ -834,8 +979,8 @@ def _run_kind(s, kind, analysed, extra, llm_cfg, say, emit, check, stack):
         cache.write_text(json.dumps([f.to_list() for f in found], ensure_ascii=False), encoding="utf-8")
         extra[a["rel"]] += found
         _emit_focus(s, emit, kind, a, found)
-        say(f"[{i}/{len(analysed)}] {'KI' if kind == 'ki' else 'Sprachmodell'}: {a['rel']}")
-        emit({"event": "progress", "phase": kind, "done": i, "total": len(analysed), "doc": a["rel"]})
+        say(f"[{i}/{total}] {'KI' if kind == 'ki' else 'Sprachmodell'}: {a['rel']}")
+        emit({"event": "progress", "phase": kind, "done": i, "total": total, "doc": a["rel"]})
     if getattr(model, "device", "cpu") != "cpu":
         del model  # Grafikspeicher für das nächste Modell und das Gegenlesen freigeben
         import torch

@@ -751,3 +751,104 @@ def test_upright_pages_skip_the_orientation_check(tmp_path, monkeypatch):
     page = analyse(make_scan(tmp_path / "scan.pdf", ARZTBRIEF), "deu", "auto", 300, None)[0]
     assert page.ocr_rotation == 0 and "Behrendt" in " ".join(w.text for w in page.ocr_words)
     assert calls == []
+
+
+def test_tesseract_gets_grayscale_images(workspace, monkeypatch):
+    """Tesseract rechnet Farbe ohnehin in Graustufen um. Graue PNGs sind ein Drittel so groß, schneller kodiert und
+    gelesen (17 % je Seite), das Ergebnis bleibt Wort für Wort gleich."""
+    from tacita import ocr
+
+    seen = []
+    real = ocr._run_tesseract
+    monkeypatch.setattr(ocr, "_run_tesseract", lambda png, *a, **k: seen.append(png[25]) or real(png, *a, **k))
+    from tacita.config import set_option
+    set_option(workspace, "prozesse", 1)  # im selben Prozess, damit der Spion greift
+    make_scan(workspace / "Eingang" / "scan.pdf", ARZTBRIEF)
+    run(workspace)
+    assert seen and set(seen) == {0}, f"PNG-Farbtypen: {set(seen)} (0 = grau, 2 = RGB)"
+
+
+def test_ki_models_load_while_documents_are_read(workspace, monkeypatch):
+    """GLiNER braucht rund 7 s zum Laden. Das passiert parallel zum Lesen statt danach."""
+    from tacita import ner, pipeline
+    from tacita.config import set_option
+
+    set_option(workspace, "ki_erkennung", True)
+    set_option(workspace, "ki_zweitmodell", "")
+    make_digital(workspace / "Eingang" / "brief.pdf", ARZTBRIEF)
+    order = []
+    monkeypatch.setattr(pipeline, "_load_model", lambda s, kind, stack=None: order.append(f"lade {kind}") or object())
+    monkeypatch.setattr(ner, "ner_findings", lambda *a, **k: [])
+    run(workspace, on_event=lambda e: e["event"] == "phase" and order.append(f"phase {e['name']}"))
+    assert order.index("lade ki") < order.index("phase ki"), order
+    assert order.count("lade ki") == 1, order
+
+
+def test_one_process_pool_serves_all_phases(corpus, monkeypatch):
+    """Jeder neue Pool startet 15 Prozesse und lädt Orphanet, Diagnosen und Begriffe neu, das kostete je Phase
+    mehrere Sekunden. Ein Pool für den ganzen Lauf, gelernte Begriffe kommen trotzdem an."""
+    from tacita import pipeline
+
+    starts = []
+    real = pipeline.ProcessPoolExecutor
+    monkeypatch.setattr(pipeline, "ProcessPoolExecutor", lambda *a, **k: starts.append(1) or real(*a, **k))
+    result = run(corpus)
+    assert len(starts) == 1, f"{len(starts)} Pools"
+    assert all(d.status != "FEHLER" for d in result.documents)
+    for d in result.documents:
+        assert_clean((corpus / "Ausgang" / f"{d.out_relpath}.txt").read_text(encoding="utf-8"), d.relpath)
+
+
+def test_ki_runs_while_documents_are_still_read(workspace, monkeypatch):
+    """Beim Lesen sind die Worker-Prozesse ausgelastet, ein Kern bleibt frei. Dort rechnet die KI schon an
+    gelesenen Dokumenten, statt auf das letzte zu warten."""
+    from tacita import ner, pipeline
+    from tacita.config import set_option
+
+    set_option(workspace, "ki_erkennung", True)
+    set_option(workspace, "ki_zweitmodell", "")
+    set_option(workspace, "prozesse", 2)
+    for i in range(4):
+        make_scan(workspace / "Eingang" / f"scan_{i}.pdf", ARZTBRIEF)
+    seen = []
+    monkeypatch.setattr(pipeline, "_load_model", lambda s, kind, stack=None: object())
+    monkeypatch.setattr(ner, "ner_findings", lambda model, page, *a, **k: seen.append(page) or [])
+    events = []
+    run(workspace, on_event=events.append)
+    order = [(e["event"], e.get("name") or e.get("phase"), e.get("done")) for e in events
+             if e["event"] in ("phase", "progress")]
+    ki_start = order.index(("phase", "ki", None))
+    last_read = max(i for i, o in enumerate(order) if o[:2] == ("progress", "lesen"))
+    assert ki_start < last_read, order
+    ki_done = [o for o in order if o[:2] == ("progress", "ki")]
+    assert ki_done and ki_done[-1][2] == 4, ki_done
+    assert len(seen) == 4, "jedes Dokument einmal"
+
+
+def test_models_are_preloaded_one_after_another(workspace, monkeypatch):
+    """Paralleles Laden ließ das Klinik-Sprachmodell zufällig als »nicht installiert« scheitern (Importrennen)."""
+    import threading
+
+    from tacita import deid_model, ner, pipeline
+    from tacita.config import set_option
+
+    set_option(workspace, "ki_erkennung", True)
+    set_option(workspace, "ki_zweitmodell", "LukasKunhardt/german-clinical-deid-base")
+    make_digital(workspace / "Eingang" / "brief.pdf", ARZTBRIEF)
+    active, overlap = [], []
+    lock = threading.Lock()
+
+    def load(s, kind, stack=None):
+        with lock:
+            active.append(kind)
+            overlap.append(len(active))
+        import time
+        time.sleep(0.2)
+        with lock:
+            active.remove(kind)
+        return object()
+    monkeypatch.setattr(pipeline, "_load_model", load)
+    monkeypatch.setattr(ner, "ner_findings", lambda *a, **k: [])
+    monkeypatch.setattr(deid_model, "deid_findings", lambda *a, **k: [])
+    run(workspace)
+    assert overlap and max(overlap) == 1, overlap

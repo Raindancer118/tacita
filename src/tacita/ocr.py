@@ -80,6 +80,12 @@ def _run_tesseract(png: bytes, lang: str, dpi: int, binary: str | None) -> str:
 
 def ocr_pixmap(pix: pymupdf.Pixmap, lang: str, dpi: int, binary: str | None = None) -> list[Word]:
     """Wörter in Pixelkoordinaten / dpi * 72, also in Punkten relativ zur Pixmap."""
+    # Grau statt Farbe: Tesseract rechnet ohnehin in Graustufen um, das PNG ist ein Drittel so groß und schneller
+    # kodiert und gelesen. Die Wörter bleiben gleich (gemessen an MultiGraSCCo-Scans).
+    if pix.colorspace is not None and pix.colorspace.n != 1:
+        pix = pymupdf.Pixmap(pymupdf.csGRAY, pix)
+    if pix.alpha:
+        pix = pymupdf.Pixmap(pix, 0)
     tsv = _run_tesseract(pix.tobytes("png"), lang, dpi, binary)
     scale = 72 / dpi
     words = []
@@ -187,7 +193,8 @@ def ocr_page(page: pymupdf.Page, lang: str, dpi: int = 300, binary: str | None =
 
     def read(rot: int) -> tuple[list[Word], pymupdf.Matrix]:
         mat = pymupdf.Matrix(dpi / 72, dpi / 72).prerotate(rot)
-        return ocr_best(page.get_pixmap(matrix=mat), lang, dpi, binary), mat
+        # gleich grau rendern: spart das Umrechnen in ocr_pixmap
+        return ocr_best(page.get_pixmap(matrix=mat, colorspace=pymupdf.csGRAY, alpha=False), lang, dpi, binary), mat
 
     # Die meisten Seiten liegen richtig: ungedreht gut lesbar und waagerecht heißt aufrecht, ohne Lageerkennung
     upright, upright_mat = read(0)
