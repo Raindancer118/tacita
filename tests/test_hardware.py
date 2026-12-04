@@ -79,3 +79,18 @@ def test_ki_ladder_runs_from_fast_to_thorough():
     assert ki_stufe({"ki_modell": STANDARD_MODELL, "ki_zweitmodell": ZWEITMODELL["id"]}) == "gruendlich"
     assert ki_stufe({"ki_modell": STANDARD_MODELL, "ki_zweitmodell": ""}) == "schnell"
     assert ki_stufe({"ki_modell": "E3-JSI/gliner-multi-pii-domains-v1", "ki_zweitmodell": ""}) == ""
+
+
+def test_graphics_memory_of_any_vendor_comes_from_the_registry():
+    """Ohne nvidia-smi (AMD, Intel) kannte Tacita keinen Grafikspeicher und stufte jedes Sprachmodell als
+    Prozessor-Modell ein. Windows führt ihn je Adapter als HardwareInformation.qwMemorySize."""
+    from tacita.hardware import _parse_adapters
+
+    out = ("AMD Radeon RX 7800 XT|17163091968\n"
+           "Microsoft Basic Display Adapter|0\n"
+           "Intel(R) UHD Graphics 770|2147483648\n"
+           "AMD Radeon RX 7800 XT|17163091968\n"
+           "Virtueller Adapter|\n")
+    assert _parse_adapters(out) == [{"name": "AMD Radeon RX 7800 XT", "vram_gb": 16.0},
+                                    {"name": "Intel(R) UHD Graphics 770", "vram_gb": 2.0},
+                                    {"name": "Virtueller Adapter", "vram_gb": 0.0}]

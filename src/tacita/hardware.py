@@ -97,11 +97,34 @@ def _gpus() -> list[dict]:
             if name.strip():
                 gpus.append({"name": name.strip(), "vram_gb": round(float(mem) / 1024, 1) if mem.strip() else 0.0})
     if not gpus and os.name == "nt":
-        # Nur Name. AdapterRAM ist bei über 4 GB unzuverlässig, deshalb kein Speicherwert.
-        out = _run(["powershell", "-NoProfile", "-Command",
-                    "Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name"])
-        gpus = [{"name": n.strip(), "vram_gb": 0.0} for n in out.splitlines()
-                if n.strip() and "basic" not in n.lower()]
+        # AMD, Intel: Win32_VideoController.AdapterRAM endet bei 4 GB, der Treiber trägt den echten Wert
+        # als 64-Bit-Zahl in die Registry ein
+        out = _run(["powershell", "-NoProfile", "-Command", _ADAPTERS_PS])
+        gpus = _parse_adapters(out)
+    return gpus
+
+
+_ADAPTERS_PS = (
+    "Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Class\\"
+    "{4d36e968-e325-11ce-bfc1-08002be10318}\\0*' -ErrorAction SilentlyContinue | "
+    "ForEach-Object { \"$($_.DriverDesc)|$($_.'HardwareInformation.qwMemorySize')\" }"
+)
+
+
+def _parse_adapters(out: str) -> list[dict]:
+    """Zeilen »Name|Bytes« aus der Registry, ohne Microsofts Basisadapter und doppelte Einträge."""
+    gpus, seen = [], set()
+    for line in out.splitlines():
+        name, _, mem = line.strip().partition("|")
+        name = name.strip()
+        if not name or "basic" in name.lower() or name in seen:
+            continue
+        seen.add(name)
+        try:
+            gb = round(int(mem) / 1024 ** 3, 1)
+        except ValueError:
+            gb = 0.0
+        gpus.append({"name": name, "vram_gb": gb})
     return gpus
 
 
