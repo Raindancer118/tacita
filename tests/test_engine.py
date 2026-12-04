@@ -344,3 +344,26 @@ def test_reading_commands_does_not_block_dll_loads_in_other_threads():
     reader.join(60)
     p.kill()
     assert out and out[0].strip() == "geladen", "numpy-Import hängt, solange die Engine auf Befehle wartet"
+
+
+def test_ki_steps_say_exactly_what_is_missing():
+    """Die App beschriftet den Knopf mit dem, was fehlt, und seiner echten Größe (nicht der ganzen Stufe)."""
+    from tacita.engine import ki_stufen
+    from tacita.hardware import STANDARD_MODELL, ZWEITMODELL
+
+    steps = {s["id"]: s for s in ki_stufen({STANDARD_MODELL})}
+    assert steps["schnell"]["installed"] and steps["schnell"]["fehlt"] == [] and steps["schnell"]["fehlt_mb"] == 0
+    assert steps["gruendlich"]["fehlt"] == [ZWEITMODELL["id"]]
+    assert steps["gruendlich"]["fehlt_mb"] == ZWEITMODELL["size_mb"]
+
+
+def test_state_names_the_size_of_missing_ki_models(workspace):
+    from tacita.engine import _size_mb
+    e = Engine(workspace)
+    try:
+        e.until("ready")
+        e.send(cmd="state")
+        st = e.until("state")
+        assert st["ki_missing_mb"] == sum(_size_mb(m) for m in st["ki_missing"])
+    finally:
+        e.close()

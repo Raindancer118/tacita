@@ -538,9 +538,9 @@ impl TacitaApp {
             // Beim Start installiert nur die Automatik, eine Handsuche bei abgeschalteter Automatik nicht
             crate::updater::Status::Ready { version, .. } if self.auto_update =>
                 (format!("Tacita {version} ist bereit. Ohne Klick wird beim nächsten Start aktualisiert."),
-                 Some("Jetzt aktualisieren")),
+                 Some("Update installieren und neu starten")),
             crate::updater::Status::Ready { version, .. } =>
-                (format!("Tacita {version} ist bereit."), Some("Jetzt aktualisieren")),
+                (format!("Tacita {version} ist bereit."), Some("Update installieren und neu starten")),
             crate::updater::Status::Available { version } =>
                 (format!("Tacita {version} ist erschienen."), Some("Zur Download-Seite")),
             _ => return,
@@ -556,7 +556,7 @@ impl TacitaApp {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let Some(label) = action else { return };
                         let busy = self.model.running;
-                        let resp = ui.add_enabled_ui(!busy || label != "Jetzt aktualisieren",
+                        let resp = ui.add_enabled_ui(!busy || label != "Update installieren und neu starten",
                                                      |ui| primary(ui, p, label)).inner;
                         if resp.on_disabled_hover_text("Nach dem laufenden Durchgang").clicked() {
                             match &status {
@@ -636,7 +636,7 @@ impl TacitaApp {
                         ui.add(egui::Label::new(RichText::new(msg).color(p.text1)).wrap());
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if secondary(ui, p, "Erneut verbinden").clicked() {
+                        if secondary(ui, p, "Engine neu starten").clicked() {
                             let ctx = ui.ctx().clone();
                             self.connect(&ctx);
                         }
@@ -654,6 +654,11 @@ impl TacitaApp {
             let m = self.option_str("ki_modell");
             missing.push(if m.is_empty() { "urchade/gliner_multi_pii-v1".to_string() } else { m });
         }
+        let names = missing.iter().map(|m| model_name(m)).collect::<Vec<_>>().join(" und ");
+        let label = match self.model.state.ki_missing_mb {
+            0 => format!("{names} herunterladen"),
+            mb => format!("{names} herunterladen ({})", size_label(mb as f64)),
+        };
         Frame::NONE.fill(p.surface).stroke(Stroke::new(1.0, p.line)).corner_radius(6)
             .inner_margin(Margin::same(24)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -662,7 +667,7 @@ impl TacitaApp {
                 ui.label(RichText::new("KI-Modelle fehlen noch").font(strong(24.0)).color(p.text1));
                 ui.add_space(8.0);
                 ui.add(egui::Label::new(RichText::new(
-                    "Tacita erkennt Namen und Einrichtungen mit zwei KI-Modellen. Sie werden einmal heruntergeladen, zusammen etwa 1,6 GB.").font(sans(15.0)).color(p.text2)).wrap());
+                    "Tacita erkennt Namen und Einrichtungen mit zwei KI-Modellen.").font(sans(15.0)).color(p.text2)).wrap());
                 ui.add_space(16.0);
                 let running = missing.iter().any(|m| self.model.downloads.get(m).map(String::as_str) == Some("läuft"));
                 if running {
@@ -671,7 +676,7 @@ impl TacitaApp {
                         ui.label(RichText::new("Wird geladen, das dauert je nach Leitung einige Minuten")
                             .font(sans(14.0)).color(p.text2));
                     });
-                } else if primary(ui, p, "KI-Modelle laden").clicked() {
+                } else if primary(ui, p, &label).clicked() {
                     for m in missing {
                         self.send(json!({"cmd": "download_model", "model": m}));
                         self.model.downloads.insert(m, "läuft".into());
@@ -1666,7 +1671,7 @@ impl TacitaApp {
         };
         let summary = hw.get("hardware").and_then(|h| h["summary"].as_str()).unwrap_or("").to_string();
         setting_row(ui, p, "Dieser Rechner", &summary, |ui| {
-            if link(ui, p, "Neu erkennen").clicked() {
+            if link(ui, p, "Hardware neu erkennen").clicked() {
                 self.send(json!({"cmd": "hardware"}));
             }
         });
@@ -1729,9 +1734,9 @@ impl TacitaApp {
                         ui.label(RichText::new("Aktiv").font(sans(14.0)).color(p.text2));
                     } else {
                         let clicked = if name == recommended {
-                            primary(ui, p, "Übernehmen").clicked()
+                            primary(ui, p, "Profil übernehmen").clicked()
                         } else {
-                            secondary(ui, p, "Übernehmen").clicked()
+                            secondary(ui, p, "Profil übernehmen").clicked()
                         };
                         if clicked {
                             self.send(json!({"cmd": "apply_profile", "name": name}));
@@ -1747,7 +1752,7 @@ impl TacitaApp {
 
         if self.option_str("turbo") == "true" {
             setting_row(ui, p, "Turbo ist an",
-                        "Überschreibt Kerne, Klinik-Modell und Vollprüfung durch das Sprachmodell", |ui| {
+                        "Überschreibt Kerne, Klinik-Sprachmodell und Vollprüfung durch das Sprachmodell", |ui| {
                 if secondary(ui, p, "Turbo ausschalten").clicked() {
                     self.set_option("turbo", json!(false));
                 }
@@ -1819,16 +1824,30 @@ impl TacitaApp {
         });
         let step = steps[idx].clone();
         if step["installed"] != json!(true) {
-            let missing: Vec<String> = step["modelle"].as_array().cloned().unwrap_or_default().iter()
-                .filter_map(|m| m.as_str().map(String::from)).collect();
+            let ids = |s: &serde_json::Value| -> Vec<String> {
+                s["modelle"].as_array().cloned().unwrap_or_default().iter()
+                    .filter_map(|m| m.as_str().map(String::from)).collect()
+            };
+            // Die Engine sagt, was fehlt (ältere Engines nicht: dann alles aus noch nicht geladenen Stufen)
+            let missing: Vec<String> = match step["fehlt"].as_array() {
+                Some(f) => f.iter().filter_map(|m| m.as_str().map(String::from)).collect(),
+                None => {
+                    let have: Vec<String> = steps.iter().filter(|s| s["installed"] == json!(true)).flat_map(ids).collect();
+                    ids(&step).into_iter().filter(|m| !have.contains(m)).collect()
+                }
+            };
+            let names = missing.iter().map(|m| model_name(m)).collect::<Vec<_>>();
+            let what = names.join(" und ");
+            let info = if names.len() > 1 { "Modelle sind noch nicht heruntergeladen und installiert." }
+                       else { "Modell ist noch nicht heruntergeladen und installiert." };
             let loading = missing.iter().any(|m| self.model.downloads.get(m).map(String::as_str) == Some("läuft"));
-            setting_row(ui, p, "Noch nicht geladen", "Einmaliger Download", |ui| {
+            setting_row(ui, p, &what, info, |ui| {
                 if loading {
                     ui.add(egui::Spinner::new());
-                    ui.label(RichText::new("Wird geladen").font(sans(14.0)).color(p.text2));
+                    ui.label(RichText::new("Wird heruntergeladen").font(sans(14.0)).color(p.text2));
                 } else {
-                    let gb = step["size_mb"].as_f64().unwrap_or(0.0) / 1000.0;
-                    if secondary(ui, p, &format!("Herunterladen ({} GB)", de_num(gb))).clicked() {
+                    let mb = step["fehlt_mb"].as_f64().or_else(|| step["size_mb"].as_f64()).unwrap_or(0.0);
+                    if secondary(ui, p, &format!("{what} herunterladen ({})", size_label(mb))).clicked() {
                         for m in missing {
                             self.send(json!({"cmd": "download_model", "model": m}));
                             self.model.downloads.insert(m, "läuft".into());
@@ -1858,15 +1877,14 @@ impl TacitaApp {
         }
         let status = self.model.downloads.get("ki_gpu").cloned().unwrap_or_default();
         if status == "läuft" {
-            setting_row(ui, p, "KI auf der Grafikkarte", "Wird installiert, danach startet die Engine neu", |ui| {
+            setting_row(ui, p, "KI auf der NVIDIA-Grafikkarte", "Wird heruntergeladen und installiert", |ui| {
                 ui.add(egui::Spinner::new());
             });
             return;
         }
         if g["paket"] != json!(true) {
-            setting_row(ui, p, "KI auf der Grafikkarte",
-                        "KI- und Klinik-Modell rechnen auf der NVIDIA-Karte statt auf dem Prozessor", |ui| {
-                if secondary(ui, p, "Installieren (≈ 2 GB)").clicked() {
+            setting_row(ui, p, "KI auf der NVIDIA-Grafikkarte", "Noch nicht heruntergeladen und installiert.", |ui| {
+                if secondary(ui, p, "NVIDIA-Unterstützung herunterladen (≈ 2 GB)").clicked() {
                     self.swap_torch(json!({"cmd": "install_ki_gpu"}));
                 }
             });
@@ -1879,8 +1897,8 @@ impl TacitaApp {
         } else {
             "Bleibt beim nächsten Lauf auf dem Prozessor: das Sprachmodell braucht den Grafikspeicher"
         };
-        setting_row(ui, p, "KI auf der Grafikkarte", desc, |ui| {
-            if link(ui, p, "Entfernen").clicked() {
+        setting_row(ui, p, "KI auf der NVIDIA-Grafikkarte", desc, |ui| {
+            if link(ui, p, "NVIDIA-Unterstützung entfernen").clicked() {
                 self.swap_torch(json!({"cmd": "remove_ki_gpu"}));
             }
             ui.add_space(16.0);
@@ -1914,20 +1932,22 @@ impl TacitaApp {
         });
         let installed = step["installiert"] == json!(true);
         let status = self.model.downloads.get(&id).cloned().unwrap_or_default();
-        setting_row(ui, p, if installed { "Installiert" } else { "Noch nicht installiert" },
-                    "Einmaliger Download mit Prüfsumme", |ui| {
+        let short = step["name"].as_str().unwrap_or("").split(" (").next().unwrap_or("").to_string();
+        let info = if installed { "Modell ist heruntergeladen und installiert." }
+                   else { "Modell ist noch nicht heruntergeladen und installiert." };
+        setting_row(ui, p, &short, info, |ui| {
             if status == "läuft" {
                 let (done, total, what) = self.model.download_progress.get(&id).cloned().unwrap_or((0, 0, String::new()));
                 let frac = if total > 0 { done as f32 / total as f32 } else { 0.0 };
                 ui.add(egui::ProgressBar::new(frac).desired_width(220.0).desired_height(6.0).fill(p.live));
                 ui.label(RichText::new(format!("{what} {:.0} %", frac * 100.0)).font(sans(13.0)).color(p.text2));
             } else if installed {
-                if link(ui, p, "Entfernen").clicked() {
+                if link(ui, p, &format!("{short} vom Rechner löschen")).clicked() {
                     self.send(json!({"cmd": "remove_llm", "model": id}));
                 }
             } else {
                 let gb = step["gb"].as_f64().unwrap_or(0.0);
-                if primary(ui, p, &format!("Installieren ({} GB)", de_num(gb))).clicked() {
+                if primary(ui, p, &format!("{short} herunterladen ({} GB)", de_num(gb))).clicked() {
                     self.send(json!({"cmd": "install_llm", "model": id}));
                     self.model.downloads.insert(id.clone(), "läuft".into());
                 }
@@ -2094,6 +2114,23 @@ fn row(ui: &mut Ui, p: &Palette, content: impl FnOnce(&mut Ui, &Palette)) {
 }
 
 /// Einstellungszeile: Titel und Erklärung links, Bedienelement rechts, Haarlinie darunter.
+/// »440 MB« bzw. »1,6 GB«: unter einem GB in MB, sonst wäre »0,4 GB« ungenau.
+fn size_label(mb: f64) -> String {
+    if mb < 1000.0 { format!("{} MB", mb.round() as i64) } else { format!("{} GB", de_num(mb / 1000.0)) }
+}
+
+/// Kurzname eines KI-Modells für Beschriftungen.
+fn model_name(id: &str) -> String {
+    let l = id.to_lowercase();
+    if l.contains("deid") || l.contains("clinical") {
+        "Klinik-Sprachmodell".into()
+    } else if l.contains("gliner") {
+        "GLiNER".into()
+    } else {
+        id.rsplit('/').next().unwrap_or(id).to_string()
+    }
+}
+
 fn setting_row(ui: &mut Ui, p: &Palette, title: &str, desc: &str, control: impl FnOnce(&mut Ui)) {
     setting_row_with(ui, p, |ui| {
         ui.add(egui::Label::new(RichText::new(title).font(strong(15.0)).color(p.text1)).wrap());

@@ -37,7 +37,7 @@ KI_STUFEN = [
      "beschreibung": "Schneller, findet etwas weniger",
      "modelle": [STANDARD_MODELL],
      "options": {"ki_modell": STANDARD_MODELL, "ki_zweitmodell": ""}},
-    {"id": "gruendlich", "name": "Zwei KI-Modelle (GLiNER und Klinik-Modell)",
+    {"id": "gruendlich", "name": "Zwei KI-Modelle (GLiNER und Klinik-Sprachmodell)",
      "beschreibung": "Das zweite ist auf deutsche Klinikbriefe trainiert. Findet mehr, braucht länger",
      "modelle": [STANDARD_MODELL, ZWEITMODELL["id"]],
      "options": {"ki_modell": STANDARD_MODELL, "ki_zweitmodell": ZWEITMODELL["id"]}},

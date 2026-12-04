@@ -147,6 +147,8 @@ pub struct StateEv {
     pub ki_ready: bool,
     #[serde(default)]
     pub ki_missing: Vec<String>,
+    #[serde(default)]
+    pub ki_missing_mb: u64,
     /// Mitgelieferte Fachwortliste, schützt vor Vermutungen der KI (* = beliebige Buchstaben)
     #[serde(default)]
     pub fachwoerter: Vec<String>,
@@ -160,7 +162,7 @@ impl Default for StateEv {
     fn default() -> Self {
         Self {
             workspace: String::new(), running: false, inbox: 0, persons: vec![], terms: vec![], exceptions: vec![],
-            questions: vec![], documents: vec![], options: Default::default(), ki_ready: true, ki_missing: vec![],
+            questions: vec![], documents: vec![], options: Default::default(), ki_ready: true, ki_missing: vec![], ki_missing_mb: 0,
             fachwoerter: vec![],
         }
     }
@@ -514,7 +516,7 @@ pub fn phase_label(name: &str) -> &'static str {
     match name {
         "lesen" => "Lesen und Texterkennung",
         "ki" => "KI-Erkennung",
-        "deid" => "Klinik-Modell prüft",
+        "deid" => "Klinik-Sprachmodell prüft",
         "gegenlesen" => "Sprachmodell liest gegen",
         "sprachmodell" => "Zweite Meinung des Sprachmodells",
         "lernen" => "Abgleich über alle Dokumente",

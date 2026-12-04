@@ -33,6 +33,16 @@ def _size_mb(model_id: str) -> int:
     return next((m["size_mb"] for m in KI_MODELLE + [ZWEITMODELL] if m["id"] == model_id), 0)
 
 
+def ki_stufen(installed: set[str]) -> list[dict]:
+    """KI-Stufen mit dem, was davon fehlt, und dessen Größe: die App schreibt das auf den Knopf."""
+    out = []
+    for st in KI_STUFEN:
+        fehlt = [m for m in st["modelle"] if m not in installed]
+        out.append({**st, "installed": not fehlt, "fehlt": fehlt, "fehlt_mb": sum(_size_mb(m) for m in fehlt),
+                    "size_mb": sum(_size_mb(m) for m in st["modelle"])})
+    return out
+
+
 class Engine:
     def __init__(self, ws: Path, out):
         self.ws = ws
@@ -182,8 +192,7 @@ class Engine:
         installed = installed_models()
         self.emit({"event": "hardware", **self.suggestion,
                    "ki_modelle": [{**m, "installed": m["id"] in installed} for m in KI_MODELLE],
-                   "ki_stufen": [{**st, "installed": all(m in installed for m in st["modelle"]),
-                                  "size_mb": sum(_size_mb(m) for m in st["modelle"])} for st in KI_STUFEN],
+                   "ki_stufen": ki_stufen(installed),
                    "sprachstufen": llm_runtime.stufen(hw), "sprach_empfehlung": llm_runtime.empfehlung(hw),
                    "ki_gpu": self._ki_gpu(hw)})
 
@@ -297,6 +306,7 @@ class Engine:
             # Für die Ersteinrichtung in der App: ist das eingestellte KI-Modell schon auf dem Rechner?
             "ki_ready": not missing,
             "ki_missing": missing,
+            "ki_missing_mb": sum(_size_mb(m) for m in missing),
         }
 
 

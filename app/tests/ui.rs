@@ -67,8 +67,9 @@ fn app(page: Page, dark: bool) -> TacitaApp {
           {"id":"schnell","name":"Ein KI-Modell (GLiNER)","beschreibung":"Schneller, findet etwas weniger",
            "modelle":["urchade/gliner_multi_pii-v1"],"installed":true,"size_mb":1160,
            "options":{"ki_modell":"urchade/gliner_multi_pii-v1","ki_zweitmodell":""}},
-          {"id":"gruendlich","name":"Zwei KI-Modelle (GLiNER und Klinik-Modell)","beschreibung":"Findet mehr, braucht länger",
+          {"id":"gruendlich","name":"Zwei KI-Modelle (GLiNER und Klinik-Sprachmodell)","beschreibung":"Findet mehr, braucht länger",
            "modelle":["urchade/gliner_multi_pii-v1","LukasKunhardt/german-clinical-deid-base"],"installed":false,"size_mb":1600,
+           "fehlt":["LukasKunhardt/german-clinical-deid-base"],"fehlt_mb":440,
            "options":{"ki_modell":"urchade/gliner_multi_pii-v1","ki_zweitmodell":"LukasKunhardt/german-clinical-deid-base"}}],
         "ki_modelle":[
           {"id":"urchade/gliner_multi_pii-v1","name":"GLiNER Multi PII","size_mb":1160,"languages":"Deutsch, Englisch und 4 weitere","note":"Standard","installed":true},
@@ -175,17 +176,22 @@ fn settings_change_theme_and_options() {
     h.run_steps(2);
     assert!(h.state().outbox.iter().any(|c| c["cmd"] == "set_option" && c["key"] == "datumsangaben"
         && c["value"] == "schwaerzen"), "{:?}", h.state().outbox);
-    h.get_by_label("Installieren (14,4 GB)").click();
+    let _ = h.get_by_label("Gemma 4 26B");
+    assert!(h.get_all_by_label("Modell ist noch nicht heruntergeladen und installiert.").count() >= 2);
+    h.get_by_label("Gemma 4 26B herunterladen (14,4 GB)").click();
     h.run_steps(2);
     assert!(h.state().outbox.iter().any(|c| c["cmd"] == "install_llm" && c["model"] == "gemma4-26b"));
     let _ = h.get_by_label("Schnell oder gründlich");
     let _ = h.get_by_label("KI: schnell oder gründlich");
-    h.get_by_label("Installieren (≈ 2 GB)").click();
+    let _ = h.get_by_label("KI auf der NVIDIA-Grafikkarte");
+    let _ = h.get_by_label("Noch nicht heruntergeladen und installiert.");
+    h.get_by_label("NVIDIA-Unterstützung herunterladen (≈ 2 GB)").click();
     h.run_steps(2);
     assert!(h.state().outbox.iter().any(|c| c["cmd"] == "install_ki_gpu"));
-    assert!(h.query_by_label("Herunterladen (1,6 GB)").is_some(), "Klinik-Modell fehlt noch");
+    let _ = h.get_by_label("Klinik-Sprachmodell");
+    assert!(h.query_by_label("Klinik-Sprachmodell herunterladen (440 MB)").is_some(), "Klinik-Modell fehlt noch");
     assert!(h.get_all_by_label("Prozessorkerne").count() >= 2, "Zeile und Regler");
-    h.get_all_by_label("Übernehmen").next().unwrap().click();
+    h.get_all_by_label("Profil übernehmen").next().unwrap().click();
     h.run_steps(2);
     assert!(h.state().outbox.iter().any(|c| c["cmd"] == "apply_profile"), "{:?}", h.state().outbox);
 }
@@ -196,17 +202,18 @@ fn first_start_offers_the_model_download_and_blocks_start() {
     a.feed(ev(r#"{"event":"ready","version":"0.3.0"}"#), 0.0);
     a.feed(ev(r#"{"event":"state","workspace":"/w","running":false,"inbox":12,"terms":[],"exceptions":[],
                  "questions":[],"documents":[],"options":{"ki_modell":"urchade/gliner_multi_pii-v1"},
-                 "ki_ready":false,"ki_missing":["urchade/gliner_multi_pii-v1","LukasKunhardt/german-clinical-deid-base"]}"#), 0.0);
+                 "ki_ready":false,"ki_missing":["urchade/gliner_multi_pii-v1","LukasKunhardt/german-clinical-deid-base"],
+                 "ki_missing_mb":1600}"#), 0.0);
     let mut h = harness(a);
     save(&mut h, "ersteinrichtung");
     h.get_by_label("Schwärzen starten").click();
     h.run_steps(2);
     assert!(!h.state().outbox.iter().any(|c| c["cmd"] == "start"), "Start ohne Modell ist gesperrt");
-    h.get_by_label("KI-Modelle laden").click();
+    h.get_by_label("GLiNER und Klinik-Sprachmodell herunterladen (1,6 GB)").click();
     h.run_steps(2);
     let dl: Vec<_> = h.state().outbox.iter().filter(|c| c["cmd"] == "download_model").map(|c| c["model"].clone()).collect();
     assert_eq!(dl.len(), 2, "beide Modelle");
-    assert!(h.query_by_label("KI-Modelle laden").is_none(), "während des Downloads kein zweiter Klick");
+    assert!(h.query_by_label("GLiNER und Klinik-Sprachmodell herunterladen (1,6 GB)").is_none(), "während des Downloads kein zweiter Klick");
 }
 
 
@@ -268,13 +275,13 @@ fn live_view_shows_every_phase() {
     let mut a = running_app();
     a.feed(ev(r#"{"event":"phase","name":"ki","total":61}"#), 0.0);
     a.feed(ev(r#"{"event":"progress","phase":"ki","done":30,"total":61,"doc":"2025/Arztbrief_Klinikum.pdf"}"#), 0.0);
-    a.feed(ev(r#"{"event":"detail","text":"Klinik-Modell wird geladen"}"#), 0.0);
+    a.feed(ev(r#"{"event":"detail","text":"Klinik-Sprachmodell wird geladen"}"#), 0.0);
     let boxes: Vec<serde_json::Value> = preview["boxes"].as_array().unwrap().iter()
         .map(|b| serde_json::json!([b[0], b[1], b[2], b[3], "PERSON"])).collect();
     a.feed(serde_json::from_value(serde_json::json!({"event":"focus","phase":"ki","doc":"2025/Arztbrief_Klinikum.pdf",
         "pages":[{"page":0,"image":"preview.png","boxes":boxes}]})).unwrap(), -10.0);
     let mut h = harness(a);
-    assert!(h.query_by_label("Klinik-Modell wird geladen").is_some());
+    assert!(h.query_by_label("Klinik-Sprachmodell wird geladen").is_some());
     assert!(h.query_all_by_label("KI-Erkennung").count() >= 2, "Fortschritt und Seitenleiste");
     save(&mut h, "live-ki");
 
@@ -446,7 +453,7 @@ fn long_download_error_stays_inside_the_window() {
     let text = shown.value().or_else(|| egui_kittest::kittest::NodeT::accesskit_node(&shown).label()).unwrap_or_default();
     assert!(text.contains("FileNotFoundError: No config file found"), "{text}");
     assert!(!text.contains("Traceback") && !text.contains("line 7257"), "nur die Fehlerzeile: {text}");
-    let right = shown.rect().max.x.max(h.get_by_label("Erneut verbinden").rect().max.x);
+    let right = shown.rect().max.x.max(h.get_by_label("Engine neu starten").rect().max.x);
     assert!(right <= 1440.0, "Banner endet bei x={right}, Fenster ist 1440 breit");
 }
 
@@ -488,7 +495,7 @@ fn ready_update_only_promises_the_next_start_when_automatic() {
         a.auto_update = auto;
         *a.update.lock().unwrap() = Status::Ready { version: "9.9.9".into(), path: "setup.exe".into() };
         let h = harness(a);
-        let _ = h.get_by_label("Jetzt aktualisieren");
+        let _ = h.get_by_label("Update installieren und neu starten");
         assert_eq!(h.query_by_label_contains("beim nächsten Start").is_some(), auto, "auto_update = {auto}");
     }
 }

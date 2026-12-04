@@ -782,13 +782,13 @@ def _run_kind(s, kind, analysed, extra, llm_cfg, say, emit, check, stack):
             emit({"event": "progress", "phase": kind, "done": i, "total": len(analysed), "doc": a["rel"]})
             continue
         if model is None:
-            emit({"event": "detail", "text": {"ki": "KI-Modell wird geladen", "deid": "Klinik-Modell wird geladen",
+            emit({"event": "detail", "text": {"ki": "KI-Modell wird geladen", "deid": "Klinik-Sprachmodell wird geladen",
                                               "sprachmodell": "Sprachmodell wird geladen"}.get(kind, "")})
             model = _interruptible(lambda: _load_model(s, kind, stack), check)
             emit({"event": "detail", "text": ""})
         found = []
         pages = load_pages(s, a["sha"])
-        reader = {"ki": "KI", "deid": "Klinik-Modell"}.get(kind, "Sprachmodell")
+        reader = {"ki": "KI", "deid": "Klinik-Sprachmodell"}.get(kind, "Sprachmodell")
         for p in pages:
             check()
             taetigkeit.melde(f"{reader} liest Seite {p.index + 1} von {len(pages)} · {a['rel']}")
