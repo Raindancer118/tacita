@@ -3,6 +3,11 @@
 Diese Datei zeigt die App nach einem Update an, und sie steht auf der Release-Seite. Je Version ein Abschnitt
 `## X.Y.Z`, darunter Punkte mit `- `. Kurz und für Anwender geschrieben, nicht für Entwickler.
 
+## 0.8.1
+
+- Noch schneller: Die KI rechnet jetzt schon, während Dokumente gelesen werden, und ist beim Start sofort bereit. Zusammen mit 0.8.0 schafft Tacita einen Stapel Scans in weniger als der Hälfte der Zeit von Version 0.7, bei gleicher Erkennung.
+- Laufen Lesen und KI gleichzeitig, zeigt die Live-Seite für beide eine eigene Fortschrittszeile.
+
 ## 0.8.0
 
 - Tacita ist schneller: Scans werden etwa ein Viertel schneller gelesen, bei gleicher Erkennung. Dabei bleibt sogar etwas mehr normaler Text stehen.
