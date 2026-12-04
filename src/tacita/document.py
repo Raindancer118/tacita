@@ -13,7 +13,7 @@ from . import taetigkeit
 from .ocr import MAX_PIXELS, Word, ocr_page
 
 SUPPORTED = {".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".gif", ".webp"}
-ANALYSE_VERSION = 7
+ANALYSE_VERSION = 8
 
 
 @dataclass

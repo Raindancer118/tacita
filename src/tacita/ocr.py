@@ -175,19 +175,35 @@ def _osd(pix: pymupdf.Pixmap, dpi: int, binary: str | None) -> int | None:
     return rotate % 360 if confidence >= 2 and rotate % 90 == 0 else None
 
 
+def _horizontal(words: list[Word]) -> bool:
+    """Liegen die Wörter waagerecht? Bei 90° gedrehten Seiten liest Tesseract zwar gut, die Rahmen sind aber hochkant."""
+    ratios = sorted((w.x1 - w.x0) / max(w.y1 - w.y0, 1e-6) for w in words if len(w.text) >= 4)
+    return bool(ratios) and ratios[len(ratios) // 2] > 1.5
+
+
 def ocr_page(page: pymupdf.Page, lang: str, dpi: int = 300, binary: str | None = None) -> tuple[list[Word], int]:
     """OCR einer Seite in Seitenkoordinaten. Quer oder kopfüber eingescannte Seiten werden gedreht erkannt."""
-    best_words, best_rot, best_q = None, 0, -1
     dpi = render_dpi(page.rect, dpi)
+
+    def read(rot: int) -> tuple[list[Word], pymupdf.Matrix]:
+        mat = pymupdf.Matrix(dpi / 72, dpi / 72).prerotate(rot)
+        return ocr_best(page.get_pixmap(matrix=mat), lang, dpi, binary), mat
+
+    # Die meisten Seiten liegen richtig: ungedreht gut lesbar und waagerecht heißt aufrecht, ohne Lageerkennung
+    upright, upright_mat = read(0)
+    if _good(upright) and _horizontal(upright):
+        return _to_page_coords(upright, page, upright_mat, dpi), 0
     first = orientation(page, binary) or 0
     # Ohne verlässliche OSD die übrigen Lagen durchprobieren, damit wenigstens der Text vollständig wird
     order = [first] + [r for r in (0, 90, 270, 180) if r != first]
+    best_words, best_rot, best_q = None, 0, -1
     for n, rot in enumerate(order):
-        mat = pymupdf.Matrix(dpi / 72, dpi / 72).prerotate(rot)
-        pix = page.get_pixmap(matrix=mat)
-        step = taetigkeit.schritt(f"Lage unklar: liest die Seite um {rot}° gedreht") if n else nullcontext()
-        with step:
-            raw = ocr_best(pix, lang, dpi, binary)
+        if rot == 0:
+            raw, mat = upright, upright_mat  # schon gelesen
+        else:
+            step = taetigkeit.schritt(f"Lage unklar: liest die Seite um {rot}° gedreht") if n else nullcontext()
+            with step:
+                raw, mat = read(rot)
         q = quality(raw)
         if q > best_q:
             best_words, best_rot, best_q = _to_page_coords(raw, page, mat, dpi), rot, q
