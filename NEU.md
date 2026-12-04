@@ -3,6 +3,12 @@
 Diese Datei zeigt die App nach einem Update an, und sie steht auf der Release-Seite. Je Version ein Abschnitt
 `## X.Y.Z`, darunter Punkte mit `- `. Kurz und für Anwender geschrieben, nicht für Entwickler.
 
+## 0.7.1
+
+- Neues Logo: Der Name Tacita steht ausgespart in einem Schwärzungsbalken. Auch das Programmsymbol ist neu.
+- Beschriftungen in Knöpfen sitzen jetzt mittig, die Dateinamen auf der Startseite stehen in einer Linie.
+- Die Prüfliste verweist auf „Bearbeiten“, wo sich fehlende Stellen direkt schwärzen lassen.
+
 ## 0.7.0
 
 - Scans mit Schatten, Rauschen oder wenig Kontrast werden jetzt gelesen. Vorher blieben Namen darauf oft unerkannt.
