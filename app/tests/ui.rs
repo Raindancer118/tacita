@@ -56,11 +56,11 @@ fn app(page: Page, dark: bool) -> TacitaApp {
           {"id":"gemma4-26b","name":"Gemma 4 26B (MoE)","gb":14.4,"passt":true,"tempo":"mittel","installiert":false},
           {"id":"gemma4-31b","name":"Gemma 4 31B","gb":17.7,"passt":false,"tempo":null,"installiert":false}],
         "profiles":[
-          {"name":"leistung","title":"Maximale Leistung","description":"Alle Kerne bis auf einen, größtes passendes Sprachmodell. Am schnellsten, braucht am meisten Strom.",
+          {"name":"leistung","title":"Maximale Leistung","description":"Am schnellsten, braucht am meisten Strom.",
            "options":{"prozesse":15,"ki_erkennung":true,"ki_modell":"urchade/gliner_multi_pii-v1","pruefung":"voll","sprachmodell.aktiv":true,"sprachmodell.modell":"qwen3:14b"},"hints":[]},
-          {"name":"ausgewogen","title":"Ausgewogen","description":"Halbe Kerne, mittleres Sprachmodell. Der Rechner bleibt nebenher gut benutzbar.",
+          {"name":"ausgewogen","title":"Ausgewogen","description":"Der Rechner bleibt nebenher gut benutzbar.",
            "options":{"prozesse":8,"ki_erkennung":true,"ki_modell":"urchade/gliner_multi_pii-v1","pruefung":"voll","sprachmodell.aktiv":true,"sprachmodell.modell":"qwen3:8b"},"hints":[]},
-          {"name":"sparsam","title":"Energiesparend","description":"Ein Viertel der Kerne, kein Sprachmodell. Gut für Akkubetrieb oder Läufe über Nacht.",
+          {"name":"sparsam","title":"Energiesparend","description":"Gut für Akkubetrieb oder Läufe über Nacht.",
            "options":{"prozesse":4,"ki_erkennung":true,"ki_modell":"urchade/gliner_multi_pii-v1","pruefung":"voll","sprachmodell.aktiv":false},"hints":[]}],
         "ki_gpu":{"nvidia":true,"paket":false,"karte":false,"geraet":"cpu"},
         "ki_stufen":[
@@ -535,7 +535,7 @@ fn error_reports_to_fraw_are_on_by_default_and_can_be_switched_off() {
     save(&mut h, "einstellungen-fraw");
     let _ = h.get_by_label("Anonyme Fehlerberichte senden an");
     let _ = h.get_by_label("fraw");
-    let _ = h.get_by_label_contains("nie ein Dokument, Name oder Dateiname");
+    let _ = h.get_by_label("Meldet Fehlerart, Programmschritt und Version");
     let url = h.get_all_by_role(egui::accesskit::Role::TextInput).last().unwrap();
     assert_eq!(url.value().as_deref(), Some("https://fraw.tstieh.de"));
     h.get_all_by_label("Aus").last().unwrap().click();

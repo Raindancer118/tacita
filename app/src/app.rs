@@ -470,8 +470,7 @@ impl TacitaApp {
             .corner_radius(6).min_size(vec2(0.0, 40.0));
         let r = ui.add(btn).on_hover_text(
             "Schneller: alle Prozessorkerne, nur ein KI-Modell, das Sprachmodell liest nur zweifelhafte Stellen gegen \
-             statt jede Seite. Findet etwas weniger. Ihre Einstellungen bleiben erhalten und gelten wieder, \
-             sobald Turbo aus ist.");
+             statt jede Seite. Findet etwas weniger.");
         if r.clicked() {
             self.set_option("turbo", json!(!on));
         }
@@ -663,9 +662,7 @@ impl TacitaApp {
                 ui.label(RichText::new("KI-Modelle fehlen noch").font(strong(24.0)).color(p.text1));
                 ui.add_space(8.0);
                 ui.add(egui::Label::new(RichText::new(
-                    "Tacita erkennt Namen und Einrichtungen mit zwei KI-Modellen, die auf diesem Rechner laufen. \
-                     Sie werden einmal heruntergeladen (zusammen etwa 1,6 GB). Danach arbeitet Tacita ohne \
-                     Internet, Dokumente verlassen den Rechner nie.").font(sans(15.0)).color(p.text2)).wrap());
+                    "Tacita erkennt Namen und Einrichtungen mit zwei KI-Modellen. Sie werden einmal heruntergeladen, zusammen etwa 1,6 GB.").font(sans(15.0)).color(p.text2)).wrap());
                 ui.add_space(16.0);
                 let running = missing.iter().any(|m| self.model.downloads.get(m).map(String::as_str) == Some("läuft"));
                 if running {
@@ -1072,8 +1069,7 @@ impl TacitaApp {
 
     fn fragen(&mut self, ui: &mut Ui, p: &Palette) {
         ui.label(RichText::new(
-            "Diese Stellen hat die KI nicht sicher erkannt. Sie sind vorerst geschwärzt. \
-             Jede Antwort gilt für alle Dokumente und wird beim nächsten Lauf angewendet.").color(p.text2));
+            "Diese Stellen hat die KI nicht sicher erkannt und vorerst geschwärzt.").color(p.text2));
         ui.add_space(20.0);
         let questions = self.model.state.questions.clone();
         if questions.is_empty() {
@@ -1159,8 +1155,7 @@ impl TacitaApp {
         ui.add_space(32.0);
         let exceptions = self.model.state.exceptions.clone();
         section(ui, p, &format!("Nie schwärzen ({})", exceptions.len()));
-        ui.label(RichText::new("Etwa Fachbegriffe aus Ihrem Gebiet. Telefonnummern, Kennnummern, Geburtsdaten und \
-            Begriffe aus »Immer schwärzen« werden trotzdem geschwärzt.")
+        ui.label(RichText::new("Etwa Fachbegriffe aus Ihrem Gebiet.")
             .font(sans(13.0)).color(p.text3));
         ui.add_space(8.0);
         ui.horizontal(|ui| {
@@ -1348,8 +1343,7 @@ impl TacitaApp {
             ui.label(RichText::new("Alle Dokumente sind automatisch fertig geworden").font(strong(17.0)).color(p.text1));
             return;
         }
-        ui.label(RichText::new("Hier konnte Tacita nicht alles sicher lesen. Bitte das Ergebnis ansehen und \
-            fehlende Stellen unter »Bearbeiten« schwärzen.").color(p.text2));
+        ui.label(RichText::new("Hier konnte Tacita nicht alles sicher lesen.").color(p.text2));
         ui.add_space(16.0);
         hline(ui, p);
         for d in docs {
@@ -1474,9 +1468,7 @@ impl TacitaApp {
                 self.news = crate::neu::since(&crate::neu::parse(crate::neu::NOTES), None, env!("CARGO_PKG_VERSION"));
             }
         });
-        ui.label(RichText::new("Das Schwärzen läuft vollständig auf diesem Rechner, die Engine hat eine Netzsperre. \
-            Ins Internet gehen nur die Suche nach Updates, Downloads, die Sie selbst anstoßen, und auf Wunsch \
-            Fehlerberichte.")
+        ui.label(RichText::new("Das Schwärzen läuft vollständig auf diesem Rechner.")
             .font(sans(14.0)).color(p.text3));
         let status = self.update.lock().unwrap().clone();
         let desc = match status {
@@ -1486,8 +1478,7 @@ impl TacitaApp {
             crate::updater::Status::Ready { version, .. } => format!("Tacita {version} ist geladen und geprüft"),
             crate::updater::Status::Available { version } => format!("Tacita {version} ist erschienen"),
             crate::updater::Status::Error(e) => format!("Suche fehlgeschlagen: {e}"),
-            crate::updater::Status::Idle => "Fragt einmal täglich bei GitHub nach einer neuen Version. Übertragen \
-                wird nur diese Anfrage, nie ein Dokument".to_string(),
+            crate::updater::Status::Idle => "Fragt einmal täglich bei GitHub nach einer neuen Version".to_string(),
         };
         setting_row(ui, p, "Automatisch aktualisieren", &desc, |ui| {
             let current = if self.auto_update { "true" } else { "false" };
@@ -1510,8 +1501,7 @@ impl TacitaApp {
                 ui.add_space(2.0);
                 ui.add(fraw);
             });
-        }, "Bei einem Fehler gehen nur Fehlerart, Programmschritt und Version an den Fehlerdienst, nie ein \
-           Dokument, Name oder Dateiname", |ui| {
+        }, "Meldet Fehlerart, Programmschritt und Version", |ui| {
             let current = if self.error_reports { "true" } else { "false" };
             if let Some(v) = segmented(ui, p, &[("true", "An"), ("false", "Aus")], current) {
                 self.error_reports = v == "true";
@@ -1605,8 +1595,7 @@ impl TacitaApp {
         ui.add_space(8.0);
         ui.label(RichText::new("Änderungen gelten ab dem nächsten Lauf.").font(sans(14.0)).color(p.text3));
         setting_row(ui, p, "Modus",
-                    "Wie bereitwillig unsichere KI-Funde geschwärzt werden. Aggressiv übersieht am wenigsten, \
-                     schwärzt aber auch mehr, was eigentlich stehen bleiben dürfte", |ui| {
+                    "Wie bereitwillig unsichere KI-Funde geschwärzt werden", |ui| {
             self.choice(ui, p, "modus", &[("zurueckhaltend", "Zurückhaltend"), ("normal", "Normal"),
                                           ("aggressiv", "Aggressiv")]);
         });
@@ -1633,7 +1622,7 @@ impl TacitaApp {
             self.choice(ui, p, "geburtsdatum", &[("ganz", "Ganz"), ("tag", "Nur Tag"), ("tag_monat", "Tag und Monat"),
                                                  ("aus", "Behalten")]);
         });
-        setting_row(ui, p, "Datumsangaben", "Behandlungs- und Befunddaten. Für die KI oft wichtig, um Verläufe zu verstehen", |ui| {
+        setting_row(ui, p, "Datumsangaben", "Behandlungs- und Befunddaten", |ui| {
             self.choice(ui, p, "datumsangaben", &[("schwaerzen", "Schwärzen"), ("behalten", "Behalten")]);
         });
         setting_row(ui, p, "Kliniken und Praxen", "Namen von Krankenhäusern, Praxen und Laboren", |ui| {
@@ -1654,7 +1643,7 @@ impl TacitaApp {
             self.choice(ui, p, "pruefung", &[("voll", "An"), ("aus", "Aus")]);
         });
         setting_row(ui, p, "Gegenlesen",
-                    "Ein Sprachmodell prüft zweifelhafte KI-Funde im Satz. Freigaben landen unter Rückfragen", |ui| {
+                    "Ein Sprachmodell prüft zweifelhafte KI-Funde im Satz", |ui| {
             self.choice(ui, p, "gegenlesen", &[("true", "An"), ("false", "Aus")]);
         });
     }
@@ -1689,6 +1678,9 @@ impl TacitaApp {
         let gap = 16.0;
         // Rahmen (2 px) und Innenabstand (40 px) zählen zur Breite, sonst läuft die dritte Karte über den Rand
         let w = ((ui.available_width() - gap * 2.0) / 3.0).floor().max(200.0);
+        // Höhe nach Inhalt: Grundzeilen plus Hinweise der Karte mit den meisten, Beschreibung bis zwei Zeilen
+        let hints = profiles.iter().map(|p| p["hints"].as_array().map_or(0, Vec::len)).max().unwrap_or(0);
+        let card_h = 212.0 + 18.0 * hints as f32;
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
             for prof in &profiles {
@@ -1697,7 +1689,7 @@ impl TacitaApp {
                 let active = opts.iter().all(|(k, v)| self.model.state.options.get(k) == Some(v)
                     || (k == "sprachmodell.modell" && opts.get("sprachmodell.aktiv") == Some(&json!(false))));
                 // Feste Kartenhöhe, Aktion in einem festen Streifen unten: alle Buttons stehen auf einer Linie
-                let (card, _) = ui.allocate_exact_size(vec2(w, 260.0), Sense::hover());
+                let (card, _) = ui.allocate_exact_size(vec2(w, card_h), Sense::hover());
                 ui.painter().rect(card, CornerRadius::same(6), p.surface,
                                   Stroke::new(1.0, if active { p.text2 } else { p.line }), egui::StrokeKind::Inside);
                 let inner = card.shrink(20.0);
@@ -1755,8 +1747,7 @@ impl TacitaApp {
 
         if self.option_str("turbo") == "true" {
             setting_row(ui, p, "Turbo ist an",
-                        "Überschreibt Kerne, Klinik-Modell und Vollprüfung durch das Sprachmodell. Ausschalten stellt \
-                         Ihre Einstellungen wieder her", |ui| {
+                        "Überschreibt Kerne, Klinik-Modell und Vollprüfung durch das Sprachmodell", |ui| {
                 if secondary(ui, p, "Turbo ausschalten").clicked() {
                     self.set_option("turbo", json!(false));
                 }
@@ -1816,7 +1807,7 @@ impl TacitaApp {
         let step = steps[idx].clone();
         let mut desc = step["beschreibung"].as_str().unwrap_or("").to_string();
         if found.is_none() {
-            desc = format!("Eigene Auswahl ({modell}). Der Regler setzt sie zurück");
+            desc = format!("Eigene Auswahl ({modell})");
         }
         let title = step["name"].as_str().unwrap_or("").to_string();
         setting_row(ui, p, &title, &desc, |ui| {
@@ -1874,8 +1865,7 @@ impl TacitaApp {
         }
         if g["paket"] != json!(true) {
             setting_row(ui, p, "KI auf der Grafikkarte",
-                        "KI- und Klinik-Modell rechnen auf der NVIDIA-Karte statt auf dem Prozessor. Einmaliger \
-                         Download", |ui| {
+                        "KI- und Klinik-Modell rechnen auf der NVIDIA-Karte statt auf dem Prozessor", |ui| {
                 if secondary(ui, p, "Installieren (≈ 2 GB)").clicked() {
                     self.swap_torch(json!({"cmd": "install_ki_gpu"}));
                 }
@@ -1887,8 +1877,7 @@ impl TacitaApp {
         } else if g["geraet"] == json!("cuda") {
             "Läuft auf der Grafikkarte"
         } else {
-            "Bleibt beim nächsten Lauf auf dem Prozessor: das Sprachmodell braucht den Grafikspeicher. \
-             Im Turbo oder ohne Vollprüfung darf die KI auf die Karte"
+            "Bleibt beim nächsten Lauf auf dem Prozessor: das Sprachmodell braucht den Grafikspeicher"
         };
         setting_row(ui, p, "KI auf der Grafikkarte", desc, |ui| {
             if link(ui, p, "Entfernen").clicked() {

@@ -172,11 +172,11 @@ def suggest(hw: Hardware) -> dict:
     profiles = []
     for name, title, share, vram_cap, desc in (
         ("leistung", "Maximale Leistung", 1.0, 99.0,
-         "Alle Kerne bis auf einen, größtes passendes Sprachmodell. Am schnellsten, braucht am meisten Strom."),
+         "Am schnellsten, braucht am meisten Strom."),
         ("ausgewogen", "Ausgewogen", 0.5, 12.0,
-         "Halbe Kerne, mittleres Sprachmodell. Der Rechner bleibt nebenher gut benutzbar."),
+         "Der Rechner bleibt nebenher gut benutzbar."),
         ("sparsam", "Energiesparend", 0.25, 0.0,
-         "Ein Viertel der Kerne, kein Sprachmodell. Gut für Akkubetrieb oder Läufe über Nacht."),
+         "Gut für Akkubetrieb oder Läufe über Nacht."),
     ):
         llm, hints = _language_model(hw, name)
         options = {
