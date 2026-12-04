@@ -343,6 +343,13 @@ impl Model {
             Event::Ready { version } => self.version = Some(version),
             Event::Phase { name, total } => {
                 if parallel_phase(&name) {
+                    // Läuft noch das Lesen, wenn die KI dazukommt, bekommt es eine eigene Zeile
+                    if let Some(cur) = self.phase.clone().filter(|c| !parallel_phase(c) && self.done < self.total) {
+                        if !self.lanes.iter().any(|l| l.name == cur) {
+                            self.lanes.push(Lane { name: cur, done: self.done, total: self.total,
+                                                   started: self.phase_started });
+                        }
+                    }
                     self.lanes.retain(|l| l.name != name && l.done < l.total);
                     self.lanes.push(Lane { name: name.clone(), done: 0, total, started: now });
                 } else {
@@ -683,10 +690,22 @@ mod tests {
     }
 
     #[test]
+    fn reading_keeps_its_line_when_the_ki_starts_alongside() {
+        let mut m = Model::default();
+        m.apply(Event::Phase { name: "lesen".into(), total: 10 }, 0.0);
+        m.apply(Event::Progress { phase: "lesen".into(), done: 3, total: 10, doc: "a".into() }, 1.0);
+        m.apply(Event::Phase { name: "ki".into(), total: 10 }, 1.0);
+        m.apply(Event::Progress { phase: "lesen".into(), done: 4, total: 10, doc: "b".into() }, 2.0);
+        let names: Vec<_> = m.lanes.iter().map(|l| (l.name.as_str(), l.done)).collect();
+        assert_eq!(names, vec![("lesen", 4), ("ki", 0)]);
+    }
+
+    #[test]
     fn parallel_phases_get_their_own_lanes() {
         let mut m = Model::default();
         m.apply(Event::Phase { name: "lesen".into(), total: 10 }, 0.0);
         assert!(m.lanes.is_empty());
+        m.apply(Event::Progress { phase: "lesen".into(), done: 10, total: 10, doc: "z".into() }, 0.5);
         m.apply(Event::Phase { name: "sprachmodell".into(), total: 10 }, 1.0);
         m.apply(Event::Phase { name: "ki".into(), total: 10 }, 1.0);
         m.apply(Event::Progress { phase: "ki".into(), done: 6, total: 10, doc: "a".into() }, 2.0);
