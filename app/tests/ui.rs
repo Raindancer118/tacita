@@ -176,6 +176,10 @@ fn settings_change_theme_and_options() {
     h.run_steps(2);
     assert!(h.state().outbox.iter().any(|c| c["cmd"] == "set_option" && c["key"] == "datumsangaben"
         && c["value"] == "schwaerzen"), "{:?}", h.state().outbox);
+    let _ = h.get_by_label("Sprachmodell");
+    let _ = h.get_by_label("Gemma 4 26B (MoE) · 14,4 GB · läuft hier mittel · empfohlen für diesen Rechner");
+    let _ = h.get_by_label("KI-Modelle");
+    let _ = h.get_by_label("GLiNER und Klinik-Sprachmodell · Findet mehr, braucht länger");
     let _ = h.get_by_label("Gemma 4 26B");
     assert!(h.get_all_by_label("Modell ist noch nicht heruntergeladen und installiert.").count() >= 2);
     h.get_by_label("Gemma 4 26B herunterladen (14,4 GB)").click();
@@ -361,7 +365,8 @@ fn ki_slider_stays_on_fast_when_the_second_model_is_off() {
     // Die Engine schickt ein leeres Zweitmodell als null
     a.model.state.options.insert("ki_zweitmodell".into(), serde_json::Value::Null);
     let h = harness_sized(a, 2200.0);
-    assert!(h.query_by_label("Ein KI-Modell (GLiNER)").is_some(), "Regler springt nicht auf »Zwei KI-Modelle«");
+    assert!(h.query_by_label("GLiNER · Schneller, findet etwas weniger").is_some(),
+            "Regler springt nicht auf »Zwei KI-Modelle«");
 }
 
 

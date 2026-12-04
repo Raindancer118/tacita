@@ -1810,12 +1810,15 @@ impl TacitaApp {
         let found = steps.iter().position(matches);
         let mut idx = found.unwrap_or(steps.len() - 1);
         let step = steps[idx].clone();
-        let mut desc = step["beschreibung"].as_str().unwrap_or("").to_string();
-        if found.is_none() {
-            desc = format!("Eigene Auswahl ({modell})");
-        }
-        let title = step["name"].as_str().unwrap_or("").to_string();
-        setting_row(ui, p, &title, &desc, |ui| {
+        // Titel ist die Funktion, welches Modell der Regler gerade wählt, steht darunter
+        let names = step["modelle"].as_array().into_iter().flatten().filter_map(|m| m.as_str())
+            .map(model_name).collect::<Vec<_>>().join(" und ");
+        let desc = if found.is_none() {
+            format!("Eigene Auswahl ({modell})")
+        } else {
+            format!("{names} · {}", step["beschreibung"].as_str().unwrap_or(""))
+        };
+        setting_row(ui, p, "KI-Modelle", &desc, |ui| {
             ladder_slider(ui, p, &mut idx, steps.len(), "KI: schnell oder gründlich", |idx| {
                 let o = &steps[idx]["options"];
                 self.set_option("ki_modell", o["ki_modell"].clone());
@@ -1919,12 +1922,12 @@ impl TacitaApp {
         let step = steps[idx].clone();
         let id = step["id"].as_str().unwrap_or("").to_string();
         let tempo = step["tempo"].as_str().unwrap_or("");
-        let mut desc = format!("{} GB · läuft hier {}", de_num(step["gb"].as_f64().unwrap_or(0.0)), tempo);
+        let mut desc = format!("{} · {} GB · läuft hier {}", step["name"].as_str().unwrap_or(""),
+                               de_num(step["gb"].as_f64().unwrap_or(0.0)), tempo);
         if id == recommended {
             desc.push_str(" · empfohlen für diesen Rechner");
         }
-        let title = step["name"].as_str().unwrap_or("").to_string();
-        setting_row(ui, p, &title, &desc, |ui| {
+        setting_row(ui, p, "Sprachmodell", &desc, |ui| {
             ladder_slider(ui, p, &mut idx, steps.len(), "Schnell oder gründlich", |idx| {
                 let new = steps[idx]["id"].as_str().unwrap_or("").to_string();
                 self.set_option("sprachmodell.stufe", json!(new));
