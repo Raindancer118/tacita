@@ -40,10 +40,13 @@ class Engine:
         self.lock = threading.Lock()
         self.cancel = threading.Event()
         self.worker: threading.Thread | None = None
+        self.ending = False
         self.suggestion: dict | None = None
         self.inbox_limit = 48
 
     def emit(self, ev: dict):
+        if ev.get("event") in ("done", "stopped"):
+            self.ending = True  # der Lauf-Thread ist gleich zu Ende
         with self.lock:
             self.out.write(json.dumps(ev, ensure_ascii=False) + "\n")
             self.out.flush()
@@ -55,9 +58,12 @@ class Engine:
     def handle(self, cmd: dict):
         name = cmd.get("cmd")
         if name == "start":
+            if self.running and self.ending:
+                self.worker.join(5)  # ein Lauf, der gerade »done« gemeldet hat, endet in Millisekunden
             if self.running:
                 return self.emit({"event": "error", "message": "Läuft bereits"})
             self.cancel.clear()
+            self.ending = False
             self.worker = threading.Thread(target=self._run, daemon=True)
             self.worker.start()
         elif name == "stop":

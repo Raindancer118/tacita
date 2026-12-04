@@ -9,10 +9,11 @@ from pathlib import Path
 
 import pymupdf
 
+from . import taetigkeit
 from .ocr import MAX_PIXELS, Word, ocr_page
 
 SUPPORTED = {".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".gif", ".webp"}
-ANALYSE_VERSION = 6
+ANALYSE_VERSION = 7
 
 
 @dataclass
@@ -97,7 +98,8 @@ def _shrink_jpx(doc: pymupdf.Document) -> None:
                 continue
             done.add(xref)
             try:
-                pix = _jpx_pixmap(doc.xref_stream_raw(xref), w, h)
+                with taetigkeit.schritt(f"Verkleinert ein sehr großes Bild auf Seite {page.number + 1}"):
+                    pix = _jpx_pixmap(doc.xref_stream_raw(xref), w, h)
             except Exception:
                 continue  # dann versucht es MuPDF selbst, check_mupdf meldet ein Scheitern
             page.replace_image(xref, pixmap=pix)
@@ -155,6 +157,11 @@ def _image_pdf(path: str, _mtime: int, _size: int) -> bytes:
     """Bild über Pillow lesen, je Bild auf MAX_PIXELS verkleinern, mit unveränderter Seitengröße als PDF.
     Mehr Pixel kann die OCR ohnehin nicht nutzen (render_dpi). Zwischengespeichert, weil Analyse,
     Live-Ansicht und Ausgabe dieselbe Datei nacheinander öffnen und das Dekodieren teuer ist."""
+    with taetigkeit.schritt("Liest ein sehr großes Bild ein und verkleinert es"):
+        return _image_pdf_bytes(path)
+
+
+def _image_pdf_bytes(path: str) -> bytes:
     Image, ImageSequence = _pillow()
     out = pymupdf.open()
     with Image.open(path) as img:
@@ -233,6 +240,7 @@ def analyse(path: Path, lang: str, ocr_mode: str, dpi: int, tesseract: str | Non
     with open_document(path) as doc:
         pymupdf.TOOLS.mupdf_warnings(reset=True)
         for page in doc:
+            taetigkeit.melde(f"Liest Seite {page.number + 1} von {len(doc)}")
             layer = _layer_words(page)
             coverage = _image_coverage(page)
             blank = _is_blank(page)
@@ -242,6 +250,7 @@ def analyse(path: Path, lang: str, ocr_mode: str, dpi: int, tesseract: str | Non
             # oder fehlerhafte OCR-Ebenen von Scannern nicht ins Gewicht.
             needs_ocr = ocr_mode == "immer" or coverage > 0.05 or len(layer) < 20
             if needs_ocr and not blank:
+                taetigkeit.melde(f"Texterkennung Seite {page.number + 1} von {len(doc)}")
                 data.streams["ocr"], data.ocr_rotation = ocr_page(page, lang, dpi, tesseract)
             check_mupdf(page.number)
             pages.append(data)

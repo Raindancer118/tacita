@@ -7,9 +7,10 @@ from pathlib import Path
 
 import pymupdf
 
+from . import taetigkeit
 from .detect import Finding, pattern_findings, stream_text
 from .document import PageData, check_mupdf, open_document
-from .ocr import Word, ocr_pixmap, render_dpi
+from .ocr import Word, ocr_best, render_dpi
 from .terms import TermMatcher
 
 PAD = 0.8  # Punkt: deckt Pixelkanten der Buchstaben ab, ohne in die Nachbarzeile zu ragen
@@ -104,6 +105,7 @@ def render_pdf(src: Path, dst: Path, boxes: list[Box], dpi: int, verify: bool, l
     with open_document(src) as doc:
         pymupdf.TOOLS.mupdf_warnings(reset=True)
         for page in doc:
+            taetigkeit.melde(f"Schwärzt Seite {page.number + 1} von {len(doc)}")
             page_dpi = render_dpi(page.rect, dpi)
             scale = page_dpi / 72
             page_boxes = [b for b in boxes if b.page == page.number]
@@ -118,7 +120,8 @@ def render_pdf(src: Path, dst: Path, boxes: list[Box], dpi: int, verify: bool, l
                     pix.set_rect((b.rect * mat).normalize().irect & pix.irect, (0, 0, 0))
                 if not verify:
                     break
-                words = ocr_pixmap(pix, lang, page_dpi, tesseract)
+                taetigkeit.melde(f"Prüft die Ausgabe auf Reste, Seite {page.number + 1} von {len(doc)}")
+                words = ocr_best(pix, lang, page_dpi, tesseract)
                 leaks = leak_check(words, matcher, categories)
                 # Vom Menschen freigegebene Stellen sind keine Reste
                 free = [b for b in (allowed or []) if b.page == page.number]

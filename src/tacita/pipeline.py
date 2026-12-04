@@ -20,7 +20,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from . import netguard
+from . import netguard, taetigkeit
 from .config import Settings, load_settings, profile_terms
 from .detect import (SOURCE_PRIORITY, Finding, cue_findings, entity_key, harmless_model_text, pattern_findings,
                      stream_text, plausible_model_finding, term_findings, trim_entity)
@@ -74,8 +74,10 @@ class RunResult:
 _W: dict = {}
 
 
-def _init_worker(settings: Settings, terms: list[Term]):
+def _init_worker(settings: Settings, terms: list[Term], meldungen=None):
     netguard.install()
+    if meldungen is not None:  # Worker-Prozess: Tätigkeit über die Queue an den Hauptprozess
+        taetigkeit.verbinde(meldungen.put)
     _W["settings"] = settings
     _W["matcher"] = TermMatcher(terms)
     _W["terms"] = terms
@@ -106,6 +108,11 @@ def load_pages(settings: Settings, sha: str) -> list[PageData]:
 def _analyse_job(path: Path) -> dict:
     s: Settings = _W["settings"]
     rel = path.relative_to(s.eingang).as_posix()
+    with _an(rel):
+        return _analyse_doc(s, path, rel)
+
+
+def _analyse_doc(s: Settings, path: Path, rel: str) -> dict:
     try:
         sha = _sha256(path)
         cache = _cache_path(s, "analyse", sha)
@@ -285,12 +292,19 @@ def _propagate_in_document(pages: list[PageData], found: list[Finding], exceptio
 def _findings_job(item: tuple[str, str]) -> tuple[str, list[list]]:
     rel, sha = item
     try:
-        return rel, [f.to_list() for f in _doc_findings(sha)]
+        with _an(rel):
+            taetigkeit.melde("Sucht Namen, Adressen und Nummern")
+            return rel, [f.to_list() for f in _doc_findings(sha)]
     except Exception as e:
         return rel, [["ERROR", fehlertext(e)]]
 
 
 def _render_job(job: dict) -> dict:
+    with _an(job["rel"]):
+        return _render_doc(job)
+
+
+def _render_doc(job: dict) -> dict:
     s: Settings = _W["settings"]
     res = DocResult(job["rel"], job["out_rel"])
     try:
@@ -438,6 +452,9 @@ def _model_key(s: Settings, kind: str) -> str:
     return hashlib.sha256(f"{name}-{ANALYSE_VERSION}".encode()).hexdigest()[:12]
 
 
+_SAMMLER: taetigkeit.Sammler | None = None
+
+
 def _map(fn, items, settings, terms, workers):
     if workers <= 1 or len(items) <= 1:
         _init_worker(settings, terms)
@@ -445,12 +462,25 @@ def _map(fn, items, settings, terms, workers):
         return
     # spawn wie unter Windows: kein fork eines Prozesses, der schon KI-Threads hat
     ctx = multiprocessing.get_context("spawn")
+    meldungen = _SAMMLER.queue if _SAMMLER is not None else None
     ex = ProcessPoolExecutor(max_workers=workers, mp_context=ctx, initializer=_init_worker,
-                             initargs=(settings, terms))
+                             initargs=(settings, terms, meldungen))
     try:
         yield from ex.map(fn, items, chunksize=1)
     finally:  # bei Abbruch laufen nur noch die schon gestarteten Dokumente zu Ende
         ex.shutdown(wait=True, cancel_futures=True)
+        if _SAMMLER is not None:
+            _SAMMLER.vergiss_worker()
+
+
+@contextlib.contextmanager
+def _an(rel: str):
+    """Für die Statuszeile: dieser Prozess arbeitet jetzt an rel."""
+    taetigkeit.dokument(rel)
+    try:
+        yield
+    finally:
+        taetigkeit.fertig()
 
 
 class Cancelled(BaseException):
@@ -481,8 +511,29 @@ def run(ws: Path, progress: Callable[[str], None] | None = None,
         on_event: Callable[[dict], None] | None = None, cancel=None) -> RunResult:
     """progress bekommt Textzeilen (Kommandozeile), on_event strukturierte Ereignisse (App), cancel ist ein
     threading.Event: gesetzt, endet der Lauf nach den gerade laufenden Dokumenten."""
+    global _SAMMLER
+    send = on_event or (lambda _e: None)
+    done: list[dict] = []
+
+    def emit(e: dict):  # »done« erst nach dem Aufräumen: danach muss sofort ein neuer Lauf starten können
+        done.append(e) if e.get("event") == "done" else send(e)
+    sammler = taetigkeit.Sammler(send)
+    sammler.lies(multiprocessing.get_context("spawn").Queue())
+    taetigkeit.verbinde(sammler.put)
+    _SAMMLER = sammler
+    try:
+        result = _run(ws, progress, emit, cancel)
+    finally:
+        _SAMMLER = None
+        taetigkeit.verbinde(None)
+        sammler.schluss()
+    for e in done:
+        send(e)
+    return result
+
+
+def _run(ws: Path, progress, emit, cancel) -> RunResult:
     say = progress or (lambda _m: None)
-    emit = on_event or (lambda _e: None)
 
     def check():
         if cancel is not None and cancel.is_set():
@@ -520,6 +571,7 @@ def run(ws: Path, progress: Callable[[str], None] | None = None,
     # 3. Lernen
     check()
     emit({"event": "phase", "name": "lernen", "total": len(analysed)})
+    taetigkeit.melde("Lernt Namen über alle Dokumente hinweg")
     suggestions, learned = _learn(s, analysed, extra, base_terms)
     _add_context(s, suggestions, analysed)
     all_terms = base_terms + learned
@@ -614,6 +666,7 @@ def run(ws: Path, progress: Callable[[str], None] | None = None,
 
     docs = [results[k] for k in sorted(results)]
     from .report import write_report, write_suggestions
+    taetigkeit.melde("Schreibt den Bericht")
     write_report(s, docs, skipped)
     write_suggestions(s, suggestions)
     summary = {"ok": sum(d.status == "OK" for d in docs), "pruefen": sum(d.status == "PRÜFEN" for d in docs),
@@ -734,8 +787,11 @@ def _run_kind(s, kind, analysed, extra, llm_cfg, say, emit, check, stack):
             model = _interruptible(lambda: _load_model(s, kind, stack), check)
             emit({"event": "detail", "text": ""})
         found = []
-        for p in load_pages(s, a["sha"]):
+        pages = load_pages(s, a["sha"])
+        reader = {"ki": "KI", "deid": "Klinik-Modell"}.get(kind, "Sprachmodell")
+        for p in pages:
             check()
+            taetigkeit.melde(f"{reader} liest Seite {p.index + 1} von {len(pages)} · {a['rel']}")
             st = p.text_stream()
             words = p.streams.get(st, [])
             if not words:

@@ -4,9 +4,12 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+from contextlib import nullcontext
 from dataclasses import dataclass
 
 import pymupdf
+
+from . import taetigkeit
 
 
 @dataclass(frozen=True)
@@ -90,6 +93,52 @@ def ocr_pixmap(pix: pymupdf.Pixmap, lang: str, dpi: int, binary: str | None = No
     return words
 
 
+def _good(words: list[Word]) -> bool:
+    avg = sum(w.conf for w in words) / len(words) if words else 0
+    return quality(words) >= 15 and avg >= 70
+
+
+def enhance(pix: pymupdf.Pixmap, strong: bool) -> pymupdf.Pixmap:
+    """Graustufen für die OCR bei Schatten, Rauschen oder wenig Kontrast. Der Hintergrund wird geschätzt (Schrift
+    per Maximumfilter entfernt, weich gezeichnet) und herausgerechnet, das gleicht ungleichmäßige Ausleuchtung aus.
+    strong zeichnet vorher weich und filtert kräftiger, das hilft bei Rauschen, kostet aber feine Schrift.
+    Gleiche Größe wie pix, die Wortkoordinaten bleiben gültig."""
+    import numpy as np
+    from PIL import Image, ImageFilter
+
+    gray = pix if pix.colorspace and pix.colorspace.n == 1 and not pix.alpha else pymupdf.Pixmap(pymupdf.csGRAY, pix)
+    if gray.alpha:
+        gray = pymupdf.Pixmap(gray, 0)
+    g = Image.frombytes("L", (gray.width, gray.height), gray.samples)
+    k = max(1, max(g.size) // 500)
+    small = g.resize((max(1, g.width // k), max(1, g.height // k)), Image.Resampling.BOX)
+    background = small.filter(ImageFilter.MaxFilter(7)).filter(ImageFilter.GaussianBlur(4)).resize(
+        g.size, Image.Resampling.BILINEAR)
+    if strong:
+        g = g.filter(ImageFilter.GaussianBlur(1.5))
+    a = np.asarray(g, np.float32) / np.maximum(np.asarray(background, np.float32), 1) * 255
+    im = Image.fromarray(np.clip(a, 0, 255).astype(np.uint8)).filter(ImageFilter.MedianFilter(5 if strong else 3))
+    a = np.asarray(im, np.float32)
+    lo, hi = np.percentile(a, (0.5, 99.5))
+    out = np.clip((a - lo) / max(float(hi - lo), 1.0) * 255, 0, 255).astype(np.uint8)
+    return pymupdf.Pixmap(pymupdf.csGRAY, g.width, g.height, out.tobytes(), 0)
+
+
+def ocr_best(pix: pymupdf.Pixmap, lang: str, dpi: int, binary: str | None = None) -> list[Word]:
+    """OCR, bei schwachem Ergebnis noch einmal auf aufbereitetem Bild (erst leicht, dann kräftig). Es gewinnt die
+    beste Lesequalität. Saubere Seiten kostet das nichts."""
+    best = ocr_pixmap(pix, lang, dpi, binary)
+    for strong in (False, True):
+        if _good(best):
+            break
+        with taetigkeit.schritt("Schwer lesbare Seite: bereitet das Bild " + ("kräftig " if strong else "")
+                                + "auf und liest neu"):
+            words = ocr_pixmap(enhance(pix, strong), lang, dpi, binary)
+        if quality(words) > quality(best):
+            best = words
+    return best
+
+
 def quality(words: list[Word]) -> float:
     """Anzahl sicher erkannter Wörter, Maß zum Vergleich von Drehrichtungen."""
     return sum(1 for w in words if w.conf >= 60 and any(c.isalnum() for c in w.text))
@@ -99,8 +148,18 @@ def orientation(page: pymupdf.Page, binary: str | None = None) -> int | None:
     """Drehung, die die Seite aufrecht stellt, laut Tesseract-OSD. None, wenn OSD unsicher ist, zu wenig Text
     findet oder osd.traineddata fehlt. Die Lesequalität taugt dafür nicht: Tesseract liest auch um 90° gedrehte
     Zeilen fast fehlerfrei."""
-    dpi = render_dpi(page.rect, 150)
-    pix = page.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY, alpha=False)
+    with taetigkeit.schritt(f"Erkennt die Lage von Seite {page.number + 1}"):
+        dpi = render_dpi(page.rect, 150)
+        pix = page.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY, alpha=False)
+        # Erst roh, bei Schatten oder Rauschen findet OSD oft erst auf dem aufbereiteten Bild genug Text
+        for image in (pix, enhance(pix, strong=False)):
+            found = _osd(image, dpi, binary)
+            if found is not None:
+                return found
+        return None
+
+
+def _osd(pix: pymupdf.Pixmap, dpi: int, binary: str | None) -> int | None:
     flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     try:
         proc = subprocess.run([tesseract_binary(binary), "stdin", "stdout", "--psm", "0", "--dpi", str(dpi)],
@@ -126,12 +185,13 @@ def ocr_page(page: pymupdf.Page, lang: str, dpi: int = 300, binary: str | None =
     for n, rot in enumerate(order):
         mat = pymupdf.Matrix(dpi / 72, dpi / 72).prerotate(rot)
         pix = page.get_pixmap(matrix=mat)
-        raw = ocr_pixmap(pix, lang, dpi, binary)
+        step = taetigkeit.schritt(f"Lage unklar: liest die Seite um {rot}° gedreht") if n else nullcontext()
+        with step:
+            raw = ocr_best(pix, lang, dpi, binary)
         q = quality(raw)
         if q > best_q:
             best_words, best_rot, best_q = _to_page_coords(raw, page, mat, dpi), rot, q
-        avg = sum(w.conf for w in raw) / len(raw) if raw else 0
-        if n == 0 and q >= 15 and avg >= 70:
+        if n == 0 and _good(raw):
             break
     return best_words or [], best_rot
 

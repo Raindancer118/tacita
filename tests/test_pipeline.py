@@ -487,12 +487,12 @@ def test_check_misreading_the_kept_year_does_not_black_it_out(workspace, monkeyp
     set_option(workspace, "geburtsdatum", "tag")
     set_option(workspace, "prozesse", 1)  # im selben Prozess, damit die ersetzte Texterkennung greift
     make_digital(workspace / "Eingang" / "brief.pdf", ARZTBRIEF)
-    real = output.ocr_pixmap
+    real = output.ocr_best
 
     def misread(pix, lang, dpi, binary=None):
         return [Word("B06.1957", w.x0, w.y0, w.x1, w.y1, w.conf, w.line) if "1957" in w.text else w
                 for w in real(pix, lang, dpi, binary)]
-    monkeypatch.setattr(output, "ocr_pixmap", misread)
+    monkeypatch.setattr(output, "ocr_best", misread)
     seen = []
     real_check = output.leak_check
 
@@ -679,3 +679,49 @@ def test_unreadable_page_images_fail_loudly_instead_of_coming_out_blank(tmp_path
     monkeypatch.setattr(pymupdf.TOOLS, "mupdf_warnings", lambda *a, **k: "limit error: Overly large image")
     with pytest.raises(ValueError, match="Seite 1"):
         analyse(path, "deu", "auto", 300, None)
+
+
+def _poor_scan(path: Path, kind: str) -> Path:
+    """Arztbrief als schlechter Scan: Schatten wie bei Handyfotos oder starkes Rauschen bei wenig Kontrast."""
+    import numpy as np
+
+    from conftest import _scan_pixmap
+
+    base = _scan_pixmap(ARZTBRIEF)
+    a = np.frombuffer(base.samples, np.uint8).reshape(base.height, base.width, base.n)[..., :3].mean(2) / 255
+    h, w = a.shape
+    if kind == "schatten":
+        g = (150 + a * 40) * (0.45 + 0.75 * np.mgrid[0:h, 0:w][1] / w)
+    else:
+        g = 200 + a * 40 + np.random.default_rng(1).normal(0, 14, a.shape)
+    g = np.clip(g, 0, 255).astype(np.uint8)
+    doc = pymupdf.open()
+    page = doc.new_page(width=w * 72 / 200, height=h * 72 / 200)
+    page.insert_image(page.rect, pixmap=pymupdf.Pixmap(pymupdf.csGRAY, w, h, g.tobytes(), 0))
+    doc.save(path)
+    return path
+
+
+@pytest.mark.parametrize("kind", ["schatten", "rauschen"])
+def test_low_contrast_scans_are_still_read(tmp_path, kind):
+    """Schatten und Rauschen bei wenig Kontrast: ohne Aufbereitung las die OCR hier fast nichts, die Namen wären
+    ungeschwärzt geblieben."""
+    from tacita.document import analyse
+
+    page = analyse(_poor_scan(tmp_path / "scan.pdf", kind), "deu", "auto", 300, None)[0]
+    text = " ".join(w.text for w in page.ocr_words)
+    found = [x for x in ["Behrendt", "Lindenallee", "26131", "Hoffmann", "Brigitte", "14.06.1957", "K482910375"]
+             if x in text]
+    assert len(found) >= 6, found
+
+
+def test_engine_says_what_it_is_working_on(corpus: Path):
+    """Die Zeile am Spinner zeigt ehrlich die aktuelle Arbeit, auch aus den Worker-Prozessen (prozesse: 2)."""
+    events = []
+    run(corpus, on_event=events.append)
+    texts = [e["text"] for e in events if e["event"] == "activity"]
+    assert any(t.startswith("Texterkennung Seite 1 von 1") for t in texts), texts
+    assert any(t.startswith("Schwärzt Seite") for t in texts), texts
+    assert any(t.startswith("Prüft die Ausgabe auf Reste") for t in texts), texts
+    assert any("arztbrief_scan.pdf" in t for t in texts), "nennt das Dokument"
+    assert texts[-1] == "", "nach dem Lauf ist die Zeile leer"
