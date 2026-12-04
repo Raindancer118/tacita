@@ -259,7 +259,7 @@ fn live_view_shows_every_phase() {
     h.run_steps(40);
     assert!(h.query_by_label("Wird gelesen").is_some());
     assert!(h.query_by_label("Feste Regeln: 3 Stellen").is_some());
-    assert!(h.query_by_label("Dokument 12 von 61").is_some());
+    assert!(h.query_by_label_contains("12 von 61").is_some(), "Zählung steht über dem Fortschrittsbalken");
     save(&mut h, "live-lesen");
 
     // KI: grüne Rahmen, dazu »Modell wird geladen«

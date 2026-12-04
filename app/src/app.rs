@@ -842,12 +842,12 @@ impl TacitaApp {
                     let name = d.doc.rsplit('/').next().unwrap_or(&d.doc).to_string();
                     let name_rect = Rect::from_min_size(pos2(rect.left(), img_rect.bottom() + 8.0), vec2(card_w, 18.0));
                     let mut name_ui = ui.new_child(egui::UiBuilder::new().max_rect(name_rect));
-                    name_ui.horizontal(|ui| {
-                        if let Some(st) = status.get(&d.doc) {
-                            dot(ui, status_color(p, st));
-                        }
-                        ui.add(egui::Label::new(RichText::new(&name).font(sans(13.0)).color(p.text1)).truncate());
-                    });
+                    // Status als Marke auf der Miniatur, damit die Namen in einer Linie bleiben
+                    if let Some(st) = status.get(&d.doc) {
+                        ui.painter().circle(img_rect.right_top() + vec2(-10.0, 10.0), 4.0, status_color(p, st),
+                                            Stroke::new(2.0, p.bg));
+                    }
+                    name_ui.add(egui::Label::new(RichText::new(&name).font(sans(13.0)).color(p.text1)).truncate());
                     let pages = if d.pages == 1 { "1 Seite".to_string() } else { format!("{} Seiten", d.pages) };
                     ui.painter().text(pos2(rect.left(), img_rect.bottom() + 34.0), egui::Align2::LEFT_TOP, pages,
                                       sans(12.0), p.text3);
@@ -994,10 +994,6 @@ impl TacitaApp {
             if link(ui, p, "Dieses Dokument bearbeiten").clicked() {
                 self.open_editor(&doc);
             }
-        }
-        if self.model.running && self.model.total > 0 {
-            ui.label(RichText::new(format!("Dokument {} von {}", thousands(self.model.done.max(1)),
-                                           thousands(self.model.total))).font(sans(13.0)).color(p.text3));
         }
         if let Some(r) = self.model.recent.iter().find(|r| r.doc == shown[0].doc) {
             ui.add_space(4.0);
@@ -1322,7 +1318,7 @@ impl TacitaApp {
             return;
         }
         ui.label(RichText::new("Hier konnte Tacita nicht alles sicher lesen. Bitte das Ergebnis ansehen und \
-            fehlende Stellen als Begriff ergänzen.").color(p.text2));
+            fehlende Stellen unter »Bearbeiten« schwärzen.").color(p.text2));
         ui.add_space(16.0);
         hline(ui, p);
         for d in docs {
@@ -1767,7 +1763,7 @@ impl TacitaApp {
             let missing: Vec<String> = step["modelle"].as_array().cloned().unwrap_or_default().iter()
                 .filter_map(|m| m.as_str().map(String::from)).collect();
             let loading = missing.iter().any(|m| self.model.downloads.get(m).map(String::as_str) == Some("läuft"));
-            setting_row(ui, p, "Noch nicht geladen", "Einmaliger Download, danach ohne Internet", |ui| {
+            setting_row(ui, p, "Noch nicht geladen", "Einmaliger Download", |ui| {
                 if loading {
                     ui.add(egui::Spinner::new());
                     ui.label(RichText::new("Wird geladen").font(sans(14.0)).color(p.text2));
@@ -1811,7 +1807,7 @@ impl TacitaApp {
         if g["paket"] != json!(true) {
             setting_row(ui, p, "KI auf der Grafikkarte",
                         "KI- und Klinik-Modell rechnen auf der NVIDIA-Karte statt auf dem Prozessor. Einmaliger \
-                         Download, danach ohne Internet", |ui| {
+                         Download", |ui| {
                 if secondary(ui, p, "Installieren (≈ 2 GB)").clicked() {
                     self.swap_torch(json!({"cmd": "install_ki_gpu"}));
                 }
@@ -1862,7 +1858,7 @@ impl TacitaApp {
         let installed = step["installiert"] == json!(true);
         let status = self.model.downloads.get(&id).cloned().unwrap_or_default();
         setting_row(ui, p, if installed { "Installiert" } else { "Noch nicht installiert" },
-                    "Einmaliger Download mit Prüfsumme, danach ohne Internet", |ui| {
+                    "Einmaliger Download mit Prüfsumme", |ui| {
             if status == "läuft" {
                 let (done, total, what) = self.model.download_progress.get(&id).cloned().unwrap_or((0, 0, String::new()));
                 let frac = if total > 0 { done as f32 / total as f32 } else { 0.0 };
@@ -1946,13 +1942,20 @@ impl eframe::App for TacitaApp {
 // ---------------------------------------------------------------------- Bausteine
 
 fn primary(ui: &mut Ui, p: &Palette, text: &str) -> egui::Response {
-    ui.add(egui::Button::new(RichText::new(text).font(strong(14.0)).color(p.on_ink)).fill(p.ink)
+    centered(ui, egui::Button::new(RichText::new(text).font(strong(14.0)).color(p.on_ink)).fill(p.ink)
         .stroke(Stroke::NONE).corner_radius(6).min_size(vec2(0.0, 40.0)))
 }
 
 fn secondary(ui: &mut Ui, p: &Palette, text: &str) -> egui::Response {
-    ui.add(egui::Button::new(RichText::new(text).font(strong(14.0)).color(p.text1)).fill(p.surface)
+    centered(ui, egui::Button::new(RichText::new(text).font(strong(14.0)).color(p.text1)).fill(p.surface)
         .stroke(Stroke::new(1.0, p.field_border)).corner_radius(6).min_size(vec2(0.0, 40.0)))
+}
+
+/// egui setzt die Beschriftung nach der Querausrichtung des Layouts. In oben bündigen Zeilen rutschte sie sonst
+/// an die Oberkante des Knopfs.
+fn centered(ui: &mut Ui, button: egui::Button) -> egui::Response {
+    let layout = ui.layout().with_cross_align(Align::Center);
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), 40.0), layout, |ui| ui.add(button)).inner
 }
 
 fn link(ui: &mut Ui, p: &Palette, text: &str) -> egui::Response {
