@@ -3,6 +3,15 @@
 Diese Datei zeigt die App nach einem Update an, und sie steht auf der Release-Seite. Je Version ein Abschnitt
 `## X.Y.Z`, darunter Punkte mit `- `. Kurz und für Anwender geschrieben, nicht für Entwickler.
 
+## 0.8.0
+
+- Tacita ist schneller: Scans werden etwa ein Viertel schneller gelesen, bei gleicher Erkennung. Dabei bleibt sogar etwas mehr normaler Text stehen.
+- Fehlerberichte: Bei einem Fehler meldet Tacita Fehlerart, Programmschritt und Version an den Fehlerdienst fraw. Unter der Fehlermeldung steht dann ein Code mit Vorfallsnummer, den Sie bei Rückfragen nennen können. Abschaltbar unter Einstellungen, „Über“.
+- Knöpfe sagen, was ein Klick tut, etwa „Gemma 4 26B herunterladen (14,4 GB)“, und nennen die echte Größe dessen, was fehlt.
+- Mit einer AMD- oder Intel-Grafikkarte erkennt Tacita jetzt deren Speicher und schlägt ein passendes Sprachmodell vor.
+- Erklärtexte sind kürzer, „Klinik-Modell“ heißt jetzt „Klinik-Sprachmodell“.
+- Gelesene Seiten werden einmal neu analysiert, der erste Lauf nach dem Update dauert deshalb länger.
+
 ## 0.7.1
 
 - Neues Logo: Der Name Tacita steht ausgespart in einem Schwärzungsbalken. Auch das Programmsymbol ist neu.
