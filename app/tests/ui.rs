@@ -554,3 +554,40 @@ fn error_reports_to_fraw_are_on_by_default_and_can_be_switched_off() {
     h.run_steps(2);
     assert!(!h.state().error_reports);
 }
+
+const BERICHT: &str = r#"{"component":"engine","stage":"lesen","kind":"UnreadablePage","severity":"WARNUNG",
+    "fingerprint":"engine.lesen.UnreadablePage","message":"Seite 3: ein Bild darin ist zu groß zum Lesen",
+    "trace":["tacita/document.py:212 analyse"]}"#;
+
+#[test]
+fn error_line_under_engine_error() {
+    let mut a = idle_app(true);
+    a.feed(ev(&format!(r#"{{"event":"error","message":"Ein Bild im Dokument ist zu groß zum Lesen","bericht":{BERICHT}}}"#)), 0.0);
+    let h = harness(a);
+    let _ = h.get_by_label("Fehler Q9Z2-NTZ · noch nicht gemeldet");
+}
+
+#[test]
+fn failed_document_shows_code_and_incident_once_reported() {
+    use tacita_app::fraw::Outcome;
+    let mut a = app(Page::Pruefliste, true);
+    a.feed(ev(&format!(r#"{{"event":"doc_done","doc":"2025/Befund.pdf","status":"FEHLER",
+        "reasons":["Ein Bild im Dokument ist zu groß zum Lesen"],"out":"","bericht":{BERICHT}}}"#)), 0.0);
+    a.feed(ev(r#"{"event":"state","workspace":"/w","running":false,"inbox":1,"terms":[],"exceptions":[],"questions":[],
+        "documents":[{"doc":"2025/Befund.pdf","out":"","status":"FEHLER","reasons":["Ein Bild im Dokument ist zu groß zum Lesen"]}],
+        "options":{}}"#), 0.0);
+    a.fehler.lock().unwrap().insert("2025/Befund.pdf".into(),
+        Outcome::Reported { code: "K7QM-XRT".into(), incident: "7QK3M2-X4TD".into() });
+    let mut h = harness(a);
+    save(&mut h, "pruefliste-fehlercode");
+    let _ = h.get_by_label("Fehler K7QM-XRT · Vorfall 7QK3M2-X4TD");
+}
+
+#[test]
+fn no_error_code_when_reports_are_switched_off() {
+    let mut a = idle_app(true);
+    a.error_reports = false;
+    a.feed(ev(&format!(r#"{{"event":"error","message":"Ein Bild im Dokument ist zu groß zum Lesen","bericht":{BERICHT}}}"#)), 0.0);
+    let h = harness(a);
+    assert!(h.query_by_label_contains("Q9Z2-NTZ").is_none());
+}

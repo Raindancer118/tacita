@@ -21,11 +21,13 @@ pub enum Event {
     DocDetail { doc: String, pages: Vec<EditPage> },
     /// Miniaturen der ersten Seiten im Eingang
     Inbox { docs: Vec<InboxDoc>, #[serde(default)] total: usize, #[serde(default)] more: usize },
-    DocDone { doc: String, status: String, #[serde(default)] reasons: Vec<String>, #[serde(default)] out: String },
+    DocDone { doc: String, status: String, #[serde(default)] reasons: Vec<String>, #[serde(default)] out: String,
+              /// Bereinigter Fehlerbericht für fraw (nur bei FEHLER)
+              #[serde(default)] bericht: Option<serde_json::Value> },
     Done { summary: Summary },
     Stopped,
     State(Box<StateEv>),
-    Error { message: String },
+    Error { message: String, #[serde(default)] bericht: Option<serde_json::Value> },
     Hardware(serde_json::Map<String, serde_json::Value>),
     Download {
         model: String,
@@ -437,7 +439,7 @@ impl Model {
                 self.running = s.running || self.running && self.phase.is_some();
                 self.state = *s;
             }
-            Event::Error { message } => {
+            Event::Error { message, .. } => {
                 self.stopping = false;
                 self.error = Some(message);
             }

@@ -725,3 +725,29 @@ def test_engine_says_what_it_is_working_on(corpus: Path):
     assert any(t.startswith("Prüft die Ausgabe auf Reste") for t in texts), texts
     assert any("arztbrief_scan.pdf" in t for t in texts), "nennt das Dokument"
     assert texts[-1] == "", "nach dem Lauf ist die Zeile leer"
+
+
+def test_broken_document_reports_a_clean_error_to_the_app(workspace):
+    """Ein kaputtes Dokument kommt als doc_done mit Bericht für fraw an, ohne seinen Dateinamen."""
+    (workspace / "Eingang" / "Befund_Mueller_Hans.pdf").write_bytes(b"%PDF-1.7 kaputt")
+    events = []
+    run(workspace, on_event=events.append)
+    done = [e for e in events if e["event"] == "doc_done" and e["status"] == "FEHLER"]
+    assert len(done) == 1, events
+    b = done[0]["bericht"]
+    assert b["fingerprint"].startswith("engine.lesen.") and b["component"] == "engine"
+    assert "Mueller" not in str(b), b
+
+
+def test_upright_pages_skip_the_orientation_check(tmp_path, monkeypatch):
+    """Die Lageerkennung kostet je Seite einen Tesseract-Lauf. Liest sich die Seite ungedreht gut und liegen die
+    Wörter waagerecht, ist sie aufrecht."""
+    from tacita import ocr
+    from tacita.document import analyse
+
+    calls = []
+    real = ocr._osd
+    monkeypatch.setattr(ocr, "_osd", lambda *a, **k: calls.append(1) or real(*a, **k))
+    page = analyse(make_scan(tmp_path / "scan.pdf", ARZTBRIEF), "deu", "auto", 300, None)[0]
+    assert page.ocr_rotation == 0 and "Behrendt" in " ".join(w.text for w in page.ocr_words)
+    assert calls == []

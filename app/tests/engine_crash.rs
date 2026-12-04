@@ -26,7 +26,7 @@ fn engine_crash_reason_reaches_the_user() {
     let end = Instant::now() + Duration::from_secs(10);
     let mut message = None;
     while Instant::now() < end && message.is_none() {
-        if let Ok(Event::Error { message: m }) = engine.events.recv_timeout(Duration::from_millis(200)) {
+        if let Ok(Event::Error { message: m, .. }) = engine.events.recv_timeout(Duration::from_millis(200)) {
             message = Some(m);
         }
     }

@@ -128,6 +128,12 @@ pub struct TacitaApp {
     pub seen_version: Option<String>,
     pub error_reports: bool,
     pub fraw_url: String,
+    /// Ergebnis der Fehlermeldung an fraw je Fehler: »engine« oder der Dokumentpfad
+    pub fehler: std::sync::Arc<std::sync::Mutex<HashMap<String, crate::fraw::Outcome>>>,
+    /// Vorfalls-ID des Berichts → Schlüssel in `fehler`, damit das Zustell-Ergebnis zugeordnet werden kann
+    fehler_ids: std::sync::Arc<std::sync::Mutex<HashMap<String, String>>>,
+    last_fraw_flush: f64,
+    repaint: Option<egui::Context>,
     /// Eingabe im Feld, wird erst bei gültiger Adresse übernommen
     fraw_input: String,
     fraw_invalid: bool,
@@ -201,6 +207,10 @@ impl TacitaApp {
             fraw_url: fraw_standard(),
             fraw_input: fraw_standard(),
             fraw_invalid: false,
+            fehler: Default::default(),
+            fehler_ids: Default::default(),
+            last_fraw_flush: f64::NEG_INFINITY,
+            repaint: None,
         }
     }
 
@@ -235,6 +245,14 @@ impl TacitaApp {
     }
 
     pub fn feed(&mut self, ev: Event, now: f64) {
+        match &ev {
+            Event::Error { bericht: Some(b), .. } => self.report_error("engine", b),
+            Event::DocDone { doc, status, bericht: Some(b), .. } if status == "FEHLER" => {
+                let doc = doc.clone();
+                self.report_error(&doc, b);
+            }
+            _ => {}
+        }
         if matches!(&ev, Event::Download { model, status, .. } if model == "ki_gpu" && status == "fertig") {
             self.restart_engine = true;
         }
@@ -285,6 +303,8 @@ impl TacitaApp {
         }
         let now = ctx.input(|i| i.time);
         self.maybe_check_update(&ctx);
+        self.repaint = Some(ctx.clone());
+        self.maybe_flush_fraw(now);
         if self.restart_engine && self.engine.is_some() && !self.model.running {
             self.restart_engine = false;
             self.connect(&ctx);
@@ -476,6 +496,59 @@ impl TacitaApp {
         }
     }
 
+    /// Fehler an fraw melden (wenn erlaubt). Das Ergebnis erscheint unter der Fehlermeldung: Code und Vorfall oder,
+    /// ohne Zustellung, der feste Offline-Code. Gesendet wird im Hintergrund, die Warteschlange liegt auf der Platte.
+    fn report_error(&mut self, key: &str, bericht: &serde_json::Value) {
+        if !self.error_reports {
+            return;
+        }
+        let Some(report) = crate::fraw::report_from(bericht, unix_now()) else { return };
+        let mut fehler = self.fehler.lock().unwrap();
+        let (Some(api_key), true) = (crate::fraw::KEY, self.persist) else {
+            fehler.insert(key.to_string(), crate::fraw::Outcome::NotReported);  // Test- oder Entwicklungsbuild
+            return;
+        };
+        fehler.insert(key.to_string(), crate::fraw::Outcome::Sending);
+        drop(fehler);
+        self.fehler_ids.lock().unwrap().insert(report.report_id.clone(), key.to_string());
+        crate::fraw::enqueue(&crate::fraw::queue_path(), report, unix_now());
+        self.flush_fraw(api_key);
+    }
+
+    /// Wartende Berichte zustellen: beim Start und danach alle 15 Minuten, falls etwas liegen geblieben ist.
+    fn maybe_flush_fraw(&mut self, now: f64) {
+        let Some(api_key) = crate::fraw::KEY else { return };
+        if !self.persist || !self.error_reports || now - self.last_fraw_flush < 900.0 {
+            return;
+        }
+        self.last_fraw_flush = now;
+        if !crate::fraw::load(&crate::fraw::queue_path()).is_empty() {
+            self.flush_fraw(api_key);
+        }
+    }
+
+    fn flush_fraw(&self, api_key: &'static str) {
+        let (fehler, ids, url, ctx) = (self.fehler.clone(), self.fehler_ids.clone(), self.fraw_url.clone(),
+                                       self.repaint.clone());
+        std::thread::spawn(move || {
+            for (rid, outcome) in crate::fraw::deliver(&crate::fraw::queue_path(), &url, api_key) {
+                if let Some(key) = ids.lock().unwrap().get(&rid) {
+                    fehler.lock().unwrap().insert(key.clone(), outcome);
+                }
+            }
+            if let Some(ctx) = ctx {
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    /// Zeile unter einer Fehlermeldung: »Fehler K7QM-XRT · Vorfall 7QK3M2-X4TD« bzw. der Offline-Code
+    fn error_code_line(&self, ui: &mut Ui, p: &Palette, key: &str) {
+        if let Some(outcome) = self.fehler.lock().unwrap().get(key) {
+            ui.label(RichText::new(outcome.line()).font(sans(13.0)).color(p.text3));
+        }
+    }
+
     fn update_busy(&self) -> bool {
         matches!(*self.update.lock().unwrap(), crate::updater::Status::Checking
                  | crate::updater::Status::Downloading(_) | crate::updater::Status::Ready { .. })
@@ -631,9 +704,10 @@ impl TacitaApp {
                     ui.painter().rect_filled(r, CornerRadius::ZERO, p.err);
                     // Platz für den Knopf rechts lassen, sonst bricht ein langer Text nicht um und läuft aus dem Fenster
                     let text_w = (ui.available_width() - 170.0).max(120.0);
-                    ui.scope(|ui| {
+                    ui.vertical(|ui| {
                         ui.set_max_width(text_w);
                         ui.add(egui::Label::new(RichText::new(msg).color(p.text1)).wrap());
+                        self.error_code_line(ui, p, "engine");
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if secondary(ui, p, "Engine neu starten").clicked() {
@@ -1364,6 +1438,9 @@ impl TacitaApp {
                     });
                     for r in &d.reasons {
                         ui.label(RichText::new(r).font(sans(14.0)).color(p.text2));
+                    }
+                    if d.status == "FEHLER" {
+                        self.error_code_line(ui, p, &d.doc);
                     }
                 });
                 ui.with_layout(Layout::right_to_left(Align::Min), |ui| {

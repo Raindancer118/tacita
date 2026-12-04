@@ -45,7 +45,7 @@ impl Engine {
             for line in BufReader::new(stdout).lines() {
                 let Ok(line) = line else { break };
                 let ev = serde_json::from_str(&line)
-                    .unwrap_or_else(|e| Event::Error { message: format!("Unlesbare Antwort der Engine: {e}") });
+                    .unwrap_or_else(|e| Event::Error { message: format!("Unlesbare Antwort der Engine: {e}"), bericht: None });
                 if tx.send(ev).is_err() {
                     break;
                 }
@@ -56,7 +56,7 @@ impl Engine {
                 message = format!("{message} {reason}");
             }
             crate::start::log(&format!("{message} (Details in {})", err_log.display()));
-            let _ = tx.send(Event::Error { message });
+            let _ = tx.send(Event::Error { message, bericht: None });
             wake();
         });
         Ok(Engine { child, stdin, events: rx })

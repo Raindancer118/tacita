@@ -25,6 +25,7 @@ from .config import Settings, load_settings, profile_terms
 from .detect import (SOURCE_PRIORITY, Finding, cue_findings, entity_key, harmless_model_text, pattern_findings,
                      stream_text, plausible_model_finding, term_findings, trim_entity)
 from .document import ANALYSE_VERSION, SUPPORTED, PageData, analyse, fehlertext
+from .fehlerbericht import bericht
 from .output import boxes_for, heal_text, render_pdf, render_text
 from .placeholders import Registry
 from .rare import matcher as rare_matcher
@@ -46,6 +47,7 @@ class DocResult:
     ocr_pages: int = 0
     findings: int = 0
     healed: int = 0
+    bericht: dict | None = None  # bereinigt für den Fehlerdienst, siehe fehlerbericht.py
 
 
 @dataclass
@@ -143,7 +145,7 @@ def _analyse_doc(s: Settings, path: Path, rel: str) -> dict:
             live = []  # die Live-Ansicht ist nur Anzeige und darf den Lauf nie stören
         return {"rel": rel, "sha": sha, "hit": hit, "cues": cues, "pages": len(pages), "live": live}
     except Exception as e:  # ein kaputtes Dokument darf den Lauf nicht stoppen
-        return {"rel": rel, "error": fehlertext(e)}
+        return {"rel": rel, "error": fehlertext(e), "bericht": bericht(e, "lesen")}
 
 
 def _rule_findings(s: Settings, pages: list[PageData], matcher: TermMatcher) -> list[Finding]:
@@ -296,7 +298,7 @@ def _findings_job(item: tuple[str, str]) -> tuple[str, list[list]]:
             taetigkeit.melde("Sucht Namen, Adressen und Nummern")
             return rel, [f.to_list() for f in _doc_findings(sha)]
     except Exception as e:
-        return rel, [["ERROR", fehlertext(e)]]
+        return rel, [["ERROR", fehlertext(e), bericht(e, "funde")]]
 
 
 def _render_job(job: dict) -> dict:
@@ -356,6 +358,7 @@ def _render_doc(job: dict) -> dict:
     except Exception as e:
         res.status = "FEHLER"
         res.reasons.append(fehlertext(e))
+        res.bericht = bericht(e, "schwaerzen")
         previews = []
     return {**asdict(res), "previews": previews}
 
@@ -552,10 +555,12 @@ def _run(ws: Path, progress, emit, cancel) -> RunResult:
     # 1. Lesen + OCR (alte Live-Bilder vorher weg, sie sind nur Anzeige)
     shutil.rmtree(s.intern / "vorschau", ignore_errors=True)
     analysed, errors, hits = [], {}, 0
+    berichte: dict[str, dict | None] = {}
     emit({"event": "phase", "name": "lesen", "total": len(files)})
     for i, r in enumerate(_map(_analyse_job, files, s, base_terms, workers), 1):
         if "error" in r:
             errors[r["rel"]] = r["error"]
+            berichte[r["rel"]] = r.get("bericht")
         else:
             analysed.append(r)
             hits += r["hit"]
@@ -583,6 +588,7 @@ def _run(ws: Path, progress, emit, cancel) -> RunResult:
     for rel, flist in _map(_findings_job, [(a["rel"], a["sha"]) for a in analysed], s, all_terms, workers):
         if flist and flist[0][0] == "ERROR":
             errors[rel] = flist[0][1]
+            berichte[rel] = flist[0][2] if len(flist[0]) > 2 else None
         else:
             findings[rel] = flist
         check()
@@ -654,13 +660,15 @@ def _run(ws: Path, progress, emit, cancel) -> RunResult:
             for pv in previews:
                 emit({"event": "preview", "doc": res.relpath, "pages": res.pages, **pv})
             emit({"event": "doc_done", "doc": res.relpath, "status": res.status, "reasons": res.reasons,
-                  "hints": res.hints, "out": res.out_relpath})
+                  "hints": res.hints, "out": res.out_relpath, "bericht": res.bericht})
             emit({"event": "progress", "phase": "schwaerzen", "done": i, "total": len(jobs), "doc": res.relpath})
             check()
     finally:
         _save_json(status_path, status)
     for rel, err in errors.items():
-        results[rel] = DocResult(rel, status="FEHLER", reasons=[err])
+        results[rel] = DocResult(rel, status="FEHLER", reasons=[err], bericht=berichte.get(rel))
+        emit({"event": "doc_done", "doc": rel, "status": "FEHLER", "reasons": [err], "hints": [], "out": "",
+              "bericht": berichte.get(rel)})
     status = {k: v for k, v in status.items() if k in results}
     _save_json(status_path, status)
 
