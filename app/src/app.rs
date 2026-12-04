@@ -48,6 +48,27 @@ struct Config {
     /// Version, deren Neuigkeiten zuletzt ausgeblendet wurden
     #[serde(default)]
     seen_version: Option<String>,
+    /// Anonyme Fehlerberichte an fraw
+    #[serde(default = "ja")]
+    error_reports: bool,
+    #[serde(default = "fraw_standard")]
+    fraw_url: String,
+}
+
+pub const FRAW_STANDARD: &str = "https://fraw.tstieh.de";
+
+fn fraw_standard() -> String {
+    FRAW_STANDARD.to_string()
+}
+
+/// Adresse des Fehlerdienstes, bereinigt. Nur https: Berichte gehen nie unverschlüsselt durchs Netz,
+/// http nur an diesen Rechner selbst (eigener Testserver).
+pub fn fraw_url(input: &str) -> Option<String> {
+    let url = input.trim().trim_end_matches('/');
+    let host = url.strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://").filter(|h| h.starts_with("localhost") || h.starts_with("127.0.0.1")))?;
+    let ok = !host.is_empty() && !host.contains(char::is_whitespace) && !host.starts_with(['/', ':', '.']);
+    ok.then(|| url.to_string())
 }
 
 fn ja() -> bool {
@@ -105,6 +126,11 @@ pub struct TacitaApp {
     /// Release Notes, die gerade als Karte oben stehen (leer: keine Karte)
     pub news: Vec<crate::neu::Release>,
     pub seen_version: Option<String>,
+    pub error_reports: bool,
+    pub fraw_url: String,
+    /// Eingabe im Feld, wird erst bei gültiger Adresse übernommen
+    fraw_input: String,
+    fraw_invalid: bool,
 }
 
 impl TacitaApp {
@@ -128,6 +154,9 @@ impl TacitaApp {
         app.news = crate::neu::since(&crate::neu::parse(crate::neu::NOTES), cfg.seen_version.as_deref(),
                                      env!("CARGO_PKG_VERSION"));
         app.seen_version = cfg.seen_version;
+        app.error_reports = cfg.error_reports;
+        app.fraw_url = fraw_url(&cfg.fraw_url).unwrap_or_else(fraw_standard);
+        app.fraw_input = app.fraw_url.clone();
         app.persist = true;
         crate::theme::apply(ctx, app.dark);
         app.connect(ctx);
@@ -168,6 +197,10 @@ impl TacitaApp {
             update_requested: false,
             news: vec![],
             seen_version: None,
+            error_reports: true,
+            fraw_url: fraw_standard(),
+            fraw_input: fraw_standard(),
+            fraw_invalid: false,
         }
     }
 
@@ -233,7 +266,8 @@ impl TacitaApp {
         if let Some(path) = config_path() {
             let _ = std::fs::create_dir_all(path.parent().unwrap());
             let cfg = Config { workspace: Some(self.workspace.clone()), theme: self.theme, auto_update: self.auto_update,
-                               last_update_check: self.last_update_check, seen_version: self.seen_version.clone() };
+                               last_update_check: self.last_update_check, seen_version: self.seen_version.clone(),
+                               error_reports: self.error_reports, fraw_url: self.fraw_url.clone() };
             let _ = std::fs::write(path, serde_json::to_string_pretty(&cfg).unwrap_or_default());
         }
     }
@@ -1441,7 +1475,8 @@ impl TacitaApp {
             }
         });
         ui.label(RichText::new("Das Schwärzen läuft vollständig auf diesem Rechner, die Engine hat eine Netzsperre. \
-            Ins Internet gehen nur die Suche nach Updates und Downloads, die Sie selbst anstoßen.")
+            Ins Internet gehen nur die Suche nach Updates, Downloads, die Sie selbst anstoßen, und auf Wunsch \
+            Fehlerberichte.")
             .font(sans(14.0)).color(p.text3));
         let status = self.update.lock().unwrap().clone();
         let desc = match status {
@@ -1465,6 +1500,42 @@ impl TacitaApp {
         let busy = self.update_busy();
         if ui.add_enabled_ui(!busy, |ui| secondary(ui, p, "Nach Updates suchen")).inner.clicked() && !busy {
             self.update_requested = true;
+        }
+        ui.add_space(12.0);
+        let fraw = egui::Image::new(egui::include_image!("../assets/fraw.svg")).tint(p.text1)
+            .fit_to_exact_size(vec2(50.0, 23.0)).alt_text("fraw");
+        setting_row_with(ui, p, |ui| {
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.label(RichText::new("Anonyme Fehlerberichte senden an").font(strong(15.0)).color(p.text1));
+                ui.add_space(2.0);
+                ui.add(fraw);
+            });
+        }, "Bei einem Fehler gehen nur Fehlerart, Programmschritt und Version an den Fehlerdienst, nie ein \
+           Dokument, Name oder Dateiname", |ui| {
+            let current = if self.error_reports { "true" } else { "false" };
+            if let Some(v) = segmented(ui, p, &[("true", "An"), ("false", "Aus")], current) {
+                self.error_reports = v == "true";
+                self.save_config();
+            }
+        });
+        let desc = if self.fraw_invalid { "Nur https-Adressen, z. B. https://fraw.tstieh.de" } else { "" };
+        let mut commit = false;
+        setting_row(ui, p, "fraw-Server", desc, |ui| {
+            let r = ui.add_enabled(self.error_reports, egui::TextEdit::singleline(&mut self.fraw_input)
+                .desired_width(280.0).margin(Margin::symmetric(10, 8)));
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "fraw-Server"));
+            commit = r.lost_focus();
+        });
+        if commit {
+            match fraw_url(&self.fraw_input) {
+                Some(url) => {
+                    self.fraw_invalid = false;
+                    self.fraw_input = url.clone();
+                    self.fraw_url = url;
+                    self.save_config();
+                }
+                None => self.fraw_invalid = true,
+            }
         }
     }
 
@@ -1951,6 +2022,9 @@ fn secondary(ui: &mut Ui, p: &Palette, text: &str) -> egui::Response {
 /// egui setzt die Beschriftung nach der Querausrichtung des Layouts. In oben bündigen Zeilen rutschte sie sonst
 /// an die Oberkante des Knopfs.
 fn centered(ui: &mut Ui, button: egui::Button) -> egui::Response {
+    if !ui.layout().is_horizontal() {
+        return ui.add(button);  // untereinander: Querausrichtung ist horizontal, der Knopf bliebe nicht links
+    }
     let layout = ui.layout().with_cross_align(Align::Center);
     ui.allocate_ui_with_layout(vec2(ui.available_width(), 40.0), layout, |ui| ui.add(button)).inner
 }
@@ -2032,11 +2106,19 @@ fn row(ui: &mut Ui, p: &Palette, content: impl FnOnce(&mut Ui, &Palette)) {
 
 /// Einstellungszeile: Titel und Erklärung links, Bedienelement rechts, Haarlinie darunter.
 fn setting_row(ui: &mut Ui, p: &Palette, title: &str, desc: &str, control: impl FnOnce(&mut Ui)) {
+    setting_row_with(ui, p, |ui| {
+        ui.add(egui::Label::new(RichText::new(title).font(strong(15.0)).color(p.text1)).wrap());
+    }, desc, control);
+}
+
+/// Wie setting_row, der Titel darf aber mehr als Text sein (etwa ein Logo).
+fn setting_row_with(ui: &mut Ui, p: &Palette, title: impl FnOnce(&mut Ui), desc: &str,
+                    control: impl FnOnce(&mut Ui)) {
     ui.add_space(12.0);
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             ui.set_width((ui.available_width() - 420.0).max(240.0));
-            ui.add(egui::Label::new(RichText::new(title).font(strong(15.0)).color(p.text1)).wrap());
+            title(ui);
             if !desc.is_empty() {
                 ui.add(egui::Label::new(RichText::new(desc).font(sans(13.0)).color(p.text3)).wrap());
             }
@@ -2170,3 +2252,20 @@ fn load_config() -> Config {
 fn default_workspace() -> PathBuf {
     dirs::document_dir().or_else(dirs::home_dir).unwrap_or_default().join("Tacita")
 }
+
+#[cfg(test)]
+mod fraw_tests {
+    use super::fraw_url;
+
+    #[test]
+    fn only_encrypted_report_addresses_are_accepted() {
+        assert_eq!(fraw_url(" https://fraw.tstieh.de/ "), Some("https://fraw.tstieh.de".to_string()));
+        assert_eq!(fraw_url("https://fehler.praxis.example:8443"), Some("https://fehler.praxis.example:8443".into()));
+        assert_eq!(fraw_url("http://localhost:8080"), Some("http://localhost:8080".into()), "lokal zum Testen");
+        assert_eq!(fraw_url("http://fraw.tstieh.de"), None, "unverschlüsselt ins Netz");
+        assert_eq!(fraw_url("fraw.tstieh.de"), None);
+        assert_eq!(fraw_url("https://"), None);
+        assert_eq!(fraw_url("https://a b.de"), None);
+    }
+}
+

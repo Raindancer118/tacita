@@ -525,3 +525,20 @@ fn release_notes_show_once_after_an_update() {
     h.run_steps(2);
     let _ = h.get_by_label_contains(&format!("Neu in Tacita {}", env!("CARGO_PKG_VERSION")));
 }
+
+#[test]
+fn error_reports_to_fraw_are_on_by_default_and_can_be_switched_off() {
+    let a = app(Page::Einstellungen, true);
+    assert!(a.error_reports, "Standard: an");
+    assert_eq!(a.fraw_url, "https://fraw.tstieh.de");
+    let mut h = harness_sized(a, 3900.0);
+    save(&mut h, "einstellungen-fraw");
+    let _ = h.get_by_label("Anonyme Fehlerberichte senden an");
+    let _ = h.get_by_label("fraw");
+    let _ = h.get_by_label_contains("nie ein Dokument, Name oder Dateiname");
+    let url = h.get_all_by_role(egui::accesskit::Role::TextInput).last().unwrap();
+    assert_eq!(url.value().as_deref(), Some("https://fraw.tstieh.de"));
+    h.get_all_by_label("Aus").last().unwrap().click();
+    h.run_steps(2);
+    assert!(!h.state().error_reports);
+}
