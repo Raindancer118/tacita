@@ -45,6 +45,9 @@ struct Config {
     /// Letzte Suche nach Updates (Unix-Sekunden)
     #[serde(default)]
     last_update_check: u64,
+    /// Version, deren Neuigkeiten zuletzt ausgeblendet wurden
+    #[serde(default)]
+    seen_version: Option<String>,
 }
 
 fn ja() -> bool {
@@ -99,6 +102,9 @@ pub struct TacitaApp {
     pub update: std::sync::Arc<std::sync::Mutex<crate::updater::Status>>,
     /// Von Hand angestoßene Suche, gilt auch bei abgeschalteter Automatik
     pub update_requested: bool,
+    /// Release Notes, die gerade als Karte oben stehen (leer: keine Karte)
+    pub news: Vec<crate::neu::Release>,
+    pub seen_version: Option<String>,
 }
 
 impl TacitaApp {
@@ -119,6 +125,9 @@ impl TacitaApp {
         app.theme = cfg.theme;
         app.auto_update = cfg.auto_update;
         app.last_update_check = cfg.last_update_check;
+        app.news = crate::neu::since(&crate::neu::parse(crate::neu::NOTES), cfg.seen_version.as_deref(),
+                                     env!("CARGO_PKG_VERSION"));
+        app.seen_version = cfg.seen_version;
         app.persist = true;
         crate::theme::apply(ctx, app.dark);
         app.connect(ctx);
@@ -157,6 +166,8 @@ impl TacitaApp {
             last_update_check: 0,
             update: Default::default(),
             update_requested: false,
+            news: vec![],
+            seen_version: None,
         }
     }
 
@@ -222,7 +233,7 @@ impl TacitaApp {
         if let Some(path) = config_path() {
             let _ = std::fs::create_dir_all(path.parent().unwrap());
             let cfg = Config { workspace: Some(self.workspace.clone()), theme: self.theme, auto_update: self.auto_update,
-                               last_update_check: self.last_update_check };
+                               last_update_check: self.last_update_check, seen_version: self.seen_version.clone() };
             let _ = std::fs::write(path, serde_json::to_string_pretty(&cfg).unwrap_or_default());
         }
     }
@@ -530,8 +541,55 @@ impl TacitaApp {
             });
     }
 
+    /// Neuigkeiten nach einem Update, einmal, bis »Ausblenden«. Gleiche Karte wie das Update-Banner.
+    fn news_card(&mut self, ui: &mut Ui, p: &Palette) {
+        if self.news.is_empty() {
+            return;
+        }
+        let title = match self.news.as_slice() {
+            [one] => format!("Neu in Tacita {}", one.version),
+            _ => "Neu seit dem letzten Update".to_string(),
+        };
+        let several = self.news.len() > 1;
+        let news = self.news.clone();
+        let mut hide = false;
+        ui.add_space(16.0);
+        Frame::NONE.fill(p.surface).stroke(Stroke::new(1.0, p.line)).corner_radius(6)
+            .inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(3.0, 20.0), Sense::hover());
+                    ui.painter().rect_filled(r, CornerRadius::ZERO, p.live);
+                    ui.label(RichText::new(title).font(strong(14.0)).color(p.text1));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        hide = secondary(ui, p, "Ausblenden").clicked();
+                    });
+                });
+                for release in &news {
+                    if several {
+                        ui.add_space(8.0);
+                        ui.label(RichText::new(format!("Version {}", release.version)).font(strong(13.0)).color(p.text2));
+                    }
+                    for item in &release.items {
+                        ui.add_space(4.0);
+                        ui.horizontal_top(|ui| {
+                            ui.add_space(11.0);
+                            ui.label(RichText::new("·").font(sans(14.0)).color(p.text3));
+                            ui.add(egui::Label::new(RichText::new(item).font(sans(14.0)).color(p.text1)).wrap());
+                        });
+                    }
+                }
+            });
+        if hide {
+            self.news.clear();
+            self.seen_version = Some(env!("CARGO_PKG_VERSION").to_string());
+            self.save_config();
+        }
+    }
+
     fn banner(&mut self, ui: &mut Ui, p: &Palette) {
         self.update_banner(ui, p);
+        self.news_card(ui, p);
         let msg = self.engine_error.clone().or_else(|| self.model.error.clone());
         let Some(msg) = msg else { return };
         ui.add_space(16.0);
@@ -659,9 +717,7 @@ impl TacitaApp {
         ui.label(RichText::new(format!("Eingang: {} Dokumente", thousands(n))).font(strong(33.0)).color(p.text1));
         ui.add_space(12.0);
         ui.label(RichText::new(
-            "Tacita liest jedes Dokument, schwärzt Namen, Adressen, Nummern und sehr seltene Erkrankungen \
-             und liest das Ergebnis zur Kontrolle noch einmal. Unsichere Stellen werden vorsorglich geschwärzt \
-             und unter Rückfragen gesammelt.").font(sans(16.0)).color(p.text2));
+            "Unsichere Stellen werden vorsorglich geschwärzt und unter Rückfragen gesammelt.").font(sans(16.0)).color(p.text2));
         ui.add_space(8.0);
         ui.label(RichText::new(format!("Dokumente liegen in {}", self.workspace.join("Eingang").display()))
             .font(sans(13.0)).color(p.text3));
@@ -690,21 +746,25 @@ impl TacitaApp {
         let frac = if m.total > 0 { m.done as f32 / m.total as f32 } else { 0.0 };
         ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(r.width() * frac, 4.0)), CornerRadius::same(2), p.live);
         ui.add_space(6.0);
-        let detail = m.detail.clone();
         let doc = m.current_doc.clone();
-        if detail.is_empty() {
+        if !self.status_line(ui, p, now) {
             ui.label(RichText::new(doc).font(sans(12.0)).color(p.text3));
-        } else {
-            // Lange Wartezeiten (Modell laden, Sprachmodell auf der CPU) sichtbar machen, mit laufender Uhr
-            let since = crate::model::clock(now - m.detail_since);
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().size(16.0).color(p.live));
-                ui.add_space(4.0);
-                ui.label(RichText::new(detail).font(strong(14.0)).color(p.text1));
-                ui.label(RichText::new(format!("· {since}")).font(sans(14.0)).color(p.text3));
-            });
         }
+    }
+
+    /// Woran die Engine gerade arbeitet, mit laufender Uhr: hängt ein Schritt, sieht man es an der Zeit.
+    /// Gibt zurück, ob etwas gezeigt wurde.
+    fn status_line(&self, ui: &mut Ui, p: &Palette, now: f64) -> bool {
+        let Some((text, since)) = self.model.status_line() else { return false };
+        let (text, since) = (text.to_string(), crate::model::clock(now - since));
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.add(egui::Spinner::new().size(16.0).color(p.live));
+            ui.add_space(4.0);
+            ui.label(RichText::new(text).font(strong(14.0)).color(p.text1));
+            ui.label(RichText::new(format!("· {since}")).font(sans(14.0)).color(p.text3));
+        });
+        true
     }
 
     /// Mehrere Phasen gleichzeitig: eine Zeile je Phase, darunter die Wartemeldung des Sprachmodells.
@@ -731,17 +791,9 @@ impl TacitaApp {
             ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(r.width() * frac, 4.0)), CornerRadius::same(2),
                                      p.live);
         }
-        let m = &self.model;
-        if !m.detail.is_empty() {
-            let since = crate::model::clock(now - m.detail_since);
-            ui.add_space(10.0);
-            let detail = m.detail.clone();
-            ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().size(16.0).color(p.live));
-                ui.add_space(4.0);
-                ui.label(RichText::new(detail).font(strong(14.0)).color(p.text1));
-                ui.label(RichText::new(format!("· {since}")).font(sans(14.0)).color(p.text3));
-            });
+        if self.model.status_line().is_some() {
+            ui.add_space(6.0);
+            self.status_line(ui, p, now);
         }
     }
 
@@ -1039,7 +1091,7 @@ impl TacitaApp {
     // ------------------------------------------------------------------ Begriffe
 
     fn begriffe(&mut self, ui: &mut Ui, p: &Palette) {
-        ui.label(RichText::new("Wird in allen Dokumenten geschwärzt, auch mit Tipp- und Lesefehlern.").color(p.text2));
+        ui.label(RichText::new("Findet jeden Begriff auch mit Tipp- und Lesefehlern.").color(p.text2));
         ui.add_space(16.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().interact_size.y = 40.0;
@@ -1080,8 +1132,8 @@ impl TacitaApp {
         ui.add_space(32.0);
         let exceptions = self.model.state.exceptions.clone();
         section(ui, p, &format!("Nie schwärzen ({})", exceptions.len()));
-        ui.label(RichText::new("Wörter, die die KI nie schwärzen soll, etwa Fachbegriffe aus Ihrem Gebiet. \
-            Telefonnummern, Kennnummern, Geburtsdaten und Begriffe aus »Immer schwärzen« werden trotzdem geschwärzt.")
+        ui.label(RichText::new("Etwa Fachbegriffe aus Ihrem Gebiet. Telefonnummern, Kennnummern, Geburtsdaten und \
+            Begriffe aus »Immer schwärzen« werden trotzdem geschwärzt.")
             .font(sans(13.0)).color(p.text3));
         ui.add_space(8.0);
         ui.horizontal(|ui| {
@@ -1355,7 +1407,7 @@ impl TacitaApp {
         ui.add_space(32.0);
         section(ui, p, "Arbeitsordner");
         let path = self.workspace.display().to_string();
-        setting_row(ui, p, &path, "Eingang, Ausgang, Bericht und Begriffslisten liegen hier", |ui| {
+        setting_row(ui, p, &path, "", |ui| {
             if secondary(ui, p, "Ordner wechseln").clicked()
                 && let Some(dir) = rfd::FileDialog::new().set_directory(&self.workspace).pick_folder() {
                     self.workspace = dir;
@@ -1387,8 +1439,14 @@ impl TacitaApp {
         ui.add_space(32.0);
         section(ui, p, "Über");
         let engine = self.model.version.clone().unwrap_or_else(|| "nicht verbunden".into());
-        ui.label(RichText::new(format!("Tacita {} · Engine {}", env!("CARGO_PKG_VERSION"), engine))
-            .font(sans(14.0)).color(p.text2));
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("Tacita {} · Engine {}", env!("CARGO_PKG_VERSION"), engine))
+                .font(sans(14.0)).color(p.text2));
+            ui.add_space(8.0);
+            if link(ui, p, "Was ist neu").clicked() {
+                self.news = crate::neu::since(&crate::neu::parse(crate::neu::NOTES), None, env!("CARGO_PKG_VERSION"));
+            }
+        });
         ui.label(RichText::new("Das Schwärzen läuft vollständig auf diesem Rechner, die Engine hat eine Netzsperre. \
             Ins Internet gehen nur die Suche nach Updates und Downloads, die Sie selbst anstoßen.")
             .font(sans(14.0)).color(p.text3));
@@ -1481,8 +1539,7 @@ impl TacitaApp {
 
     fn schwaerzen_rows(&mut self, ui: &mut Ui, p: &Palette) {
         ui.add_space(8.0);
-        ui.label(RichText::new("Änderungen gelten ab dem nächsten Lauf. Begriffe unter »Immer schwärzen« werden \
-            unabhängig davon immer geschwärzt.").font(sans(14.0)).color(p.text3));
+        ui.label(RichText::new("Änderungen gelten ab dem nächsten Lauf.").font(sans(14.0)).color(p.text3));
         setting_row(ui, p, "Modus",
                     "Wie bereitwillig unsichere KI-Funde geschwärzt werden. Aggressiv übersieht am wenigsten, \
                      schwärzt aber auch mehr, was eigentlich stehen bleiben dürfte", |ui| {
@@ -1526,7 +1583,7 @@ impl TacitaApp {
     }
 
     fn erkennung_rows(&mut self, ui: &mut Ui, p: &Palette) {
-        setting_row(ui, p, "KI-Erkennung", "Findet Namen und Einrichtungen, die keine Regel kennt. Läuft lokal", |ui| {
+        setting_row(ui, p, "KI-Erkennung", "Findet Namen und Einrichtungen, die keine Regel kennt", |ui| {
             self.choice(ui, p, "ki_erkennung", &[("true", "An"), ("false", "Aus")]);
         });
         setting_row(ui, p, "Gegenprüfung", "Liest jedes fertige Dokument noch einmal und schwärzt Reste nach", |ui| {
@@ -1647,7 +1704,7 @@ impl TacitaApp {
 
         // Sprachmodell
         setting_row(ui, p, "Lokales Sprachmodell",
-                    "Dritter Detektor, versteht den Satzzusammenhang. Läuft nur auf diesem Rechner", |ui| {
+                    "Versteht den Satzzusammenhang und findet, was Regeln und KI übersehen", |ui| {
             self.choice(ui, p, "sprachmodell.aktiv", &[("true", "An"), ("false", "Aus")]);
         });
         if self.option_str("sprachmodell.aktiv") == "true" {
@@ -1762,7 +1819,7 @@ impl TacitaApp {
             return;
         }
         let desc = if self.option_str("ki_gpu") != "true" {
-            "Aus: KI- und Klinik-Modell rechnen auf dem Prozessor"
+            ""
         } else if g["geraet"] == json!("cuda") {
             "Läuft auf der Grafikkarte"
         } else {

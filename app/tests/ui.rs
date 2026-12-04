@@ -492,3 +492,36 @@ fn ready_update_only_promises_the_next_start_when_automatic() {
         assert_eq!(h.query_by_label_contains("beim nächsten Start").is_some(), auto, "auto_update = {auto}");
     }
 }
+
+#[test]
+fn spinner_line_says_what_the_engine_is_doing() {
+    let mut a = running_app();
+    a.feed(ev(r#"{"event":"activity","text":"Schwer lesbare Seite: bereitet das Bild auf und liest neu · Befund.pdf"}"#), 0.0);
+    let h = harness(a);
+    let _ = h.get_by_label("Schwer lesbare Seite: bereitet das Bild auf und liest neu · Befund.pdf");
+}
+
+#[test]
+fn release_notes_show_once_after_an_update() {
+    use tacita_app::neu::Release;
+    let mut a = idle_app(true);
+    a.news = vec![
+        Release { version: "0.7.0".into(), items: vec!["Blasse Scans werden jetzt gelesen.".into()] },
+        Release { version: "0.6.1".into(), items: vec!["Knopf Nach Updates suchen.".into()] },
+    ];
+    let mut h = harness(a);
+    save(&mut h, "neuigkeiten");
+    let _ = h.get_by_label("Neu seit dem letzten Update");
+    let _ = h.get_by_label_contains("Blasse Scans werden jetzt gelesen.");
+    let _ = h.get_by_label_contains("Knopf Nach Updates suchen.");
+    h.get_by_label("Ausblenden").click();
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("Blasse Scans").is_none());
+    assert_eq!(h.state().seen_version.as_deref(), Some(env!("CARGO_PKG_VERSION")));
+
+    h.state_mut().page = Page::Einstellungen;
+    h.run_steps(2);
+    h.get_by_label("Was ist neu").click();
+    h.run_steps(2);
+    let _ = h.get_by_label_contains(&format!("Neu in Tacita {}", env!("CARGO_PKG_VERSION")));
+}

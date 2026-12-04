@@ -15,6 +15,8 @@ pub enum Event {
     Focus { phase: String, doc: String, pages: Vec<FocusPage> },
     /// Was gerade im Hintergrund passiert, etwa ein Modell laden. Leer: nichts Besonderes
     Detail { text: String },
+    /// Woran die Engine gerade arbeitet (»Texterkennung Seite 3 von 7 · a.pdf«). Leer: nichts
+    Activity { text: String },
     /// Ein Dokument zum Bearbeiten: Seiten, Funde des letzten Laufs, eigene Balken
     DocDetail { doc: String, pages: Vec<EditPage> },
     /// Miniaturen der ersten Seiten im Eingang
@@ -300,6 +302,8 @@ pub struct Model {
     pub detail: String,
     /// Seit wann die aktuelle Meldung steht (für »· 1:42«)
     pub detail_since: f64,
+    pub activity: String,
+    pub activity_since: f64,
     pub inbox: Vec<InboxDoc>,
     pub inbox_total: usize,
     pub inbox_more: usize,
@@ -319,6 +323,17 @@ pub struct Model {
 }
 
 impl Model {
+    /// Zeile am Spinner: eine Wartemeldung (Modell laden) hat Vorrang, sonst die aktuelle Arbeit, mit Startzeit.
+    pub fn status_line(&self) -> Option<(&str, f64)> {
+        if !self.detail.is_empty() {
+            Some((&self.detail, self.detail_since))
+        } else if !self.activity.is_empty() {
+            Some((&self.activity, self.activity_since))
+        } else {
+            None
+        }
+    }
+
     pub fn apply(&mut self, ev: Event, now: f64) {
         match ev {
             Event::Ready { version } => self.version = Some(version),
@@ -383,6 +398,12 @@ impl Model {
                 }
                 self.detail = text;
             }
+            Event::Activity { text } => {
+                if text != self.activity {
+                    self.activity_since = now;
+                }
+                self.activity = text;
+            }
             Event::Inbox { docs, total, more } => {
                 self.inbox = docs;
                 self.inbox_total = total;
@@ -394,6 +415,7 @@ impl Model {
             }
             Event::Done { summary } => {
                 self.detail.clear();
+                self.activity.clear();
                 self.lanes.clear();
                 self.running = false;
                 self.stopping = false;
@@ -402,6 +424,7 @@ impl Model {
             }
             Event::Stopped => {
                 self.detail.clear();
+                self.activity.clear();
                 self.lanes.clear();
                 self.running = false;
                 self.stopping = false;
@@ -726,6 +749,22 @@ mod tests {
         assert_eq!(clock(102.4), "1:42");
         assert_eq!(clock(5.0), "0:05");
         assert_eq!(duration_label(7800.0), "etwa 2 Std. 10 Min.");
+    }
+
+    #[test]
+    fn status_line_prefers_waits_and_otherwise_shows_the_current_work() {
+        let mut m = Model::default();
+        assert_eq!(m.status_line(), None);
+        m.apply(ev(r#"{"event":"activity","text":"Texterkennung Seite 1 von 3 · a.pdf"}"#), 1.0);
+        assert_eq!(m.status_line(), Some(("Texterkennung Seite 1 von 3 · a.pdf", 1.0)));
+        m.apply(ev(r#"{"event":"activity","text":"Texterkennung Seite 1 von 3 · a.pdf"}"#), 5.0);
+        assert_eq!(m.status_line().unwrap().1, 1.0, "gleiche Arbeit: Uhr läuft weiter");
+        m.apply(ev(r#"{"event":"detail","text":"KI-Modell wird geladen"}"#), 6.0);
+        assert_eq!(m.status_line(), Some(("KI-Modell wird geladen", 6.0)), "Wartemeldung hat Vorrang");
+        m.apply(ev(r#"{"event":"detail","text":""}"#), 7.0);
+        assert_eq!(m.status_line().unwrap().0, "Texterkennung Seite 1 von 3 · a.pdf");
+        m.apply(ev(r#"{"event":"activity","text":""}"#), 8.0);
+        assert_eq!(m.status_line(), None);
     }
 }
 

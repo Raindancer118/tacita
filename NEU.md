@@ -1,0 +1,23 @@
+# Neu in Tacita
+
+Diese Datei zeigt die App nach einem Update an, und sie steht auf der Release-Seite. Je Version ein Abschnitt
+`## X.Y.Z`, darunter Punkte mit `- `. Kurz und für Anwender geschrieben, nicht für Entwickler.
+
+## 0.7.0
+
+- Scans mit Schatten, Rauschen oder wenig Kontrast werden jetzt gelesen. Vorher blieben Namen darauf oft unerkannt.
+- PDFs mit sehr großen Scans (JPEG 2000, wie viele Scanner sie für Archive schreiben) brechen nicht mehr mit „Overly large image“ ab.
+- Neben dem Spinner steht jetzt immer, woran Tacita gerade arbeitet, mit einer Uhr seit Beginn des Schritts.
+- Nach einem Update zeigt Tacita einmal, was neu ist. Unter Einstellungen, „Über“, lässt sich das mit „Was ist neu“ wieder öffnen.
+- Fehlermeldungen sind verständlicher, und einige überflüssige Erklärtexte sind weg.
+- Gelesene Seiten werden einmal neu analysiert, der erste Lauf nach dem Update dauert deshalb länger.
+
+## 0.6.1
+
+- In den Einstellungen unter „Über“ gibt es den Knopf „Nach Updates suchen“. Er sucht sofort, auch wenn die automatische Aktualisierung aus ist.
+
+## 0.6.0
+
+- Sehr große Scans und Fotos werden jetzt verarbeitet, statt mit „Overly large image“ abzubrechen.
+- Quer oder kopfüber eingescannte Seiten kommen automatisch aufrecht heraus.
+- Wichtig: Auf gedrehten Seiten fehlten bisher die schwarzen Balken im PDF. Bitte gedrehte Dokumente, die mit einer älteren Version geschwärzt wurden, noch einmal schwärzen lassen.

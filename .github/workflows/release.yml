@@ -135,9 +135,22 @@ jobs:
         with:
           name: Tacita-Setup
           path: dist/Tacita-Setup-*.exe
+      - name: Release Notes aus NEU.md
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          # Abschnitt »## <Version>« bis zum nächsten »## «, dieselben Punkte, die die App nach dem Update zeigt
+          $out = @(); $in = $false
+          foreach ($line in Get-Content NEU.md -Encoding UTF8) {
+            if ($line -match '^## ') { $in = ($line.Trim() -eq "## $env:TACITA_VERSION"); continue }
+            if ($in) { $out += $line }
+          }
+          if (-not ($out -match '^- ')) { throw "NEU.md hat keinen Abschnitt für $env:TACITA_VERSION" }
+          $out -join "`n" | Out-File -Encoding utf8 dist/notes.md
       - uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/')
         with:
+          body_path: dist/notes.md
           files: |
             dist/Tacita-Setup-*.exe
             dist/Tacita-Setup-*.exe.sha256
