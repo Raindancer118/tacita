@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import functools
+import io
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -47,12 +48,34 @@ class PageData:
         return "ocr" if ocr else "layer"
 
 
+class UnreadablePage(ValueError):
+    """Eine Seite lässt sich nicht vollständig lesen. Der Text geht so, wie er ist, an den Nutzer."""
+
+
+def fehlertext(e: BaseException) -> str:
+    """Fehler für die App: bekannte als verständlicher Satz, unbekannte mit Typ für die Fehlersuche."""
+    if isinstance(e, UnreadablePage):
+        return str(e)
+    if "Overly large image" in str(e):
+        return "Ein Bild im Dokument ist zu groß zum Lesen"
+    return f"{type(e).__name__}: {e}"
+
+
+def check_mupdf(page_number: int) -> None:
+    """MuPDF meldet zu große Bilder beim Zeichnen nur als Warnung und lässt sie weg. Die Seite wäre dann leer
+    und der Lauf trotzdem OK, deshalb wird daraus ein Fehler."""
+    if "Overly large image" in pymupdf.TOOLS.mupdf_warnings(reset=True):
+        raise UnreadablePage(f"Seite {page_number + 1}: ein Bild darin ist zu groß zum Lesen")
+
+
 def open_document(path: Path) -> pymupdf.Document:
     if Path(path).suffix.lower() != ".pdf" and _image_pixels(path) > MAX_PIXELS:
         return pymupdf.open("pdf", _image_pdf(*_stamp(path)))
     doc = pymupdf.open(path)
     if doc.needs_pass and not doc.authenticate(""):
-        raise ValueError("Dokument ist passwortgeschützt")
+        raise UnreadablePage("Dokument ist passwortgeschützt")
+    if doc.is_pdf:
+        _shrink_jpx(doc)
     if not doc.is_pdf:
         try:
             doc = pymupdf.open("pdf", doc.convert_to_pdf())
@@ -61,6 +84,48 @@ def open_document(path: Path) -> pymupdf.Document:
             doc.close()
             doc = pymupdf.open("pdf", _image_pdf(*_stamp(path)))
     return doc
+
+
+def _shrink_jpx(doc: pymupdf.Document) -> None:
+    """JPEG-2000-Bilder über MAX_PIXELS im geöffneten Dokument verkleinert ersetzen. MuPDF dekodiert JPX immer in
+    voller Größe (bei 1200-dpi-Farbscans mehrere GB) und lässt das Bild ab etwa 2 GB einfach weg. JPEG 2000
+    speichert Auflösungsstufen, Pillow liest direkt eine kleinere (reduce), das kostet unter einer Sekunde."""
+    done = set()
+    for page in doc:
+        for xref, _smask, w, h, _bpc, _cs, _alt, _name, filt, *_ in page.get_images(full=True):
+            if xref in done or filt != "JPXDecode" or w * h <= MAX_PIXELS:
+                continue
+            done.add(xref)
+            try:
+                pix = _jpx_pixmap(doc.xref_stream_raw(xref), w, h)
+            except Exception:
+                continue  # dann versucht es MuPDF selbst, check_mupdf meldet ein Scheitern
+            page.replace_image(xref, pixmap=pix)
+
+
+def _jpx_pixmap(raw: bytes, w: int, h: int) -> pymupdf.Pixmap:
+    Image, _ = _pillow()
+    factor = 0
+    while (w >> factor) * (h >> factor) > MAX_PIXELS:
+        factor += 1
+    while True:  # mehr Stufen, als die Datei hat, lehnt OpenJPEG ab: dann die größte vorhandene
+        try:
+            im = Image.open(io.BytesIO(raw))
+            im.reduce = factor
+            im.load()
+            break
+        except Exception:
+            if factor == 0:
+                raise
+            factor -= 1
+    im = _eight_bit(im, Image)
+    if im.width * im.height > MAX_PIXELS:
+        k = (im.width * im.height / MAX_PIXELS) ** 0.5
+        im = im.resize((max(1, int(im.width / k)), max(1, int(im.height / k))), Image.Resampling.LANCZOS)
+    if im.mode not in ("L", "RGB"):
+        im = im.convert("L" if im.mode == "1" else "RGB")
+    cs = pymupdf.csGRAY if im.mode == "L" else pymupdf.csRGB
+    return pymupdf.Pixmap(cs, im.width, im.height, im.tobytes(), 0)
 
 
 def _stamp(path: Path) -> tuple[str, int, int]:
@@ -166,6 +231,7 @@ def _is_blank(page: pymupdf.Page) -> bool:
 def analyse(path: Path, lang: str, ocr_mode: str, dpi: int, tesseract: str | None) -> list[PageData]:
     pages = []
     with open_document(path) as doc:
+        pymupdf.TOOLS.mupdf_warnings(reset=True)
         for page in doc:
             layer = _layer_words(page)
             coverage = _image_coverage(page)
@@ -177,5 +243,6 @@ def analyse(path: Path, lang: str, ocr_mode: str, dpi: int, tesseract: str | Non
             needs_ocr = ocr_mode == "immer" or coverage > 0.05 or len(layer) < 20
             if needs_ocr and not blank:
                 data.streams["ocr"], data.ocr_rotation = ocr_page(page, lang, dpi, tesseract)
+            check_mupdf(page.number)
             pages.append(data)
     return pages

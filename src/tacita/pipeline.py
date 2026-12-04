@@ -24,7 +24,7 @@ from . import netguard
 from .config import Settings, load_settings, profile_terms
 from .detect import (SOURCE_PRIORITY, Finding, cue_findings, entity_key, harmless_model_text, pattern_findings,
                      stream_text, plausible_model_finding, term_findings, trim_entity)
-from .document import ANALYSE_VERSION, SUPPORTED, PageData, analyse
+from .document import ANALYSE_VERSION, SUPPORTED, PageData, analyse, fehlertext
 from .output import boxes_for, heal_text, render_pdf, render_text
 from .placeholders import Registry
 from .rare import matcher as rare_matcher
@@ -136,7 +136,7 @@ def _analyse_job(path: Path) -> dict:
             live = []  # die Live-Ansicht ist nur Anzeige und darf den Lauf nie stören
         return {"rel": rel, "sha": sha, "hit": hit, "cues": cues, "pages": len(pages), "live": live}
     except Exception as e:  # ein kaputtes Dokument darf den Lauf nicht stoppen
-        return {"rel": rel, "error": f"{type(e).__name__}: {e}"}
+        return {"rel": rel, "error": fehlertext(e)}
 
 
 def _rule_findings(s: Settings, pages: list[PageData], matcher: TermMatcher) -> list[Finding]:
@@ -287,7 +287,7 @@ def _findings_job(item: tuple[str, str]) -> tuple[str, list[list]]:
     try:
         return rel, [f.to_list() for f in _doc_findings(sha)]
     except Exception as e:
-        return rel, [["ERROR", f"{type(e).__name__}: {e}"]]
+        return rel, [["ERROR", fehlertext(e)]]
 
 
 def _render_job(job: dict) -> dict:
@@ -341,7 +341,7 @@ def _render_job(job: dict) -> dict:
         previews = rendered.previews
     except Exception as e:
         res.status = "FEHLER"
-        res.reasons.append(f"{type(e).__name__}: {e}")
+        res.reasons.append(fehlertext(e))
         previews = []
     return {**asdict(res), "previews": previews}
 

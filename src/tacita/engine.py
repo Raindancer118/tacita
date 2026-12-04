@@ -251,7 +251,8 @@ class Engine:
             self.emit({"event": "stopped"})
         except Exception as e:
             traceback.print_exc()
-            self.emit({"event": "error", "message": f"{type(e).__name__}: {e}"})
+            from .document import fehlertext
+            self.emit({"event": "error", "message": fehlertext(e)})
 
     def state(self) -> dict:
         s = load_settings(self.ws)
@@ -379,7 +380,8 @@ def main(argv=None):
         try:
             engine.handle(cmd)
         except Exception as e:
-            engine.emit({"event": "error", "message": f"{type(e).__name__}: {e}"})
+            from .document import fehlertext
+            engine.emit({"event": "error", "message": fehlertext(e)})
     # Ende der Verbindung (App geschlossen oder abgestürzt) heißt immer: aufhören. Sonst rechnen Lauf und
     # Sprachmodell-Server ohne Zuschauer weiter.
     engine.cancel.set()

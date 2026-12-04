@@ -8,7 +8,7 @@ from pathlib import Path
 import pymupdf
 
 from .detect import Finding, pattern_findings, stream_text
-from .document import PageData, open_document
+from .document import PageData, check_mupdf, open_document
 from .ocr import Word, ocr_pixmap, render_dpi
 from .terms import TermMatcher
 
@@ -102,6 +102,7 @@ def render_pdf(src: Path, dst: Path, boxes: list[Box], dpi: int, verify: bool, l
     out = pymupdf.open()
     extra: list[Box] = []
     with open_document(src) as doc:
+        pymupdf.TOOLS.mupdf_warnings(reset=True)
         for page in doc:
             page_dpi = render_dpi(page.rect, dpi)
             scale = page_dpi / 72
@@ -143,6 +144,7 @@ def render_pdf(src: Path, dst: Path, boxes: list[Box], dpi: int, verify: bool, l
                 result.leaks_left.append(f"Seite {page.number + 1}: Reste nach Nachschwärzen")
             if preview_dir is not None:
                 result.previews.append(_preview(page, mat, shift, pix, page_boxes, preview_dir))
+            check_mupdf(page.number)  # nie eine leer gerenderte Seite ausgeben
             w_pt, h_pt = pix.width / scale, pix.height / scale
             target = out.new_page(width=w_pt, height=h_pt)
             target.insert_image(target.rect, stream=pix.tobytes("jpg", jpg_quality=82))

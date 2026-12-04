@@ -631,3 +631,51 @@ def test_rotated_scans_are_turned_upright(tmp_path, rotation):
                rotations={0: page.ocr_rotation})
     out = pymupdf.open(tmp_path / "out.pdf")[0]
     assert out.rect.width < out.rect.height and orientation(out) == 0
+
+
+def _jpx_pdf(path: Path, dpi: int = 300) -> Path:
+    """A4-Scan als PDF mit JPEG-2000-Bild, wie es viele Scanner für PDF/A schreiben."""
+    import io
+
+    from PIL import Image
+
+    src = pymupdf.open(make_scan(path.with_suffix(".src.pdf"), ARZTBRIEF))
+    pix = src[0].get_pixmap(dpi=dpi, alpha=False)
+    buf = io.BytesIO()
+    Image.frombytes("RGB", (pix.width, pix.height), pix.samples).save(buf, "JPEG2000", num_resolutions=6)
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    xref = page.insert_image(page.rect, pixmap=pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 4, 4), 0),
+                             keep_proportion=False)
+    doc.update_stream(xref, buf.getvalue(), compress=False)
+    for k, v in {"Width": str(pix.width), "Height": str(pix.height), "Filter": "/JPXDecode",
+                 "DecodeParms": "null", "SMask": "null", "ColorSpace": "/DeviceRGB", "BitsPerComponent": "8"}.items():
+        doc.xref_set_key(xref, k, v)
+    doc.save(path)
+    return path
+
+
+def test_huge_jpeg2000_images_in_pdfs_are_decoded_scaled_down(tmp_path, monkeypatch):
+    """MuPDF dekodiert JPEG 2000 immer in voller Größe. Ab etwa 2 GB rendert es die Seite dann leer
+    ("Overly large image"), deshalb werden große JPX-Bilder vorher verkleinert ersetzt."""
+    from tacita import document
+    from tacita.document import analyse, open_document
+
+    path = _jpx_pdf(tmp_path / "scan.pdf")  # 2480 x 3508
+    monkeypatch.setattr(document, "MAX_PIXELS", 4_000_000)
+    with open_document(path) as doc:
+        drawn, = doc[0].get_image_info()
+        assert drawn["width"] * drawn["height"] <= 4_000_000
+        assert pymupdf.Rect(drawn["bbox"]) == doc[0].rect, "Platzierung bleibt"
+    page = analyse(path, "deu", "auto", 300, None)[0]
+    assert "Behrendt" in " ".join(w.text for w in page.ocr_words)
+
+
+def test_unreadable_page_images_fail_loudly_instead_of_coming_out_blank(tmp_path, monkeypatch):
+    """Meldet MuPDF ein zu großes Bild nur als Warnung, wäre die Seite leer und der Lauf trotzdem OK."""
+    from tacita.document import analyse
+
+    path = make_scan(tmp_path / "scan.pdf", ARZTBRIEF)
+    monkeypatch.setattr(pymupdf.TOOLS, "mupdf_warnings", lambda *a, **k: "limit error: Overly large image")
+    with pytest.raises(ValueError, match="Seite 1"):
+        analyse(path, "deu", "auto", 300, None)
