@@ -3,6 +3,17 @@
 Diese Datei zeigt die App nach einem Update an, und sie steht auf der Release-Seite. Je Version ein Abschnitt
 `## X.Y.Z`, darunter Punkte mit `- `. Kurz und für Anwender geschrieben, nicht für Entwickler.
 
+## 0.10.0
+
+- Dokumente auf einen Blick: Die neue Seite „Dokumente“ zeigt alle Ergebnisse als Vorschaubilder, die unsicheren zuerst. Ein Klick öffnet jedes Dokument zum Nachbearbeiten, auch die, bei denen Tacita sicher war. Die Suche findet Dateien nach Namen, auch bei Tausenden Dokumenten bleibt alles flüssig.
+- Prüfen Dokument für Dokument: „Prüfen starten“ öffnet das erste, „Fertig, weiter“ (Strg+Enter) speichert und öffnet sofort das nächste. Von Ihnen geprüfte Dokumente verschwinden aus „Zu prüfen“.
+- Speichern geht jetzt in Sekunden: Es schreibt nur dieses eine Dokument neu, ohne neuen Lauf und ohne KI. Die Sicherheitsprüfung des Ergebnisses läuft weiterhin.
+- Neuer Editor: Mit dem Rechteck ziehen Sie beliebige Bereiche schwarz, mit dem Textmarker überstreichen Sie Wörter, mit dem Radierer entfernen Sie Balken oder geben Funde frei. Eigene Balken lassen sich verschieben, in der Größe ändern und mit den Pfeiltasten genau setzen. Alles lässt sich rückgängig machen (Strg+Z).
+- Zoomen mit Strg+Mausrad oder Trackpad, die Seite bewegen mit der Leertaste. „Ergebnis“ zeigt die fertige Ansicht.
+- Suchen und schwärzen: Ein Name im Suchfeld findet alle Stellen im Dokument, auch mit Tipp- und Lesefehlern, und schwärzt sie mit einem Klick, auf Wunsch in allen Dokumenten.
+- Unsichere Funde der KI sind gelb umrandet, mit U springen Sie von einem zum nächsten. Ganze Fundarten wie Adressen lassen sich auf einmal freigeben.
+- Die Seitenbilder des Editors sind schärfer und werden beim nächsten Lauf gelöscht, weil sie das ungeschwärzte Original zeigen.
+
 ## 0.9.1
 
 - Ein heruntergeladenes Sprachmodell wird jetzt auch benutzt. Nach dem Herunterladen ist es eingestellt und eingeschaltet, und der Regler zeigt immer das Modell, mit dem Tacita arbeitet.
