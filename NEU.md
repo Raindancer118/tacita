@@ -11,6 +11,9 @@ Diese Datei zeigt die App nach einem Update an, und sie steht auf der Release-Se
 - Bei den KI-Modellen wählen Sie direkt zwischen einem und zwei Modellen, voreingestellt sind zwei.
 - Während eines Laufs steht oben, wie viele Sekunden eine Seite im Schnitt braucht und gegen wie viel Uhr Tacita fertig ist.
 - Auf Grafikkarten mit genug Speicher rechnet das Sprachmodell zwei Seiten gleichzeitig.
+- Neuer Schalter „Große Modelle mit Arbeitsspeicher“: Große MoE-Modelle legen einen Teil in den Arbeitsspeicher. So laufen auch auf Karten mit 8 oder 12 GB deutlich klügere Modelle, etwa Qwen3.5 35B auf einer RTX 3060 Ti, dafür langsamer.
+- Neu unter Einstellungen, „Experimentell“: Nach dem Hauptschalter lässt sich jede Funktion einzeln einschalten. Ein Angriff auf die fertige Schwärzung, bei dem das Sprachmodell die Person wiederzuerkennen versucht. Das Seitenbild, mit dem das Modell auch Handschrift, Stempel und Fotos sieht. Ein zweites Sprachmodell einer anderen Familie, dessen abweichende Funde gelb markiert werden. Ein Entwurfsmodell für mehr Tempo. Gelbe Markierung, wo das Modell gezögert hat. Und feineres Auslagern für große Modelle. Alle kosten Zeit und sind noch nicht lange erprobt.
+- Wurde ein Download genau am Ende unterbrochen, scheiterte jeder weitere Versuch. Jetzt nimmt Tacita die schon vollständige Datei.
 
 ## 0.14.1
 
