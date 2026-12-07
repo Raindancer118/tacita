@@ -730,7 +730,7 @@ fn error_reports_to_fraw_are_on_by_default_and_can_be_switched_off() {
     let a = app(Page::Einstellungen, true);
     assert!(a.error_reports, "Standard: an");
     assert_eq!(a.fraw_url, "https://fraw.tstieh.de");
-    let mut h = harness_sized(a, 3900.0);
+    let mut h = harness_sized(a, 5000.0);
     save(&mut h, "einstellungen-fraw");
     let _ = h.get_by_label("Anonyme Fehlerberichte senden an");
     let _ = h.get_by_label("fraw");
@@ -1141,4 +1141,52 @@ fn every_page_shows_the_progress_of_a_run() {
     let mut h = harness(a);
     h.get_by_label_contains("KI-Erkennung · 5 von 61");
     save(&mut h, "fortschritt-begriffe");
+}
+
+fn experimentell(aktiv: bool) -> TacitaApp {
+    let mut a = app(Page::Einstellungen, true);
+    a.open_sections.insert("experimentell".into());
+    for (k, v) in [("experimentell.aktiv", aktiv), ("experimentell.seitenbild", true), ("experimentell.konsens", true),
+                   ("experimentell.angriff", false), ("experimentell.entwurf", false),
+                   ("experimentell.unsicherheit", false), ("experimentell.fein_auslagern", false)] {
+        a.model.state.options.insert(k.into(), serde_json::json!(v));
+    }
+    a.model.hardware.as_mut().unwrap().insert("zusatz".into(), serde_json::json!({
+        "modell": "gemma4-26b", "sehen": {"key": "sehen:gemma4-26b", "gb": 1.2, "da": false}, "entwurf": null,
+        "zweites": {"id": "qwen3-8b", "name": "Qwen3 8B", "gb": 5.0, "installiert": false}}));
+    a
+}
+
+#[test]
+fn experimental_features_hide_behind_one_switch() {
+    let h = harness_sized(experimentell(false), 5000.0);
+    let _ = h.get_by_label("Experimentelle Funktionen aktivieren");
+    assert!(h.query_by_label("Angriff auf die Schwärzung").is_none(), "einzelne Funktionen erst nach dem Hauptschalter");
+    let mut h = harness_sized(experimentell(true), 5000.0);
+    for title in ["Angriff auf die Schwärzung", "Seitenbild ansehen", "Zweites Sprachmodell", "Entwurfsmodell",
+                  "Zögern zeigen", "Feines Auslagern"] {
+        let _ = h.get_by_label(title);
+    }
+    let before = h.state().outbox.len();
+    let count = h.query_all_by_label("An").count();
+    for n in 0..count {
+        h.query_all_by_label("An").nth(n).unwrap().click();
+        h.run_steps(2);
+        if h.state().outbox[before..].iter().any(|c| c["key"] == "experimentell.angriff") {
+            break;
+        }
+    }
+    assert!(h.state().outbox.iter().any(|c| c["cmd"] == "set_option" && c["key"] == "experimentell.angriff"
+        && c["value"] == true), "{:?}", h.state().outbox);
+}
+
+#[test]
+fn experimental_extras_can_be_downloaded() {
+    let mut h = harness_sized(experimentell(true), 5000.0);
+    h.get_by_label("Bild-Projektor herunterladen (1,2 GB)").click();
+    h.run_steps(2);
+    h.get_all_by_label("Qwen3 8B herunterladen (5,0 GB)").last().unwrap().click();
+    h.run_steps(2);
+    let sent: Vec<_> = h.state().outbox.iter().filter(|c| c["cmd"] == "install_llm").map(|c| c["model"].clone()).collect();
+    assert_eq!(sent, vec![serde_json::json!("sehen:gemma4-26b"), serde_json::json!("qwen3-8b")]);
 }

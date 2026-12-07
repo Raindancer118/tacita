@@ -227,7 +227,7 @@ impl Lane {
 
 /// Phasen, die parallel laufen können
 pub fn parallel_phase(name: &str) -> bool {
-    matches!(name, "ki" | "deid" | "sprachmodell")
+    matches!(name, "ki" | "deid" | "sprachmodell" | "sprachmodell2")
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -571,6 +571,8 @@ pub fn phase_label(name: &str) -> &'static str {
         "deid" => "Klinik-Sprachmodell prüft",
         "gegenlesen" => "Sprachmodell liest gegen",
         "sprachmodell" => "Sprachmodell liest jede Seite",
+        "sprachmodell2" => "Zweites Sprachmodell liest jede Seite",
+        "angriff" => "Sprachmodell greift die Schwärzung an",
         "lernen" => "Abgleich über alle Dokumente",
         "funde" => "Funde zusammenführen",
         "schwaerzen" => "Schwärzen und gegenprüfen",
@@ -779,6 +781,10 @@ mod tests {
         m.apply(Event::Phase { name: "deid".into(), total: 10 }, 3.0);
         let names: Vec<_> = m.lanes.iter().map(|l| l.name.as_str()).collect();
         assert_eq!(names, vec!["sprachmodell", "deid"], "fertige KI-Zeile macht Platz");
+        m.apply(Event::Progress { phase: "sprachmodell".into(), done: 10, total: 10, doc: "b".into(), seiten: 1 }, 3.5);
+        m.apply(Event::Phase { name: "sprachmodell2".into(), total: 10 }, 3.5);
+        assert!(m.lanes.iter().any(|l| l.name == "sprachmodell2"), "zweites Sprachmodell (Konsens) läuft nebenher");
+        assert_eq!(phase_label("sprachmodell2"), "Zweites Sprachmodell liest jede Seite");
         m.apply(Event::Phase { name: "lernen".into(), total: 10 }, 4.0);
         assert!(m.lanes.is_empty());
     }

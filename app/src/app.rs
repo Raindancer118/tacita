@@ -1769,6 +1769,8 @@ impl TacitaApp {
         }
         ui.add_space(32.0);
         self.leistung(ui, p);
+        ui.add_space(32.0);
+        self.experimentell(ui, p);
 
         ui.add_space(32.0);
         section(ui, p, "Über");
@@ -2336,6 +2338,66 @@ impl TacitaApp {
         }
     }
 
+    /// Experimentelle Funktionen: ein Hauptschalter, darunter jede Funktion einzeln, mit Kosten und Downloads.
+    fn experimentell(&mut self, ui: &mut Ui, p: &Palette) {
+        let an = self.option_str("experimentell.aktiv") == "true";
+        let n = EXPERIMENTE.iter().filter(|(k, ..)| self.option_str(&format!("experimentell.{k}")) == "true").count();
+        let summary = if an { format!("{n} von {} an", EXPERIMENTE.len()) } else { "aus".into() };
+        if !self.fold(ui, p, "experimentell", "Experimentell", &summary) {
+            return;
+        }
+        setting_row(ui, p, "Experimentelle Funktionen aktivieren",
+                    "Neue Prüfungen, die mehr finden sollen, aber noch nicht lange erprobt sind. Sie kosten Zeit \
+                     und schwärzen eher mehr als weniger", |ui| {
+            self.choice(ui, p, "experimentell.aktiv", &[("true", "An"), ("false", "Aus")]);
+        });
+        if !an {
+            return;
+        }
+        let zusatz = self.model.hardware.as_ref().and_then(|h| h.get("zusatz")).cloned().unwrap_or_default();
+        let eigenes = self.option_str("sprachmodell.quelle") != "extern";
+        for &(key, title, desc) in EXPERIMENTE {
+            let opt = format!("experimentell.{key}");
+            let mut desc = desc.to_string();
+            if eigenes && key == "seitenbild" && zusatz.get("sehen").is_some_and(|v| v.is_null()) {
+                desc += ". Das gewählte Sprachmodell kann keine Bilder sehen";
+            }
+            if eigenes && key == "entwurf" && zusatz.get("entwurf").is_some_and(|v| v.is_null()) {
+                desc += ". Für das gewählte Sprachmodell gibt es kein Entwurfsmodell";
+            }
+            if eigenes && key == "konsens" && zusatz.get("zweites").is_some_and(|v| v.is_null()) {
+                desc += ". Auf diesem Rechner passt kein zweites Modell einer anderen Familie";
+            }
+            setting_row(ui, p, title, &desc, |ui| {
+                self.choice(ui, p, &opt, &[("true", "An"), ("false", "Aus")]);
+            });
+            if !eigenes || self.option_str(&opt) != "true" {
+                continue;
+            }
+            match key {
+                "seitenbild" => self.zusatz_download(ui, p, &zusatz["sehen"], "Bild-Projektor"),
+                "entwurf" => self.zusatz_download(ui, p, &zusatz["entwurf"], "Entwurfsmodell"),
+                "konsens" if zusatz["zweites"].is_object() => {
+                    let step = zusatz["zweites"].clone();
+                    if step["installiert"] != json!(true) {
+                        ui.horizontal(|ui| self.llm_download(ui, p, &step));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Zusatzdatei eines Experiments (Bild-Projektor, Entwurfsmodell) laden, solange sie fehlt.
+    fn zusatz_download(&mut self, ui: &mut Ui, p: &Palette, z: &serde_json::Value, name: &str) {
+        let Some(key) = z["key"].as_str() else { return };
+        if z["da"] == json!(true) {
+            return;
+        }
+        let step = json!({"id": key, "name": name, "gb": z["gb"], "installiert": false});
+        ui.horizontal(|ui| self.llm_download(ui, p, &step));
+    }
+
     fn extern_llm(&mut self, ui: &mut Ui, p: &Palette) {
         for (key, label) in [("sprachmodell.adresse", "Adresse"), ("sprachmodell.modell", "Modell")] {
             let mut value = self.option_str(key);
@@ -2492,6 +2554,26 @@ fn hline(ui: &mut Ui, p: &Palette) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
     ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, p.line));
 }
+
+/// Schlüssel, Titel und Erklärung (mit Kosten) jeder experimentellen Funktion, wie in config.EXPERIMENTE
+const EXPERIMENTE: &[(&str, &str, &str)] = &[
+    ("angriff", "Angriff auf die Schwärzung",
+     "Das Sprachmodell versucht nach dem Schwärzen, die Person im fertigen Text wiederzuerkennen. Was es findet, \
+      kommt zur Prüfung. Kostet einen weiteren Durchgang"),
+    ("seitenbild", "Seitenbild ansehen",
+     "Das Sprachmodell sieht jede Seite auch als Bild und findet Handschrift, Stempel und Fotos. Etwa doppelt so lang"),
+    ("konsens", "Zweites Sprachmodell",
+     "Ein Modell einer anderen Familie liest jede Seite noch einmal. Was nur eines nennt, wird geschwärzt und im \
+      Editor gelb markiert. Etwa doppelt so lang"),
+    ("entwurf", "Entwurfsmodell",
+     "Ein kleines Modell schlägt Wörter vor, das große prüft sie nur noch. Gleiches Ergebnis, oft schneller, \
+      braucht etwas mehr Grafikspeicher"),
+    ("unsicherheit", "Zögern zeigen",
+     "Wo das Sprachmodell beim Schreiben eines Namens gezögert hat, markiert der Editor den Fund gelb"),
+    ("fein_auslagern", "Feines Auslagern",
+     "Legt beim Auslagern nur so viele Experten in den Arbeitsspeicher wie nötig, der Rest bleibt auf der Karte. \
+      Schneller als ganzes Auslagern"),
+];
 
 fn section(ui: &mut Ui, p: &Palette, title: &str) {
     ui.label(RichText::new(title).font(strong(13.0)).color(p.text2));
