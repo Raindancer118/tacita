@@ -150,13 +150,57 @@ def quality(words: list[Word]) -> float:
     return sum(1 for w in words if w.conf >= 60 and any(c.isalnum() for c in w.text))
 
 
-def orientation(page: pymupdf.Page, binary: str | None = None) -> int | None:
+MAX_SKEW = 20.0  # Grad. Schiefer legt niemand ein Blatt auf, darüber sind es eher Zeichnungen oder Tabellen
+
+
+def skew(page: pymupdf.Page) -> float:
+    """Winkel in Grad, um den die Seite (per Matrix.prerotate) gedreht werden muss, damit die Zeilen waagerecht oder
+    senkrecht liegen. Gesucht wird der Winkel, bei dem die Tinte die schärfsten Zeilen bildet (Projektionsprofil),
+    Tesseract selbst gleicht nur wenige Grad aus. 0, wenn zu wenig Tinte da ist."""
+    import numpy as np
+
+    pix = enhance(page.get_pixmap(dpi=render_dpi(page.rect, 100), colorspace=pymupdf.csGRAY, alpha=False),
+                  strong=False)
+    ink = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width) < 128
+    # Dichte Flächen (QR-Codes, Logos, Fotos) ausblenden: ihr Muster kann schräg schärfer wirken als die Zeilen
+    c = 8
+    h, w = ink.shape[0] // c, ink.shape[1] // c
+    if h >= 3 and w >= 3:
+        density = np.pad(ink[:h * c, :w * c].reshape(h, c, w, c).mean(axis=(1, 3)), 1)
+        around = sum(density[dy:dy + h, dx:dx + w] for dy in range(3) for dx in range(3)) / 9
+        ink = ink.copy()
+        ink[:h * c, :w * c] &= ~np.kron(around > 0.3, np.ones((c, c), bool))
+    ys, xs = np.nonzero(ink)
+    if len(xs) < 300:
+        return 0.0
+    if len(xs) > 60000:
+        pick = np.random.default_rng(0).choice(len(xs), 60000, replace=False)
+        xs, ys = xs[pick], ys[pick]
+    xs, ys = xs.astype(np.float64), ys.astype(np.float64)
+
+    def sharpness(deg: float) -> float:
+        a = np.radians(deg)
+        best = 0.0
+        for proj in (xs * np.sin(a) + ys * np.cos(a), xs * np.cos(a) - ys * np.sin(a)):  # Zeilen, Spalten
+            # Sprünge zwischen benachbarten Bildzeilen (Postl): bleibt scharf, auch wenn ein QR-Code oder Logo
+            # den Großteil der Tinte stellt und nur wenige Textzeilen da sind
+            jumps = np.diff(np.bincount((proj - proj.min()).astype(np.int64)).astype(np.float64))
+            best = max(best, float(np.dot(jumps, jumps)))
+        return best
+
+    coarse = max(np.arange(-MAX_SKEW, MAX_SKEW + 0.01, 0.5), key=sharpness)
+    fine = max(np.arange(coarse - 0.5, coarse + 0.51, 0.1), key=sharpness)
+    return round(float(fine), 1) if abs(fine) >= 1 else 0.0  # weniger gleicht Tesseract selbst aus
+
+
+def orientation(page: pymupdf.Page, binary: str | None = None, tilt: float = 0.0) -> int | None:
     """Drehung, die die Seite aufrecht stellt, laut Tesseract-OSD. None, wenn OSD unsicher ist, zu wenig Text
     findet oder osd.traineddata fehlt. Die Lesequalität taugt dafür nicht: Tesseract liest auch um 90° gedrehte
-    Zeilen fast fehlerfrei."""
+    Zeilen fast fehlerfrei. tilt stellt eine schiefe Seite vorher gerade, schief rät OSD oft eine falsche Lage."""
     with taetigkeit.schritt(f"Erkennt die Lage von Seite {page.number + 1}"):
         dpi = render_dpi(page.rect, 150)
-        pix = page.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY, alpha=False)
+        pix = page.get_pixmap(matrix=pymupdf.Matrix(dpi / 72, dpi / 72).prerotate(tilt),
+                              colorspace=pymupdf.csGRAY, alpha=False)
         # Erst roh, bei Schatten oder Rauschen findet OSD oft erst auf dem aufbereiteten Bild genug Text
         for image in (pix, enhance(pix, strong=False)):
             found = _osd(image, dpi, binary)
@@ -191,16 +235,23 @@ def ocr_page(page: pymupdf.Page, lang: str, dpi: int = 300, binary: str | None =
     """OCR einer Seite in Seitenkoordinaten. Quer oder kopfüber eingescannte Seiten werden gedreht erkannt."""
     dpi = render_dpi(page.rect, dpi)
 
-    def read(rot: int) -> tuple[list[Word], pymupdf.Matrix]:
+    def read(rot: float) -> tuple[list[Word], pymupdf.Matrix]:
         mat = pymupdf.Matrix(dpi / 72, dpi / 72).prerotate(rot)
         # gleich grau rendern: spart das Umrechnen in ocr_pixmap
         return ocr_best(page.get_pixmap(matrix=mat, colorspace=pymupdf.csGRAY, alpha=False), lang, dpi, binary), mat
 
-    # Die meisten Seiten liegen richtig: ungedreht gut lesbar und waagerecht heißt aufrecht, ohne Lageerkennung
-    upright, upright_mat = read(0)
+    # Schief eingelegt oder fotografiert: erst gerade stellen. Schief liest Tesseract ab etwa 5° Zeilen nur
+    # bruchstückhaft, aber mit hoher Sicherheit, und auch die Lageerkennung rät dann falsch. Die Wörter werden zurück
+    # in die schiefe Seite gerechnet, ihre Rahmen umschließen das schräge Wort ganz.
+    tilt = skew(page)
+    # Die meisten Seiten liegen richtig: (gerade gestellt) gut lesbar und waagerecht heißt aufrecht
+    step = taetigkeit.schritt(f"Seite liegt {abs(tilt):.0f}° schief: stellt sie zum Lesen gerade") if tilt \
+        else nullcontext()
+    with step:
+        upright, upright_mat = read(tilt)
     if _good(upright) and _horizontal(upright):
         return _to_page_coords(upright, page, upright_mat, dpi), 0
-    first = orientation(page, binary) or 0
+    first = orientation(page, binary, tilt) or 0
     # Ohne verlässliche OSD die übrigen Lagen durchprobieren, damit wenigstens der Text vollständig wird
     order = [first] + [r for r in (0, 90, 270, 180) if r != first]
     best_words, best_rot, best_q = None, 0, -1
@@ -210,7 +261,7 @@ def ocr_page(page: pymupdf.Page, lang: str, dpi: int = 300, binary: str | None =
         else:
             step = taetigkeit.schritt(f"Lage unklar: liest die Seite um {rot}° gedreht") if n else nullcontext()
             with step:
-                raw, mat = read(rot)
+                raw, mat = read(rot + tilt)
         q = quality(raw)
         if q > best_q:
             best_words, best_rot, best_q = _to_page_coords(raw, page, mat, dpi), rot, q

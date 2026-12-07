@@ -15,7 +15,7 @@ from .ocr import MAX_PIXELS, Word, ocr_page
 SUPPORTED = {".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".gif", ".webp", ".heic", ".heif", ".docx"}
 _HEIF = {".heic", ".heif"}  # kennt MuPDF nicht, liest Pillow mit pi-heif
 A4 = (595.28, 841.89)
-ANALYSE_VERSION = 9
+ANALYSE_VERSION = 10
 
 
 @dataclass
