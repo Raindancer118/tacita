@@ -3,6 +3,11 @@
 Diese Datei zeigt die App nach einem Update an, und sie steht auf der Release-Seite. Je Version ein Abschnitt
 `## X.Y.Z`, darunter Punkte mit `- `. Kurz und für Anwender geschrieben, nicht für Entwickler.
 
+## 0.13.0
+
+- Bildschirmfotos einfügen: Mit Strg+V landet ein Bild aus der Zwischenablage als „Bildschirmfoto.png“ im Eingang, etwa nach Windows+Umschalt+S. Der Knopf „Einfügen“ oben auf jeder Seite nimmt auch Dateien, die im Explorer kopiert wurden.
+- Während Tacita schwärzt, zeigt jede Seite oben, was gerade passiert, wie viele Dokumente geschafft sind und wie lange es noch dauert. Die Linie unter der Kopfzeile füllt sich dabei als Fortschrittsbalken.
+
 ## 0.12.0
 
 - Dateien und ganze Ordner lassen sich aufs Tacita-Fenster ziehen. Sie landen als Kopie im Eingang, die Originale bleiben, wo sie sind.
