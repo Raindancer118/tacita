@@ -931,3 +931,20 @@ def test_a_renamed_result_replaces_the_old_one(workspace: Path):
         f.write("\nZebrastreifen\n")
     run(workspace)
     assert not any("Zebrastreifen" in p.name for p in (workspace / "Ausgang").rglob("*"))
+
+
+def test_a_file_changed_during_the_run_is_not_redacted_with_old_boxes(workspace: Path):
+    """Balken stammen aus der Analyse. Wurde die Datei danach überschrieben, passen sie nicht mehr."""
+    import hashlib
+
+    from tacita.config import load_settings
+    from tacita.pipeline import _init_worker, _render_doc
+    doc = make_digital(workspace / "Eingang" / "a.pdf", ARZTBRIEF)
+    run(workspace)
+    sha = hashlib.sha256(doc.read_bytes()).hexdigest()
+    make_digital(doc, RECHNUNG)
+    (workspace / "Ausgang" / "a.pdf").unlink()
+    _init_worker(load_settings(workspace), [])
+    r = _render_doc({"rel": "a.pdf", "out_rel": "a", "sha": sha, "findings": [], "labels": []})
+    assert r["status"] == "FEHLER" and "geändert" in r["reasons"][0]
+    assert not (workspace / "Ausgang" / "a.pdf").exists()

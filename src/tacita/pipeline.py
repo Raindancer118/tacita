@@ -25,7 +25,7 @@ from . import netguard, taetigkeit
 from .config import Settings, load_settings, profile_terms
 from .detect import (SOURCE_PRIORITY, Finding, cue_findings, entity_key, harmless_model_text, pattern_findings,
                      stream_text, plausible_model_finding, term_findings, trim_entity)
-from .document import ANALYSE_VERSION, SUPPORTED, PageData, analyse, fehlertext
+from .document import ANALYSE_VERSION, SUPPORTED, PageData, UnreadablePage, analyse, fehlertext
 from .fehlerbericht import bericht
 from .output import FIXED_MTIME, boxes_for, heal_text, render_pdf, render_text
 from .placeholders import Registry
@@ -331,10 +331,17 @@ def _render_job(job: dict) -> dict:
         return _render_doc(job)
 
 
+def _same_file(s: Settings, job: dict) -> None:
+    """Die Balken stammen aus der Analyse dieser Fassung. Eine inzwischen überschriebene Datei bekäme falsche."""
+    if hashlib.sha256((s.eingang / job["rel"]).read_bytes()).hexdigest() != job["sha"]:
+        raise UnreadablePage("Die Datei wurde während des Laufs geändert. Bitte noch einmal starten.")
+
+
 def _render_doc(job: dict) -> dict:
     s: Settings = _W["settings"]
     res = DocResult(job["rel"], job["out_rel"])
     try:
+        _same_file(s, job)
         pages = load_pages(s, job["sha"])
         findings = [Finding.from_list(v) for v in job["findings"]]
         labels = dict(enumerate(job["labels"]))
@@ -374,6 +381,12 @@ def _render_doc(job: dict) -> dict:
         txt = s.ausgang / f"{job['out_rel']}.txt"
         txt.write_text(text, encoding="utf-8")
         os.utime(txt, (FIXED_MTIME, FIXED_MTIME))
+        try:
+            _same_file(s, job)
+        except UnreadablePage:
+            out_pdf.unlink(missing_ok=True)
+            txt.unlink(missing_ok=True)
+            raise
         res.healed = rendered.healed + healed_text
         res.reasons += rendered.leaks_left
         if healed_text:
