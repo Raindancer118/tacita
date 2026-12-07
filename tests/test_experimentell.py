@@ -34,7 +34,7 @@ def test_unknown_values_are_refused(workspace):
 
 # --- Zusatzdateien und zweites Modell ---
 
-from tests.test_grafikkarten import hw  # noqa: E402
+from test_grafikkarten import hw  # noqa: E402
 
 
 @pytest.mark.parametrize("name, vram, erstes, zweites", [
