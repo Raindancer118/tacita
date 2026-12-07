@@ -586,6 +586,13 @@ impl TacitaApp {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 64.0), Sense::hover());
         ui.painter().text(rect.left_center(), egui::Align2::LEFT_CENTER, title, strong(24.0), p.text1);
         ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, p.line));
+        // Während eines Laufs füllt sich die Linie unter der Kopfzeile, auf jeder Seite
+        let now = ui.input(|i| i.time);
+        let headline = self.model.headline(now);
+        if let Some((_, frac)) = &headline {
+            let bar = Rect::from_min_size(pos2(rect.left(), rect.bottom() - 1.0), vec2(rect.width() * frac, 3.0));
+            ui.painter().rect_filled(bar, CornerRadius::ZERO, p.live);
+        }
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(Layout::right_to_left(Align::Center)));
         if self.model.running && self.model.stopping {
             child.add_enabled_ui(false, |ui| secondary(ui, p, "Hält an …"))
@@ -599,7 +606,16 @@ impl TacitaApp {
                 self.send(json!({"cmd": "stop"}));
             }
             child.add_space(12.0);
-            live_dot(&mut child, p, "läuft");
+            match headline {
+                Some((text, _)) => {
+                    // Live zeigt den Fortschritt groß, dort reicht der Balken
+                    if self.page != Page::Live {
+                        child.add(egui::Label::new(RichText::new(text).font(sans(14.0)).color(p.text2)).truncate());
+                    }
+                    child.add(egui::Spinner::new().size(14.0).color(p.live));
+                }
+                None => live_dot(&mut child, p, "läuft"),
+            }
         } else {
             let label = if self.answers_since_run > 0 { "Antworten anwenden" } else { "Schwärzen starten" };
             let ready = self.model.state.ki_ready;

@@ -509,6 +509,27 @@ impl Model {
         Some((self.total - self.done) as f64 / rate)
     }
 
+    /// Fortschritt für die Kopfzeile jeder Seite: »Lesen und Texterkennung · 12 von 61 · noch 3 Min.« und der
+    /// erledigte Anteil. Laufen Phasen parallel, zählt die langsamste, sie bestimmt, wann der Lauf weitergeht.
+    pub fn headline(&self, now: f64) -> Option<(String, f32)> {
+        if !self.running {
+            return None;
+        }
+        let frac = |done: usize, total: usize| if total > 0 { done as f32 / total as f32 } else { 0.0 };
+        let slowest = self.lanes.iter().filter(|l| l.done < l.total)
+            .min_by(|a, b| frac(a.done, a.total).total_cmp(&frac(b.done, b.total)));
+        let (name, done, total, eta) = match slowest {
+            Some(l) if self.lanes.iter().filter(|l| l.done < l.total).count() > 1 =>
+                (l.name.as_str(), l.done, l.total, l.eta_seconds(now)),
+            _ => (self.phase.as_deref()?, self.done, self.total, self.eta_seconds(now)),
+        };
+        let mut text = format!("{} · {} von {}", phase_label(name), thousands(done), thousands(total));
+        if let Some(eta) = eta {
+            text.push_str(&format!(" · noch {}", duration_label(eta)));
+        }
+        Some((text, frac(done, total)))
+    }
+
     pub fn open_questions(&self) -> usize {
         self.state.questions.len()
     }

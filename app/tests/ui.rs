@@ -1005,3 +1005,21 @@ fn the_inbox_folder_opens_from_every_page() {
     assert_eq!(h.state().opened.as_deref(), Some(eingang.as_path()));
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn every_page_shows_the_progress_of_a_run() {
+    for page in [Page::Fragen, Page::Begriffe, Page::Pruefliste, Page::Einstellungen] {
+        let mut a = running_app();
+        a.page = page;
+        let h = harness(a);
+        assert!(h.query_by_label_contains("Lesen und Texterkennung · 12 von 61").is_some(), "{page:?}");
+    }
+    // Parallel: die langsamste Phase bestimmt die Anzeige
+    let mut a = running_app();
+    a.feed(ev(r#"{"event":"phase","name":"ki","total":61}"#), 0.0);
+    a.feed(ev(r#"{"event":"progress","phase":"ki","done":5,"total":61,"doc":"a.pdf"}"#), 0.0);
+    a.page = Page::Begriffe;
+    let mut h = harness(a);
+    h.get_by_label_contains("KI-Erkennung · 5 von 61");
+    save(&mut h, "fortschritt-begriffe");
+}
