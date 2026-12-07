@@ -230,9 +230,15 @@ def _layer_words(page: pymupdf.Page) -> list[Word]:
 
 
 def _is_blank(page: pymupdf.Page) -> bool:
-    pix = page.get_pixmap(dpi=40, colorspace=pymupdf.csGRAY)
+    """Leer heißt: praktisch keine Tinte. Früher galt eine Seite schon bei 99,7 % gleicher Farbe als leer, eine
+    einzelne Zeile wie »H. Behrendt« blieb so ungelesen und ungeschwärzt. Jetzt zählen dunkle Pixel, ein paar
+    Staubkörner vom Scanner bleiben darunter."""
+    pix = page.get_pixmap(dpi=50, colorspace=pymupdf.csGRAY)
     ratio, _ = pix.color_topusage()
-    return ratio > 0.997
+    if ratio < 0.99:
+        return False
+    dark = sum(1 for b in pix.samples if b < 160)
+    return dark < 8
 
 
 def analyse(path: Path, lang: str, ocr_mode: str, dpi: int, tesseract: str | None) -> list[PageData]:
