@@ -11,6 +11,7 @@ dependencies = [
     "psutil>=5.9",
     "pillow>=10",  # liest Bilder, die MuPDF wegen ihrer Größe ablehnt
     "numpy>=1.26",  # Bildaufbereitung für die OCR bei Schatten und Rauschen
+    "pi-heif>=1.0",  # iPhone-Fotos (HEIC), nur Lesen: ohne den GPL-Encoder von pillow-heif
 ]
 
 [project.optional-dependencies]

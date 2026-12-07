@@ -12,7 +12,9 @@ import pymupdf
 from . import taetigkeit
 from .ocr import MAX_PIXELS, Word, ocr_page
 
-SUPPORTED = {".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".gif", ".webp"}
+SUPPORTED = {".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".gif", ".webp", ".heic", ".heif", ".docx"}
+_HEIF = {".heic", ".heif"}  # kennt MuPDF nicht, liest Pillow mit pi-heif
+A4 = (595.28, 841.89)
 ANALYSE_VERSION = 9
 
 
@@ -70,9 +72,12 @@ def check_mupdf(page_number: int) -> None:
 
 
 def open_document(path: Path) -> pymupdf.Document:
-    if Path(path).suffix.lower() != ".pdf" and _image_pixels(path) > MAX_PIXELS:
+    suffix = Path(path).suffix.lower()
+    if suffix in _HEIF or suffix != ".pdf" and _image_pixels(path) > MAX_PIXELS:
         return pymupdf.open("pdf", _image_pdf(*_stamp(path)))
     doc = pymupdf.open(path)
+    if suffix == ".docx":
+        doc.layout(width=A4[0], height=A4[1])  # MuPDF setzt Word-Text sonst auf 400 × 600 pt
     if doc.needs_pass and not doc.authenticate(""):
         raise UnreadablePage("Dokument ist passwortgeschützt")
     if doc.is_pdf:
@@ -139,6 +144,11 @@ def _pillow():
     from PIL import Image, ImageSequence
 
     Image.MAX_IMAGE_PIXELS = None  # eigene Scans: die Warnung vor Dekompressionsbomben wäre ein Fehlalarm
+    try:
+        import pi_heif
+        pi_heif.register_heif_opener()  # dreht nach der Kamera-Lage, wie das Foto auf dem Handy aussieht
+    except ImportError:
+        pass
     return Image, ImageSequence
 
 

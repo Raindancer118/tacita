@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 /// Falls die Engine noch keine Liste geschickt hat. Muss zu `SUPPORTED` in document.py passen.
-pub const FALLBACK_FORMATS: &[&str] = &[".bmp", ".gif", ".jpeg", ".jpg", ".pdf", ".png", ".tif", ".tiff", ".webp"];
+pub const FALLBACK_FORMATS: &[&str] = &[".bmp", ".docx", ".gif", ".heic", ".heif", ".jpeg", ".jpg", ".pdf", ".png", ".tif", ".tiff", ".webp"];
 
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Imported {

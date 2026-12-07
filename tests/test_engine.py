@@ -233,7 +233,7 @@ def test_inbox_shows_page_thumbnails(workspace):
     make_scan(workspace / "Eingang" / "a.pdf", ARZTBRIEF)
     (workspace / "Eingang" / "Ordner").mkdir()
     make_scan(workspace / "Eingang" / "Ordner" / "b.pdf", ARZTBRIEF)
-    (workspace / "Eingang" / "notiz.docx").write_text("nicht unterstützt")
+    (workspace / "Eingang" / "notiz.pages").write_text("nicht unterstützt")
     e = Engine(workspace)
     try:
         e.until("ready")
