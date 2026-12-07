@@ -3,6 +3,17 @@
 Diese Datei zeigt die App nach einem Update an, und sie steht auf der Release-Seite. Je Version ein Abschnitt
 `## X.Y.Z`, darunter Punkte mit `- `. Kurz und für Anwender geschrieben, nicht für Entwickler.
 
+## 0.12.0
+
+- Dateien und ganze Ordner lassen sich aufs Tacita-Fenster ziehen. Sie landen als Kopie im Eingang, die Originale bleiben, wo sie sind.
+- Der Knopf „Eingang öffnen“ oben auf jeder Seite öffnet den Eingangsordner.
+- iPhone-Fotos (HEIC) und Word-Dateien (DOCX) werden jetzt gelesen und geschwärzt.
+- QR-Codes und Strichcodes werden geschwärzt, samt der lesbaren Nummer darunter. Sie tragen auf Etiketten, Medikationsplänen und Überweisungen oft Name und Versichertennummer. Abschaltbar unter Einstellungen, „Was geschwärzt wird“, und im Editor einzeln freizugeben.
+- Dateien, die Tacita nicht lesen kann, stehen am Ende in der Zusammenfassung.
+- Knöpfe und Seitenleiste haben Symbole, damit man schneller sieht, was ein Klick tut.
+- Wer den Schalter „Unterschriften“ umlegt, bekommt bereits geschwärzte Dokumente jetzt neu. Vorher blieben sie wie sie waren.
+- Beim ersten Lauf nach dem Update schwärzt Tacita alle Dokumente einmal neu, ohne sie neu zu lesen.
+
 ## 0.11.1
 
 - Die Live-Seite zieht die Balken wieder mit dem Textmarker, wie vor 0.11.0.
