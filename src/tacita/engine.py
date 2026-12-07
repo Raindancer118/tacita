@@ -30,9 +30,14 @@ from .textnorm import plain
 
 
 def after_llm_install(ws: Path, stufe: str) -> None:
-    """Wer ein Sprachmodell herunterlädt, will damit arbeiten: genau dieses einstellen und einschalten."""
+    """Wer ein Sprachmodell herunterlädt, will damit arbeiten: genau dieses einstellen und einschalten. Ist es das,
+    was »Automatisch wählen« ohnehin nimmt, bleibt es automatisch."""
+    from .config import load_settings
+    cfg = load_settings(ws).opt("sprachmodell") or {}
+    current = cfg.get("stufe") or "auto"
     set_option(ws, "sprachmodell.quelle", "tacita")
-    set_option(ws, "sprachmodell.stufe", stufe)
+    if not (current == "auto" and llm_runtime.aufgeloest("auto", auslagern=bool(cfg.get("auslagern"))) == stufe):
+        set_option(ws, "sprachmodell.stufe", stufe)
     set_option(ws, "sprachmodell.aktiv", True)
 
 
@@ -140,6 +145,8 @@ class Engine:
             set_option(self.ws, str(cmd.get("key", "")), cmd.get("value"))
             self.emit(self.state())
             self.vorwaermen()
+            if cmd.get("key") == "sprachmodell.auslagern":  # Liste und Empfehlung ändern sich
+                threading.Thread(target=self._hardware, daemon=True).start()
         elif name == "hardware":
             threading.Thread(target=self._hardware, daemon=True).start()
         elif name == "apply_profile":
@@ -225,14 +232,16 @@ class Engine:
             last = sig
 
     def _hardware(self):
-        url = (load_settings(self.ws).opt("sprachmodell") or {}).get("adresse", "http://127.0.0.1:11434")
+        llm = load_settings(self.ws).opt("sprachmodell") or {}
+        url, auslagern = llm.get("adresse", "http://127.0.0.1:11434"), bool(llm.get("auslagern"))
         hw = detect(url)
         self.suggestion = suggest(hw)
         installed = installed_models()
         self.emit({"event": "hardware", **self.suggestion,
                    "ki_modelle": [{**m, "installed": m["id"] in installed} for m in KI_MODELLE],
                    "ki_stufen": ki_stufen(installed),
-                   "sprachstufen": llm_runtime.stufen(hw), "sprach_empfehlung": llm_runtime.empfehlung(hw),
+                   "sprachstufen": llm_runtime.stufen(hw, auslagern),
+                   "sprach_empfehlung": llm_runtime.empfehlung(hw, auslagern),
                    "ki_gpu": self._ki_gpu(hw)})
 
     def _ki_gpu(self, hw) -> dict:
@@ -263,7 +272,17 @@ class Engine:
         # torch ist im laufenden Prozess womöglich schon geladen: die App startet die Engine danach neu
         self.emit({"event": "download", "model": "ki_gpu", "status": "fertig" if ok else "fehler", "message": error})
 
-    def _install_llm(self, stufe: str):
+    def laufzeit_pruefen(self) -> threading.Thread | None:
+        """Nach einem Update mit neuer llama.cpp-Version: Modelle liegen da, die Laufzeit fehlt. Selbst nachholen,
+        sonst gälte das Sprachmodell als nicht heruntergeladen und liefe einfach nicht mit."""
+        if not llm_runtime.laufzeit_fehlt():
+            return None
+        model = next(m["id"] for m in llm_runtime.MODELLE if llm_runtime._modell_da(m["id"]))
+        t = threading.Thread(target=self._install_llm, args=(model,), kwargs={"waehlen": False}, daemon=True)
+        t.start()
+        return t
+
+    def _install_llm(self, stufe: str, waehlen: bool = True):
         """Eigener Prozess ohne Netzsperre, lädt nur Laufzeit und Modell (mit Prüfsumme)."""
         self.emit({"event": "download", "model": stufe, "status": "läuft"})
         env = {k: v for k, v in os.environ.items() if k not in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")}
@@ -281,7 +300,7 @@ class Engine:
                            "erledigt": msg["erledigt"], "gesamt": msg["gesamt"]})
             error = msg.get("fehler", error)
         ok = proc.wait() == 0
-        if ok:
+        if ok and waehlen:
             after_llm_install(self.ws, stufe)
             self.emit(self.state())
         self.emit({"event": "download", "model": stufe, "status": "fertig" if ok else "fehler", "message": error})
@@ -462,6 +481,7 @@ def main(argv=None):
     from . import pipeline
     pipeline.WARM_HALTEN = True  # Worker-Prozesse leben, solange die App offen ist
     engine.vorwaermen()
+    engine.laufzeit_pruefen()
     for line in _stdin_lines():
         if not line.strip():
             continue

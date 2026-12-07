@@ -51,8 +51,8 @@ def test_profiles_use_the_builtin_model_ladder(monkeypatch):
     res = suggest(hw(gpus=[{"name": "NVIDIA RTX 4070", "vram_gb": 12.0}]))
     p = by_name(res["profiles"])
     assert p["leistung"]["options"]["sprachmodell.aktiv"] is True
-    assert p["leistung"]["options"]["sprachmodell.stufe"] == "gemma4-12b"
-    assert p["ausgewogen"]["options"]["sprachmodell.stufe"] == "qwen3-8b"
+    assert p["leistung"]["options"]["sprachmodell.stufe"] == "auto", "das empfohlene Modell bleibt automatisch"
+    assert p["ausgewogen"]["options"]["sprachmodell.stufe"] == "qwen3.5-9b"
     assert p["sparsam"]["options"]["sprachmodell.aktiv"] is False
 
 

@@ -16,32 +16,107 @@ def hw(**kw):
     return Hardware(**base)
 
 
-def test_catalog_is_pinned_and_ordered_fast_to_strong():
-    assert [m["id"] for m in rt.MODELLE][0] == "qwen3-4b"
+def test_catalog_is_pinned_and_explained():
+    ids = [m["id"] for m in rt.MODELLE]
+    assert ids[0] == "qwen3-4b"
+    assert {"qwen3.8-27b", "qwen3.8-27b-q8", "qwen4-35b-a3b", "mistral-small-4", "qwen3.5-122b"} <= set(ids)
+    sizes = [m["size"] for m in rt.MODELLE]
+    assert sizes == sorted(sizes), "die Liste zeigt die Modelle nach Größe"
     for m in rt.MODELLE:
-        assert len(m["sha256"]) == 64 and len(m["revision"]) == 40 and m["size"] > 10**9
+        assert len(m["revision"]) == 40 and m["size"] > 10**9 and m["lizenz"] == "Apache 2.0"
+        assert m["warum"].endswith(".") and len(m["warum"]) < 200, m["id"]
+        assert m["files"] and all(len(f["sha256"]) == 64 for f in m["files"])
+        assert m["size"] == sum(f["size"] for f in m["files"])
     assert all(len(v["sha256"]) == 64 for v in rt.LAUFZEITEN.values())
 
 
 def test_steps_follow_hardware():
     assert not any(s["passt"] for s in rt.stufen(hw(ram_gb=8.0))), "8 GB RAM ohne GPU: kein Platz"
     small = rt.stufen(hw(ram_gb=12.0))
-    assert [s["id"] for s in small if s["passt"]] == ["qwen3-4b", "gemma4-e4b", "qwen3-8b"]
+    assert [s["id"] for s in small if s["passt"]] == ["qwen3-4b", "qwen3-8b", "gemma4-e4b", "qwen3.5-9b"]
     laptop = rt.stufen(hw(ram_gb=31.0, gpus=[{"name": "Quadro T1000", "vram_gb": 4.0}]))
     ids = {s["id"]: s for s in laptop}
     assert ids["gemma4-26b"]["passt"] and ids["gemma4-26b"]["tempo"] == "langsam"
     assert ids["qwen3-4b"]["tempo"] == "langsam", "4 GB Grafikspeicher reichen nicht mit Reserve"
-    assert not ids["gemma4-31b"]["passt"] or ids["gemma4-31b"]["tempo"] == "sehr langsam"
+    assert not ids["qwen3.5-122b"]["passt"]
     big = rt.stufen(hw(ram_gb=64.0, gpus=[{"name": "RTX 4090", "vram_gb": 24.0}]))
-    assert all(s["passt"] for s in big) and {s["tempo"] for s in big} == {"schnell"}
+    fast = {s["id"] for s in big if s["tempo"] == "schnell"}
+    assert "qwen3.8-27b" in fast and "qwen3.8-27b-q8" not in fast
+    assert all(s["warum"] for s in big)
 
 
-def test_recommendation():
+def test_recommendation_prefers_proven_german():
     assert rt.empfehlung(hw(ram_gb=8.0)) is None, "ohne Reserve kein Sprachmodell empfehlen"
     assert rt.empfehlung(hw(ram_gb=31.0, gpus=[{"name": "T1000", "vram_gb": 4.0}])) is None, "auf der CPU zu langsam"
-    assert rt.empfehlung(hw(ram_gb=64.0, gpus=[{"name": "RTX 4090", "vram_gb": 24.0}])) == "gemma4-31b"
     assert rt.empfehlung(hw(ram_gb=16.0, gpus=[{"name": "RTX 3060", "vram_gb": 12.0}])) == "gemma4-12b"
-    assert rt.empfehlung(hw(ram_gb=32.0, gpus=[{"name": "RTX 4070 Ti", "vram_gb": 16.0}])) == "gemma4-26b"
+    assert rt.empfehlung(hw(ram_gb=32.0, gpus=[{"name": "RTX 4070 Ti", "vram_gb": 16.0}])) == "mistral-small-3.2"
+    assert rt.empfehlung(hw(ram_gb=64.0, gpus=[{"name": "RTX 4090", "vram_gb": 24.0}])) == "qwen3.8-27b"
+    assert rt.empfehlung(hw(ram_gb=64.0, gpus=[{"name": "RTX 5090", "vram_gb": 32.0}])) == "qwen3.8-27b-q8"
+    # Größere Modelle sind im Deutschen nicht gemessen: auch auf 96 GB bleibt die belegte Wahl
+    assert rt.empfehlung(hw(ram_gb=256.0, gpus=[{"name": "RTX PRO 6000", "vram_gb": 96.0}])) == "qwen3.8-27b-q8"
+
+
+def test_auto_means_the_recommendation():
+    """Ohne eigene Wahl arbeitet Tacita gründlich: mit dem empfohlenen Modell, sonst dem kleinsten."""
+    gpu = hw(ram_gb=64.0, gpus=[{"name": "RTX 4090", "vram_gb": 24.0}])
+    assert rt.aufgeloest("auto", gpu) == "qwen3.8-27b"
+    assert rt.aufgeloest("", gpu) == "qwen3.8-27b"
+    assert rt.aufgeloest("gemma4-12b", gpu) == "gemma4-12b"
+    assert rt.aufgeloest("auto", hw(ram_gb=16.0)) == "qwen3-4b"
+
+
+def test_a_model_in_several_files_counts_only_when_complete(tmp_path, monkeypatch):
+    monkeypatch.setattr(rt, "datenordner", lambda: tmp_path)
+    exe = tmp_path / "laufzeit" / rt.BUILD / "llama-server"
+    exe.parent.mkdir(parents=True)
+    exe.write_text("")
+    paths = rt.dateien("qwen4-35b-a3b")
+    m = next(m for m in rt.MODELLE if m["id"] == "qwen4-35b-a3b")
+    assert len(paths) == 3 and paths[0].name.endswith("00001-of-00003.gguf")
+    assert rt._model_path("qwen4-35b-a3b") == paths[0], "llama-server lädt die übrigen Teile selbst"
+    for p, f in zip(paths[:2], m["files"]):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"x")
+        p.with_name(p.name + ".ok").write_text(f["sha256"])
+    assert not rt.installiert("qwen4-35b-a3b")
+    paths[2].write_bytes(b"x")
+    paths[2].with_name(paths[2].name + ".ok").write_text(m["files"][2]["sha256"])
+    assert rt.installiert("qwen4-35b-a3b")
+    rt.entfernen("qwen4-35b-a3b")
+    assert not any(p.exists() for p in paths) and not list(paths[0].parent.glob("*.ok"))
+
+
+def test_an_installed_model_gets_the_new_runtime(tmp_path, monkeypatch):
+    """Nach einem Update fehlt die neue Laufzeit, das Modell liegt aber schon da: Tacita holt nur die Laufzeit nach
+    und räumt die alte weg, statt das Modell als nicht installiert zu zeigen."""
+    monkeypatch.setattr(rt, "datenordner", lambda: tmp_path)
+    old = tmp_path / "laufzeit" / "b12845"
+    old.mkdir(parents=True)
+    (old / "llama-server").write_text("")
+    m = rt.MODELLE[0]
+    for p, f in zip(rt.dateien(m["id"]), m["files"]):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"x")
+        p.with_name(p.name + ".ok").write_text(f["sha256"])
+    assert rt.laufzeit_fehlt()
+    fetched = []
+
+    def fake_download(url, target, sha256, size, progress):
+        fetched.append(url)
+        import tarfile, io, zipfile
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.name.endswith(".zip"):
+            with zipfile.ZipFile(target, "w") as z:
+                z.writestr("llama-server.exe", "")
+        else:
+            with tarfile.open(target, "w:gz") as t:
+                info = tarfile.TarInfo("build/bin/llama-server")
+                t.addfile(info, io.BytesIO(b""))
+    monkeypatch.setattr(rt, "download", fake_download)
+    rt.laufzeit_nachholen(gpu=True, progress=lambda *a: None)
+    assert len(fetched) == 1 and rt.BUILD in fetched[0]
+    assert rt.installiert(m["id"]) and not rt.laufzeit_fehlt()
+    assert not old.exists(), "alte Laufzeit weggeräumt"
 
 
 def test_runtime_variant():
@@ -72,7 +147,7 @@ class H(BaseHTTPRequestHandler):
         self.send_response(200); self.end_headers(); self.wfile.write(b'{"status":"ok"}')
     def do_POST(self):
         n = int(self.headers["Content-Length"]); self.rfile.read(n)
-        body = json.dumps({"choices": [{"message": {"content": '{"funde": [{"text": "Kowalczyk", "kategorie": "PERSON"}]}'}}]}).encode()
+        body = json.dumps({"choices": [{"message": {"content": '{"schwaerzen": [{"text": "Kowalczyk", "kategorie": "PERSON"}]}'}}]}).encode()
         self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
     def log_message(self, *a): pass
 HTTPServer(("127.0.0.1", port), H).serve_forever()
@@ -91,15 +166,16 @@ def test_server_lifecycle_with_fake_binary(tmp_path, monkeypatch):
     else:
         exe.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
         exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
-    model = tmp_path / "modelle" / rt.MODELLE[0]["file"]
+    model = rt.dateien("qwen3-4b")[0]
     model.parent.mkdir(parents=True)
     model.write_bytes(b"gguf")
-    (model.parent / (model.name + ".ok")).write_text(rt.MODELLE[0]["sha256"])
+    (model.parent / (model.name + ".ok")).write_text(rt.MODELLE[0]["files"][0]["sha256"])
     assert rt.installiert("qwen3-4b")
     with rt.Server("qwen3-4b") as url:
         assert url.startswith("http://127.0.0.1:")
-        from tacita.llm import ask
-        assert ask(url, "egal", "Physiotherapie bei Jens Kowalczyk") == [("Kowalczyk", "PERSON")]
+        from tacita.llm import Leser
+        with Leser(url, "egal") as leser:
+            assert leser.lesen("Physiotherapie bei Jens Kowalczyk").result(10) == [("Kowalczyk", "PERSON")]
     assert not rt.installiert("gemma4-31b")
 
 
@@ -117,10 +193,10 @@ def test_server_closed_during_start_does_not_survive(tmp_path, monkeypatch):
     else:
         exe.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
         exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
-    model = tmp_path / "modelle" / rt.MODELLE[0]["file"]
+    model = rt.dateien("qwen3-4b")[0]
     model.parent.mkdir(parents=True)
     model.write_bytes(b"gguf")
-    (model.parent / (model.name + ".ok")).write_text(rt.MODELLE[0]["sha256"])
+    (model.parent / (model.name + ".ok")).write_text(rt.MODELLE[0]["files"][0]["sha256"])
     server = rt.Server("qwen3-4b")
     errors = []
     t = threading.Thread(target=lambda: errors.append(pytest.raises(rt.LlmInstallError, server.__enter__)))
@@ -146,6 +222,16 @@ def test_server_args_keep_the_model_on_small_gpus():
     assert "--fit on" in fit and "-ngl" not in fit
     assert "--threads" not in gpu
     assert rt.server_args(Path("m.gguf"), 1, 6)[-2:] == ["--threads", "6"]
+    two = " ".join(rt.server_args(Path("m.gguf"), 4711, None, slots=2))
+    assert "-np 2" in two and "-c 8192" in two, "zwei Plätze teilen sich den Kontext"
+
+
+def test_a_big_card_gets_two_request_slots():
+    small = hw(ram_gb=31.0, gpus=[{"name": "Quadro T1000", "vram_gb": 4.0}])
+    big = hw(ram_gb=64.0, gpus=[{"name": "RTX 4090", "vram_gb": 24.0}])
+    assert rt.plaetze("qwen3-4b", small) == 1
+    assert rt.plaetze("qwen3-4b", big) == 2 and rt.plaetze("qwen3.8-27b", big) == 2
+    assert rt.plaetze("gemma4-31b", hw(ram_gb=64.0, gpus=[{"name": "RX 7900 XT", "vram_gb": 20.0}])) == 1
 
 
 def test_server_falls_back_when_the_gpu_is_too_small(tmp_path, monkeypatch):
@@ -161,24 +247,13 @@ def test_server_falls_back_when_the_gpu_is_too_small(tmp_path, monkeypatch):
     else:
         exe.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
         exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
-    model = tmp_path / "modelle" / rt.MODELLE[0]["file"]
+    model = rt.dateien("qwen3-4b")[0]
     model.parent.mkdir(parents=True)
     model.write_bytes(b"gguf")
-    (model.parent / (model.name + ".ok")).write_text(rt.MODELLE[0]["sha256"])
+    (model.parent / (model.name + ".ok")).write_text(rt.MODELLE[0]["files"][0]["sha256"])
     with rt.Server("qwen3-4b") as url:
         assert url.startswith("http://127.0.0.1:")
     assert not rt._LAUFEND, "beide Startversuche aufgeräumt"
-
-
-def test_full_pass_only_asks_for_names():
-    """Nummern, Kontaktdaten und Daten finden die Regeln zuverlässiger. Das Modell soll nur schreiben, was nur es
-    kann: jedes gesparte Ausgabewort spart auf schwacher Hardware spürbar Zeit."""
-    from tacita.llm import PROMPT, parse
-    task = PROMPT.split("Antworte")[0]
-    for word in ("Personen", "Einrichtungen", "Orte"):
-        assert word in task
-    assert "TELEFON" not in PROMPT and "GEBURTSDATUM" not in PROMPT
-    assert parse('{"funde": [{"text": "0421 555", "kategorie": "TELEFON"}]}') == [("0421 555", "TELEFON")]
 
 
 def test_long_pages_are_split_at_line_breaks():
@@ -190,24 +265,14 @@ def test_long_pages_are_split_at_line_breaks():
     assert all(len(p) <= 100 for p in chunks("x" * 250, 100))
 
 
-def test_line_format_is_parsed_and_json_still_works():
-    from tacita.llm import PROMPT, parse
-    assert "PERSON: " in PROMPT and "JSON" not in PROMPT
-    out = parse("PERSON: Zakia Khalil\nORGANISATION: Asklepios Klinik Potsdam\nORT: Potsdam\nDIAGNOSE: Hypertonie\n"
-                "Hier noch ein Satz\nPERSON:  \n")
-    assert out == [("Zakia Khalil", "PERSON"), ("Asklepios Klinik Potsdam", "ORGANISATION"), ("Potsdam", "ORT")]
-    assert parse("KEINE") == []
-    assert parse("<think>x</think>\n- PERSON: Klara Dittrich") == [("Klara Dittrich", "PERSON")]
-    assert parse('{"funde": [{"text": "Hoffmann", "kategorie": "PERSON"}]}') == [("Hoffmann", "PERSON")]
-
-
-def test_answer_stops_at_the_first_repeated_line():
-    """Kleine Modelle verfallen am Ende manchmal in eine Schleife. Die erste Wiederholung beendet die Antwort."""
+def test_a_looping_answer_is_cut_at_the_first_repeat():
+    """Kleine Modelle verfallen am Ende manchmal in eine Schleife. Der erste wiederholte Eintrag beendet die
+    Antwort, die Liste davor gilt, ohne auf das Antwortlimit zu warten."""
     import threading
     import time
     from http.server import BaseHTTPRequestHandler, HTTPServer
 
-    from tacita.llm import ask
+    from tacita.llm import frage, pruefen
 
     class Loop(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -215,7 +280,9 @@ def test_answer_stops_at_the_first_repeated_line():
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
-            pieces = ["PERSON: Tim ", "Müller\n", "ORT: Koblenz\n"] + ["ORGANISATION: Klinik für Nephrologie\n"] * 500
+            pieces = ['{"schwaerzen": [{"text": "Tim ', 'Müller", "kategorie": "PERSON"}, ',
+                      '{"text": "Koblenz", "kategorie": "ORT"}'] + \
+                     [', {"text": "Klinik für Nephrologie", "kategorie": "ORGANISATION"}'] * 500
             try:
                 for piece in pieces:
                     chunk = {"choices": [{"delta": {"content": piece}}]}
@@ -233,9 +300,10 @@ def test_answer_stops_at_the_first_repeated_line():
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     try:
         t0 = time.time()
-        hits = ask(f"http://127.0.0.1:{srv.server_port}", "x", "Text")
+        raw = frage(f"http://127.0.0.1:{srv.server_port}", "x", [{"role": "user", "content": "Text"}])
         assert time.time() - t0 < 2, "nicht bis zum Ende der Schleife gewartet"
-        assert hits == [("Tim Müller", "PERSON"), ("Koblenz", "ORT"), ("Klinik für Nephrologie", "ORGANISATION")]
+        assert pruefen(raw) == [("Tim Müller", "PERSON"), ("Koblenz", "ORT"),
+                                ("Klinik für Nephrologie", "ORGANISATION")]
     finally:
         srv.shutdown()
 

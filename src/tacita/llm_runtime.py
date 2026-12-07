@@ -19,46 +19,104 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-BUILD = "b12845"
+BUILD = "b13046"  # ab b12950 mit Qwen4
 _GH = f"https://github.com/ggml-org/llama.cpp/releases/download/{BUILD}/"
 LAUFZEITEN = {
     f"llama-{BUILD}-bin-win-vulkan-x64.zip":
-        {"sha256": "b285c881a21883a3aa61687c2b09046c54dfd423137f35b2cca651936c422693", "size": 39399649},
+        {"sha256": "09c0b06d0ed1ac1a137cf683514c2e627a14dfe7f5ce57ec98aaaf2887171264", "size": 38685480},
     f"llama-{BUILD}-bin-win-cpu-x64.zip":
-        {"sha256": "0e6d18f59279131ba101d7ec8d6000cdf7bd8700a448874659a1808ed0b9c6a0", "size": 25413690},
+        {"sha256": "ed75d80972259820bd87374c14636e2efd0097310e67b917c8706dd1309f4fa1", "size": 25634427},
     f"llama-{BUILD}-bin-ubuntu-vulkan-x64.tar.gz":
-        {"sha256": "ac8bd88c03ee9b7507ac63132d95919b2ab6b7fb76a7f861404c95c74912018c", "size": 37393784},
+        {"sha256": "7fc9ba213d93dabd4f5d353f684e01c4f8fb0818978e29a8fd42760ed9bb09c0", "size": 36596231},
     f"llama-{BUILD}-bin-ubuntu-x64.tar.gz":
-        {"sha256": "aa5efce2c045895d4df5ce053874aaffe2e3bbba93e75d0f8ba4306b87fcaffe", "size": 23590777},
+        {"sha256": "a54bf0b79e28349f5a4e4bbe35b5ac8eb172823583cb96fce0eb9d04e3bbedef", "size": 23820334},
 }
 
-# aktiv = Milliarden Parameter, die pro Token rechnen (bestimmt das Tempo), gesamt = Speicherbedarf
+
+def _m(id, name, repo, revision, files, aktiv, warum):
+    """files: (Datei, Größe, sha256), bei geteilten Modellen alle Teile, der erste wird gestartet."""
+    fs = [{"file": f, "size": n, "sha256": h} for f, n, h in files]
+    return {"id": id, "name": name, "repo": repo, "revision": revision, "files": fs, "file": fs[0]["file"],
+            "size": sum(f["size"] for f in fs), "aktiv": aktiv, "lizenz": "Apache 2.0", "warum": warum}
+
+
+# Nach Größe geordnet. aktiv = Milliarden Parameter, die pro Token rechnen (bestimmt das Tempo), Größe = Speicher.
+# Belege: DeidSharp (arXiv 2611.12709) für Gemma-Recall, EuroEval Deutsch (Dez. 2026) für Qwen3.8 und Gemma 4 31B.
 MODELLE = [
-    {"id": "qwen3-4b", "name": "Qwen3 4B", "repo": "Qwen/Qwen3-4B-GGUF",
-     "revision": "bc640142c66e1fdd12af0bd68f40445458f3869b", "file": "Qwen3-4B-Q4_K_M.gguf",
-     "size": 2497280256, "sha256": "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5",
-     "aktiv": 4, "lizenz": "Apache 2.0"},
-    {"id": "gemma4-e4b", "name": "Gemma 4 E4B", "repo": "google/gemma-4-E4B-it-qat-q4_0-gguf",
-     "revision": "4b4a2c1d584be7264f87aac328a1bc739ce81b6c", "file": "gemma-4-E4B_q4_0-it.gguf",
-     "size": 5154941280, "sha256": "676c35070db6dbe52f93e9c864ee0fba4eddea94b9c875d9cb10daff453fbaee",
-     "aktiv": 4, "lizenz": "Apache 2.0"},
-    {"id": "qwen3-8b", "name": "Qwen3 8B", "repo": "Qwen/Qwen3-8B-GGUF",
-     "revision": "7c41481f57cb95916b40956ab2f0b139b296d974", "file": "Qwen3-8B-Q4_K_M.gguf",
-     "size": 5027783488, "sha256": "d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785",
-     "aktiv": 8, "lizenz": "Apache 2.0"},
-    {"id": "gemma4-12b", "name": "Gemma 4 12B", "repo": "google/gemma-4-12B-it-qat-q4_0-gguf",
-     "revision": "29d097773436b69ff9feafd636ab4cf873786537", "file": "gemma-4-12b-it-qat-q4_0.gguf",
-     "size": 6975879296, "sha256": "93567e57a8fe10b23569b9d9ec38cd005deedf71e29477c421a4b83f418a538b",
-     "aktiv": 12, "lizenz": "Apache 2.0"},
-    {"id": "gemma4-26b", "name": "Gemma 4 26B (MoE)", "repo": "google/gemma-4-26B-A4B-it-qat-q4_0-gguf",
-     "revision": "d1c082be9cf3c8a514acf63b8761f4b41935842e", "file": "gemma-4-26B_q4_0-it.gguf",
-     "size": 14439363584, "sha256": "3eca3b8f6d7baf218a7dd6bba5fb59a56ee25fe2d567b6f5f589b4f697eca51d",
-     "aktiv": 4, "lizenz": "Apache 2.0"},
-    {"id": "gemma4-31b", "name": "Gemma 4 31B", "repo": "google/gemma-4-31B-it-qat-q4_0-gguf",
-     "revision": "59dde24573e7e61570dba08b18a2e1fe246955ed", "file": "gemma-4-31B_q4_0-it.gguf",
-     "size": 17651001568, "sha256": "179cfb99212709597eae5929112cfca677e1bbf566178b479ae1da0c4772874b",
-     "aktiv": 31, "lizenz": "Apache 2.0"},
+    _m("qwen3-4b", "Qwen3 4B", "Qwen/Qwen3-4B-GGUF", "bc640142c66e1fdd12af0bd68f40445458f3869b",
+       [("Qwen3-4B-Q4_K_M.gguf", 2497280256, "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5")],
+       4, "Klein und sparsam, läuft auch ohne Grafikkarte. Findet weniger als die großen Modelle."),
+    _m("qwen3-8b", "Qwen3 8B", "Qwen/Qwen3-8B-GGUF", "7c41481f57cb95916b40956ab2f0b139b296d974",
+       [("Qwen3-8B-Q4_K_M.gguf", 5027783488, "d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785")],
+       8, "Doppelt so groß wie Qwen3 4B und gründlicher. Läuft ab 8 GB Grafikspeicher flüssig."),
+    _m("qwen3.5-9b", "Qwen3.5 9B", "unsloth/Qwen3.5-9B-GGUF", "3885219b6810b007914f3a7950a8d1b469d598a5",
+       [("Qwen3.5-9B-Q4_K_M.gguf", 5680522464, "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8")],
+       9, "Das stärkste Deutsch, das auf eine Karte mit 8 GB passt (EuroEval). Gut für RTX 5060 und 4060."),
+    _m("gemma4-e4b", "Gemma 4 E4B", "google/gemma-4-E4B-it-qat-q4_0-gguf", "4b4a2c1d584be7264f87aac328a1bc739ce81b6c",
+       [("gemma-4-E4B_q4_0-it.gguf", 5154941280, "676c35070db6dbe52f93e9c864ee0fba4eddea94b9c875d9cb10daff453fbaee")],
+       4, "Fand in der DeidSharp-Studie allein 88,6 % der Patientendaten. Für Rechner mit kleiner Grafikkarte."),
+    _m("gemma4-12b", "Gemma 4 12B", "google/gemma-4-12B-it-qat-q4_0-gguf", "29d097773436b69ff9feafd636ab4cf873786537",
+       [("gemma-4-12b-it-qat-q4_0.gguf", 6975879296, "93567e57a8fe10b23569b9d9ec38cd005deedf71e29477c421a4b83f418a538b")],
+       12, "Fand in der DeidSharp-Studie allein 93,4 % der Patientendaten. Passt auf Karten mit 12 GB."),
+    _m("gemma4-26b", "Gemma 4 26B (MoE)", "google/gemma-4-26B-A4B-it-qat-q4_0-gguf",
+       "d1c082be9cf3c8a514acf63b8761f4b41935842e",
+       [("gemma-4-26B_q4_0-it.gguf", 14439363584, "3eca3b8f6d7baf218a7dd6bba5fb59a56ee25fe2d567b6f5f589b4f697eca51d")],
+       4, "Fand in der DeidSharp-Studie 96,8 %. Rechnet je Wort nur mit 4 Mrd. Parametern, daher auch ohne große "
+          "Karte nutzbar."),
+    _m("mistral-small-3.2", "Mistral Small 3.2 24B", "unsloth/Mistral-Small-3.2-24B-Instruct-2506-GGUF",
+       "b750ec2299225e492f1bd27cab88a0a595fa848f",
+       [("Mistral-Small-3.2-24B-Instruct-2506-Q4_K_M.gguf", 14333922848,
+         "a3cc56310807ed0d145eaf9f018ccda9ae7ad8edb41ec870aa2454b0d4700b3c")],
+       24, "Das beste Deutsch, das auf eine Karte mit 16 GB passt (EuroEval Platz 5). Gut für RTX 5080 und 5060 Ti."),
+    _m("gemma4-31b", "Gemma 4 31B", "google/gemma-4-31B-it-qat-q4_0-gguf", "59dde24573e7e61570dba08b18a2e1fe246955ed",
+       [("gemma-4-31B_q4_0-it.gguf", 17651001568, "179cfb99212709597eae5929112cfca677e1bbf566178b479ae1da0c4772874b")],
+       31, "Im Deutschen auf Platz zwei der EuroEval-Rangliste offener Modelle. Braucht eine Karte mit 24 GB."),
+    _m("qwen3.8-27b", "Qwen3.8 27B", "ggml-org/Qwen3.8-27B-GGUF", "04022f64f79dd60cc01a1916a0021683f6bf5a06",
+       [("Qwen3.8-27B-Q4_K_M.gguf", 19403678976, "53c76c79094c8f908c185c12a7b341454be014f18bf43f140c4589890657c8cb")],
+       28, "Im Deutschen das beste offene Modell seiner Klasse (EuroEval). Braucht eine Karte mit 24 GB."),
+    _m("qwen3.8-27b-q8", "Qwen3.8 27B (8 Bit)", "ggml-org/Qwen3.8-27B-GGUF", "04022f64f79dd60cc01a1916a0021683f6bf5a06",
+       [("Qwen3.8-27B-Q8_0.gguf", 28595758336, "33adc1230e22c8b7acfc075e4fdb0f115ce3d396c1494f7b623dea4d672660d7")],
+       28, "Wie Qwen3.8 27B, in 8 Bit aber näher am Original und etwas genauer. Für Karten mit 32 GB."),
+    _m("qwen3.5-35b-a3b", "Qwen3.5 35B (MoE)", "unsloth/Qwen3.5-35B-A3B-GGUF", "bc014a17be43adabd7066b7a86075ff935c6a4e2",
+       [("Qwen3.5-35B-A3B-Q4_K_M.gguf", 22016023168, "3b46d1066bc91cc2d613e3bc22ce691dd77e6f0d33c9060690d24ce6de494375")],
+       3, "Im Deutschen fast so gut wie Qwen3.8, rechnet aber je Wort nur mit 3 Mrd. Parametern. Für große, ältere "
+          "Karten."),
+    _m("qwen4-35b-a3b", "Qwen4 35B (MoE)", "ggml-org/Qwen4-35B-A3B-GGUF", "d41263c4956a3c8eaec6b6f3b7139b0f82fb7f2e",
+       [("Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf", 10948032,
+         "3541f3a49fa532033534566924d059f408365636fb0bb7e43743e3a1868e972c"),
+        ("Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf", 27989660224,
+         "5adee87dac6970b651dae0221d822f8ffbe99f3dbd49b9f654c750ae091a0634"),
+        ("Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf", 4897230240,
+         "70d8ede707bb6c36bdd91c3d728b76378e61a991177cdcc7b65bee70dde5f5e7")],
+       3, "Neuestes Qwen (Dezember 2026), in englischen Tests vorn und sehr schnell. Im Deutschen noch nicht gemessen."),
+    _m("mistral-small-4", "Mistral Small 4 (MoE)", "unsloth/Mistral-Small-4-119B-2603-GGUF",
+       "bd93c721735aa32c035c0f19e738cb3371fd56ff",
+       [("UD-Q4_K_M/Mistral-Small-4-119B-2603-UD-Q4_K_M-00001-of-00003.gguf", 7875616,
+         "fd3cc46082e4e64eb623eea4611b02583d1de4c20a59411bf1820925d5117dfe"),
+        ("UD-Q4_K_M/Mistral-Small-4-119B-2603-UD-Q4_K_M-00002-of-00003.gguf", 49299298464,
+         "f357d8dc029824fa4515ae60d7a8b7e108546763614f16c00a1b4ea0cd94145c"),
+        ("UD-Q4_K_M/Mistral-Small-4-119B-2603-UD-Q4_K_M-00003-of-00003.gguf", 24456006464,
+         "9dc960d67fb1ef23029d24878b4cf6c63b743ab26cf9137402549591bd770c50")],
+       7, "Mistral nennt Deutsch ausdrücklich als Stärke. Für Karten mit 96 GB, im Deutschen nicht unabhängig gemessen."),
+    _m("qwen3.5-122b", "Qwen3.5 122B (MoE)", "unsloth/Qwen3.5-122B-A10B-GGUF",
+       "51eab4d59d53f573fb9206cb3ce613f1d0aa392b",
+       [("Q4_K_M/Qwen3.5-122B-A10B-Q4_K_M-00001-of-00003.gguf", 10943552,
+         "467c9bd92ea518539cf75bf5a5fbfbd35e9a0b40d766ccaa67bf120e12041df3"),
+        ("Q4_K_M/Qwen3.5-122B-A10B-Q4_K_M-00002-of-00003.gguf", 49968146912,
+         "90db14846413aebdac365b57206441437cac5f7e5037d94b325f0167f902e6e7"),
+        ("Q4_K_M/Qwen3.5-122B-A10B-Q4_K_M-00003-of-00003.gguf", 26557874144,
+         "e3c24b8ebec070bb4f69ea0aca25a16531da7440cd515529953e046882901f97")],
+       10, "Größtes Modell der Liste, in mehrsprachigen Tests der Hersteller weit vorn. Für Karten mit 96 GB."),
 ]
+MODELLE.sort(key=lambda m: m["size"])
+# EuroEval Deutsch, Rang über alle Aufgaben (kleiner ist besser), euroeval.com, Stand 07.12.2026. Empfohlen wird nur,
+# was dort gemessen ist. Die 8-Bit-Fassung erbt den Rang und gewinnt bei Gleichstand, weil sie genauer rechnet.
+EUROEVAL = {"qwen3.8-27b": 1.76, "qwen3.8-27b-q8": 1.76, "gemma4-31b": 1.84, "qwen3.5-35b-a3b": 1.87,
+            "mistral-small-3.2": 1.92, "gemma4-12b": 2.05, "gemma4-26b": 2.13, "mistral-small-4": 2.18,
+            "qwen3.5-9b": 2.36, "gemma4-e4b": 2.42, "qwen3-8b": 2.43, "qwen3-4b": 2.52}
+# Parameter insgesamt in Mrd., wo sie von den aktiven abweichen (MoE, Gemma E4B mit Worttabellen je Schicht)
+_GESAMT = {"gemma4-e4b": 8, "gemma4-26b": 26, "qwen3.5-35b-a3b": 35, "qwen4-35b-a3b": 35, "mistral-small-4": 119,
+           "qwen3.5-122b": 122}
 _BY_ID = {m["id"]: m for m in MODELLE}
 RESERVE_GB = 4.5  # Betriebssystem, Tacita-Engine, Erkennungsmodelle
 KONTEXT_GB = 1.5
@@ -81,31 +139,110 @@ def _need_gb(m: dict) -> float:
     return m["size"] / 2**30 + KONTEXT_GB
 
 
-def stufen(hw) -> list[dict]:
-    """Jede Modellstufe mit: passt sie auf diesen Rechner, und wie schnell läuft sie ungefähr?"""
+# Tempo-Schätzung: je erzeugtem Token liest das Modell seine aktiven Gewichte einmal aus dem Speicher, real erreicht
+# llama.cpp etwa 60 % der Bandbreite. Eine Seite kostet rund 200 Token Antwort plus 1500 Token Eingabe; die Eingabe
+# rechnet die Grafikkarte etwa 25-mal schneller als die Antwort, der Prozessor nur 3-mal.
+AUSGABE_TOKEN, EINGABE_TOKEN = 200, 1500
+# MoE-Modelle lassen sich teilen: Experten in den Arbeitsspeicher (--cpu-moe), Aufmerksamkeit und Kontext auf die
+# Grafikkarte. Experten sind rund 90 % der Gewichte, je Token aber nur etwa 70 % dessen, was gelesen wird.
+_MOE = {"gemma4-26b", "qwen3.5-35b-a3b", "qwen4-35b-a3b", "mistral-small-4", "qwen3.5-122b"}
+EXPERTEN_ANTEIL = 0.9
+MAX_SEKUNDEN_AUSGELAGERT = 30  # wer das einschaltet, will klügere Modelle und nimmt mehr Zeit in Kauf
+CPU_GBS = 40  # Dual-Channel-DDR4/DDR5 im Alltag
+MAX_SEKUNDEN = 15  # langsamer empfehlen wir nicht: 1000 Seiten wären sonst über vier Stunden
+
+
+def sekunden_pro_seite(m: dict, gbs: float, gpu: bool) -> float:
+    gb_je_token = m["size"] / 1e9 * m["aktiv"] / _GESAMT.get(m["id"], m["aktiv"])
+    tok_s = 0.6 * gbs / gb_je_token
+    return round((AUSGABE_TOKEN + EINGABE_TOKEN / (25 if gpu else 3)) / tok_s, 1)
+
+
+def sekunden_ausgelagert(m: dict, gbs: float) -> float:
+    g = m["size"] / 1e9 * m["aktiv"] / _GESAMT.get(m["id"], m["aktiv"])
+    je_token = 0.7 * g / (0.6 * CPU_GBS) + 0.3 * g / (0.6 * gbs)
+    return round((AUSGABE_TOKEN + EINGABE_TOKEN / 10) * je_token, 1)
+
+
+def passt_ausgelagert(m: dict, vram: float, ram: float) -> bool:
+    if m["id"] not in _MOE:
+        return False
+    gpu = m["size"] * (1 - EXPERTEN_ANTEIL) / 2**30 + KONTEXT_GB
+    return vram - GPU_RESERVE_GB >= gpu and ram - RESERVE_GB >= m["size"] * EXPERTEN_ANTEIL / 2**30
+
+
+def _karte(hw) -> tuple[str, float]:
+    best = max(hw.gpus, key=lambda g: g.get("vram_gb") or 0, default={})
+    return best.get("name") or "", best.get("vram_gb") or 0.0
+
+
+def stufen(hw, auslagern: bool = False) -> list[dict]:
+    """Jedes Modell mit: passt es auf diesen Rechner, wie schnell läuft es ungefähr, wie gut ist sein Deutsch?
+    auslagern: große MoE-Modelle dürfen ihre Experten in den Arbeitsspeicher legen."""
+    from .grafikkarten import bandbreite
+    name, vram = _karte(hw)
+    gbs = bandbreite(name, vram) if vram else 0
+    best = empfehlung(hw, auslagern)
     out = []
     for m in MODELLE:
         need = _need_gb(m)
-        on_gpu = hw.vram_gb - GPU_RESERVE_GB >= need
+        on_gpu = vram - GPU_RESERVE_GB >= need
+        geteilt = not on_gpu and auslagern and vram > 0 and passt_ausgelagert(m, vram, hw.ram_gb)
         in_ram = hw.ram_gb - RESERVE_GB >= need
         if on_gpu:
-            tempo = "schnell"
-        elif in_ram:
-            # Gemessen auf einem 16-Thread-Laptop: Qwen3 4B auf der CPU braucht rund 4 Minuten pro Brief.
-            # MoE (wenige aktive Parameter) hilft, bleibt aber langsam.
-            tempo = "langsam" if m["aktiv"] <= 4 else "sehr langsam"
+            sek = sekunden_pro_seite(m, gbs, True)
+            tempo = "schnell" if sek <= MAX_SEKUNDEN else "langsam"
+        elif geteilt:
+            sek = sekunden_ausgelagert(m, gbs)
+            tempo = "schnell" if sek <= MAX_SEKUNDEN else "langsam" if sek <= MAX_SEKUNDEN_AUSGELAGERT else "sehr langsam"
         else:
-            tempo = None
-        out.append({**{k: m[k] for k in ("id", "name", "size", "aktiv", "lizenz")}, "passt": tempo is not None,
-                    "tempo": tempo, "gb": round(m["size"] / 1e9, 1), "installiert": installiert(m["id"])})
+            sek = sekunden_pro_seite(m, CPU_GBS, False)
+            tempo = ("langsam" if sek <= 90 else "sehr langsam") if in_ram else None
+        out.append({**{k: m[k] for k in ("id", "name", "size", "aktiv", "lizenz", "warum")}, "passt": tempo is not None,
+                    "tempo": tempo, "gb": round(m["size"] / 1e9, 1), "installiert": installiert(m["id"]),
+                    "sekunden_pro_seite": sek if tempo else None, "euroeval": EUROEVAL.get(m["id"]),
+                    "empfohlen": m["id"] == best, "ausgelagert": geteilt})
     return out
 
 
-def empfehlung(hw) -> str | None:
-    """Stärkstes Modell, das ganz auf die Grafikkarte passt. Auf der CPU ist ein Sprachmodell für große
-    Bestände zu langsam, dann keine Empfehlung."""
-    ok = [s for s in stufen(hw) if s["tempo"] == "schnell"]
-    return ok[-1]["id"] if ok else None
+def empfehlung(hw, auslagern: bool = False) -> str | None:
+    """Das im Deutschen beste Modell, das ganz auf die Grafikkarte passt und eine Seite in höchstens MAX_SEKUNDEN
+    schafft. Mit auslagern auch MoE-Modelle, die geteilt in MAX_SEKUNDEN_AUSGELAGERT bleiben. Auf dem Prozessor
+    allein ist ein Sprachmodell für große Bestände zu langsam, dann keine Empfehlung."""
+    from .grafikkarten import bandbreite
+    name, vram = _karte(hw)
+    if not vram:
+        return None
+    gbs = bandbreite(name, vram)
+    ok = []
+    for m in MODELLE:
+        if m["id"] not in EUROEVAL:
+            continue
+        if vram - GPU_RESERVE_GB >= _need_gb(m):
+            if sekunden_pro_seite(m, gbs, True) <= MAX_SEKUNDEN:
+                ok.append(m)
+        elif auslagern and passt_ausgelagert(m, vram, hw.ram_gb) \
+                and sekunden_ausgelagert(m, gbs) <= MAX_SEKUNDEN_AUSGELAGERT:
+            ok.append(m)
+    return min(ok, key=lambda m: (EUROEVAL[m["id"]], -m["size"]))["id"] if ok else None
+
+
+def aufgeloest(stufe: str | None, hw=None, auslagern: bool = False) -> str:
+    """»auto« (Standard) heißt: das beste Modell für diese Grafikkarte, ohne passende Karte das kleinste."""
+    if stufe and stufe != "auto":
+        return stufe
+    return empfehlung(hw if hw is not None else _hardware(), auslagern) or MODELLE[0]["id"]
+
+
+def _hardware():
+    global _HW
+    if _HW is None:  # nvidia-smi und Registry nur einmal je Prozess fragen
+        from .hardware import detect
+        _HW = detect()
+    return _HW
+
+
+_HW = None
 
 
 def laufzeit_name(windows: bool | None = None, gpu: bool = True) -> str:
@@ -125,15 +262,31 @@ def _server_exe() -> Path | None:
     return None
 
 
+def dateien(model_id: str) -> list[Path]:
+    # flach im Modellordner: llama-server findet die übrigen Teile neben dem ersten
+    return [datenordner() / "modelle" / Path(f["file"]).name for f in _BY_ID[model_id]["files"]]
+
+
 def _model_path(model_id: str) -> Path:
-    return datenordner() / "modelle" / _BY_ID[model_id]["file"]
+    return dateien(model_id)[0]
+
+
+def _datei_ok(p: Path, sha256: str) -> bool:
+    ok = p.with_name(p.name + ".ok")
+    return p.exists() and ok.exists() and ok.read_text().strip() == sha256
+
+
+def _modell_da(model_id: str) -> bool:
+    return all(_datei_ok(p, f["sha256"]) for p, f in zip(dateien(model_id), _BY_ID[model_id]["files"]))
 
 
 def installiert(model_id: str) -> bool:
-    p = _model_path(model_id)
-    ok = p.with_name(p.name + ".ok")
-    return _server_exe() is not None and p.exists() and ok.exists() and \
-        ok.read_text().strip() == _BY_ID[model_id]["sha256"]
+    return _server_exe() is not None and _modell_da(model_id)
+
+
+def laufzeit_fehlt() -> bool:
+    """Ein Modell liegt bereit, aber die Laufzeit dieser Version fehlt (nach einem Update mit neuem BUILD)."""
+    return _server_exe() is None and any(_modell_da(m["id"]) for m in MODELLE)
 
 
 def nutzbar(stufe: str) -> str | None:
@@ -178,10 +331,8 @@ def download(url: str, target: Path, sha256: str, size: int, progress) -> None:
     part.replace(target)
 
 
-def install(model_id: str, gpu: bool, progress) -> None:
-    """Laufzeit (falls nötig) und Modell laden. progress(text, erledigt, gesamt)."""
-    if model_id not in _BY_ID:
-        raise LlmInstallError(f"Unbekanntes Modell: {model_id}")
+def laufzeit_nachholen(gpu: bool, progress) -> None:
+    """llama-server dieser Version laden und ältere Fassungen wegräumen. progress(text, erledigt, gesamt)."""
     root = datenordner()
     if _server_exe() is None:
         name = laufzeit_name(gpu=gpu)
@@ -202,18 +353,31 @@ def install(model_id: str, gpu: bool, progress) -> None:
         if exe is None:
             raise LlmInstallError("llama-server fehlt im Archiv")
         exe.chmod(exe.stat().st_mode | 0o111)
+    for old in (root / "laufzeit").iterdir():
+        if old.is_dir() and old.name != BUILD and old.name.startswith("b"):
+            shutil.rmtree(old, ignore_errors=True)
+
+
+def install(model_id: str, gpu: bool, progress) -> None:
+    """Laufzeit (falls nötig) und Modell laden. progress(text, erledigt, gesamt)."""
+    if model_id not in _BY_ID:
+        raise LlmInstallError(f"Unbekanntes Modell: {model_id}")
+    laufzeit_nachholen(gpu, progress)
     m = _BY_ID[model_id]
-    if not installiert(model_id):
-        url = f"https://huggingface.co/{m['repo']}/resolve/{m['revision']}/{m['file']}"
-        path = _model_path(model_id)
-        download(url, path, m["sha256"], m["size"], lambda d, t: progress(m["name"], d, t))
-        path.with_name(path.name + ".ok").write_text(m["sha256"])
+    done = 0
+    for path, f in zip(dateien(model_id), m["files"]):
+        if not _datei_ok(path, f["sha256"]):
+            url = f"https://huggingface.co/{m['repo']}/resolve/{m['revision']}/{f['file']}"
+            download(url, path, f["sha256"], f["size"],
+                     lambda d, t, base=done: progress(m["name"], base + d, m["size"]))
+            path.with_name(path.name + ".ok").write_text(f["sha256"])
+        done += f["size"]
 
 
 def entfernen(model_id: str) -> None:
-    p = _model_path(model_id)
-    for f in (p, p.with_name(p.name + ".ok"), p.with_name(p.name + ".teil")):
-        f.unlink(missing_ok=True)
+    for p in dateien(model_id):
+        for f in (p, p.with_name(p.name + ".ok"), p.with_name(p.name + ".teil")):
+            f.unlink(missing_ok=True)
 
 
 def _free_port() -> int:
@@ -227,13 +391,27 @@ def gb(model_id: str) -> float:
     return next((m["size"] for m in MODELLE if m["id"] == model_id), 0) / 1e9
 
 
-def server_args(model: Path, port: int, threads: int | None, full_gpu: bool = True) -> list[str]:
+def plaetze(model_id: str, hw=None) -> int:
+    """Anfrage-Plätze des Servers. Zwei, wenn der Grafikspeicher für einen zweiten Kontext reicht: dann rechnet die
+    Karte zwei Seiten zugleich, und eine Korrektur hält die nächste Seite nicht auf."""
+    vram = _karte(hw if hw is not None else _hardware())[1]
+    return 2 if vram - GPU_RESERVE_GB >= _need_gb(_BY_ID[model_id]) + KONTEXT_GB else 1
+
+
+def server_args(model: Path, port: int, threads: int | None, full_gpu: bool = True, slots: int = 1,
+                experten_ram: bool = False) -> list[str]:
     """Erster Versuch: alle Schichten auf die GPU, 4096 Token (eine Seite plus Anweisung passt locker). Auf einer
     Quadro T1000 mit 4 GB dauert eine Seite so 16 s statt 2 Minuten. Passt das nicht, teilt --fit selbst auf.
     Kontextspeicher in 8 Bit und ein einziger Anfrage-Platz sparen in beiden Fällen Grafikspeicher."""
     args = ["-m", str(model), "--host", "127.0.0.1", "--port", str(port)]
-    args += ["-ngl", "99", "-c", str(KONTEXT_GPU)] if full_gpu else ["--fit", "on", "-c", "8192"]
-    args += ["-np", "1", "-ctk", "q8_0", "-ctv", "q8_0", "-fa", "on", "--reasoning-budget", "0", "--offline"]
+    # -c ist der Kontext aller Plätze zusammen, jeder Platz bekommt seinen Anteil
+    if experten_ram:
+        args += ["-ngl", "99", "--cpu-moe", "-c", str(KONTEXT_GPU)]
+    elif full_gpu:
+        args += ["-ngl", "99", "-c", str(KONTEXT_GPU * slots)]
+    else:
+        args += ["--fit", "on", "-c", str(8192 * slots)]
+    args += ["-np", str(slots), "-ctk", "q8_0", "-ctv", "q8_0", "-fa", "on", "--reasoning-budget", "0", "--offline"]
     if threads:
         args += ["--threads", str(threads)]
     return args
@@ -261,16 +439,19 @@ def stop_all():
 class Server:
     """Startet llama-server für die Dauer eines Laufs: `with Server("gemma4-12b") as url: ...`"""
 
-    def __init__(self, model_id: str, threads: int | None = None):
+    def __init__(self, model_id: str, threads: int | None = None, auslagern: bool = False):
         if not installiert(model_id):
             raise LlmInstallError(f"Sprachmodell {model_id} ist nicht installiert")
         self.model_id = model_id
         self.threads = threads
+        self.auslagern = auslagern
         self.proc: subprocess.Popen | None = None
         self.closed = False  # Anhalten während des Starts: der Server darf danach nicht weiterlaufen
 
     def __enter__(self) -> str:
         try:
+            if self.auslagern and self.model_id in _MOE and plaetze(self.model_id) == 1 and not self._passt():
+                return self._start(full_gpu=False, experten_ram=True)
             return self._start(full_gpu=True)
         except LlmInstallError:
             if self.closed:
@@ -279,10 +460,14 @@ class Server:
             self.closed = False
             return self._start(full_gpu=False)  # Grafikspeicher reicht nicht: GPU und CPU teilen
 
-    def _start(self, full_gpu: bool) -> str:
+    def _passt(self) -> bool:
+        return _karte(_hardware())[1] - GPU_RESERVE_GB >= _need_gb(_BY_ID[self.model_id])
+
+    def _start(self, full_gpu: bool, experten_ram: bool = False) -> str:
         exe = _server_exe()
         port = _free_port()
-        args = [str(exe)] + server_args(_model_path(self.model_id), port, self.threads, full_gpu)
+        args = [str(exe)] + server_args(_model_path(self.model_id), port, self.threads, full_gpu,
+                                        plaetze(self.model_id) if full_gpu else 1, experten_ram)
         env = dict(os.environ)
         if os.name != "nt":
             env["LD_LIBRARY_PATH"] = f"{exe.parent}:{env.get('LD_LIBRARY_PATH', '')}"

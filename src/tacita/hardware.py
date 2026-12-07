@@ -186,7 +186,7 @@ def _language_model(hw: Hardware, level: str) -> tuple[str | None, list[str]]:
         choice = smaller[-1] if smaller else best
     name = next(m["name"] for m in rt.MODELLE if m["id"] == choice)
     if rt.installiert(choice):
-        return choice, []
+        return ("auto" if choice == best else choice), []
     return None, [f"Mit Sprachmodell {name} noch gründlicher (in den Einstellungen per Klick installierbar)"]
 
 

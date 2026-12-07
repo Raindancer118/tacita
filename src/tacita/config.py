@@ -9,6 +9,7 @@ from pathlib import Path
 
 import yaml
 
+from .llm_runtime import MODELLE as _LLM
 from .terms import Term
 from .textnorm import plain
 
@@ -45,7 +46,8 @@ optionen:
   sprachmodell:                # optional: lokales Sprachmodell als zusätzlicher Detektor
     aktiv: false
     quelle: tacita             # tacita (eingebaut, per Klick installiert) | extern (Ollama, LM Studio)
-    stufe: qwen3-4b            # qwen3-4b, gemma4-e4b, qwen3-8b, gemma4-12b, gemma4-26b, gemma4-31b
+    stufe: auto                # auto = das beste Modell für diese Grafikkarte, sonst eine Kennung wie qwen3.8-27b
+    auslagern: false           # große MoE-Modelle teils in den Arbeitsspeicher: klüger, aber langsamer
     adresse: http://127.0.0.1:11434
     modell: qwen3:8b
   datumsangaben: behalten      # behalten | schwaerzen (Geburtsdaten werden immer geschwärzt)
@@ -132,7 +134,7 @@ DEFAULTS = {
     "ki_erkennung": True, "ki_modell": "urchade/gliner_multi_pii-v1", "ki_schwelle": 0.5,
     "ki_zweitmodell": "LukasKunhardt/german-clinical-deid-base",
     "ki_vorschlag_schwelle": 0.3,
-    "sprachmodell": {"aktiv": False, "quelle": "tacita", "stufe": "qwen3-4b", "adresse": "http://127.0.0.1:11434",
+    "sprachmodell": {"aktiv": False, "quelle": "tacita", "stufe": "auto", "auslagern": False, "adresse": "http://127.0.0.1:11434",
                      "modell": "qwen3:8b"}, "datumsangaben": "behalten",
     "organisationen": "schwaerzen", "unterschriften": "schwaerzen", "codes": "schwaerzen", "aerzte": "schwaerzen", "seltene_erkrankungen": "sehr_selten", "ersetzen": "platzhalter", "pruefung": "voll", "prozesse": 0,
     "gegenlesen": True, "turbo": False, "ki_gpu": True,
@@ -154,6 +156,9 @@ def init_workspace(ws: Path) -> Path:
         if not (ws / name).exists():
             (ws / name).write_bytes(text.encode("utf-8"))
     return ws
+
+
+_LLM_IDS = [m["id"] for m in _LLM]
 
 
 def _choice(*values):
@@ -228,7 +233,8 @@ OPTIONEN = {
     "prozesse": _int(0, 128),
     "sprachmodell.aktiv": _bool,
     "sprachmodell.quelle": _choice("tacita", "extern"),
-    "sprachmodell.stufe": _choice("qwen3-4b", "gemma4-e4b", "qwen3-8b", "gemma4-12b", "gemma4-26b", "gemma4-31b"),
+    "sprachmodell.stufe": _choice("auto", *_LLM_IDS),
+    "sprachmodell.auslagern": _bool,
     "sprachmodell.adresse": _local_url,
     "sprachmodell.modell": _text,
 }

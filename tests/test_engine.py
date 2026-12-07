@@ -378,6 +378,37 @@ def test_a_finished_download_selects_and_switches_on_that_model(workspace):
     assert cfg["stufe"] == "qwen3-4b" and cfg["aktiv"] is True and cfg["quelle"] == "tacita"
 
 
+def test_auto_stays_when_the_download_is_what_auto_picks(workspace):
+    """»Automatisch wählen« lädt das empfohlene Modell. Danach soll es automatisch bleiben, damit eine neue
+    Grafikkarte später ihr eigenes Modell bekommt."""
+    from tacita.config import load_settings
+    from tacita.engine import after_llm_install
+    after_llm_install(workspace, "qwen3-4b")  # ohne Grafikkarte: »auto« ist das kleinste Modell
+    assert load_settings(workspace).opt("sprachmodell").get("stufe", "auto") == "auto"
+    after_llm_install(workspace, "gemma4-12b")
+    assert load_settings(workspace).opt("sprachmodell")["stufe"] == "gemma4-12b"
+
+
+def test_after_an_update_the_new_runtime_is_fetched_without_changing_the_choice(workspace, monkeypatch):
+    """Neue llama.cpp-Version: Modelle liegen schon da, nur die Laufzeit fehlt. Die Engine holt sie selbst."""
+    from tacita import engine as eng
+    from tacita import llm_runtime
+    from tacita.config import load_settings, set_option
+    set_option(workspace, "sprachmodell.stufe", "gemma4-12b")
+    monkeypatch.setattr(llm_runtime, "laufzeit_fehlt", lambda: True)
+    monkeypatch.setattr(llm_runtime, "_modell_da", lambda m: m == "qwen3-4b")
+    started = []
+    e = eng.Engine.__new__(eng.Engine)
+    e.ws = workspace
+    monkeypatch.setattr(eng.Engine, "_install_llm", lambda self, m, waehlen=True: started.append((m, waehlen)))
+    t = e.laufzeit_pruefen()
+    t.join(5)
+    assert started == [("qwen3-4b", False)]
+    assert load_settings(workspace).opt("sprachmodell")["stufe"] == "gemma4-12b"
+    monkeypatch.setattr(llm_runtime, "laufzeit_fehlt", lambda: False)
+    assert e.laufzeit_pruefen() is None
+
+
 def test_engine_tells_the_app_which_files_it_can_read(workspace):
     """Die App nimmt beim Hineinziehen nur, was die Engine auch lesen kann."""
     from tacita.document import SUPPORTED

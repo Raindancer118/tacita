@@ -132,3 +132,11 @@ def workspace(tmp_path: Path) -> Path:
     (ws / "einstellungen.yaml").write_text(EINSTELLUNGEN, encoding="utf-8")
     (ws / "begriffe.txt").write_text("# eigene Begriffe\nOrganisation: Kreiskrankenhaus Ammerland\n", encoding="utf-8")
     return ws
+
+
+@pytest.fixture(autouse=True)
+def _ohne_grafikkarte(monkeypatch):
+    """»auto« beim Sprachmodell hängt an der Grafikkarte. Tests rechnen mit einem Rechner ohne, egal wo sie laufen."""
+    from tacita import llm_runtime
+    from tacita.hardware import Hardware
+    monkeypatch.setattr(llm_runtime, "_HW", Hardware(cpu_name="test", cores_logical=4, cores_physical=2, ram_gb=16.0))
