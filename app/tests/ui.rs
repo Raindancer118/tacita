@@ -166,6 +166,19 @@ fn navigation_and_stop() {
 
 
 #[test]
+fn doctors_can_be_kept_in_the_settings() {
+    let mut h = harness_sized(app(Page::Einstellungen, true), 3000.0);
+    let _ = h.get_by_label("Ärztinnen und Ärzte");
+    // Reihenfolge: Geburtsdatum, Datumsangaben, Ärzte, Kliniken, Unterschriften, Codes
+    let n = h.get_all_by_label("Behalten").count();
+    h.get_all_by_label("Behalten").nth(n - 4).unwrap().click();
+    h.run_steps(2);
+    assert!(h.state().outbox.iter().any(|c| c["cmd"] == "set_option" && c["key"] == "aerzte"
+        && c["value"] == "behalten"), "{:?}", h.state().outbox);
+}
+
+
+#[test]
 fn codes_can_be_kept_in_the_settings() {
     let mut h = harness_sized(app(Page::Einstellungen, true), 3000.0);
     let _ = h.get_by_label("QR- und Strichcodes");

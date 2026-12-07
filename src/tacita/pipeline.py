@@ -168,17 +168,23 @@ def _analyse_doc(s: Settings, path: Path, rel: str) -> dict:
         keep_orgs = s.opt("organisationen") == "behalten"
         cues = [f.to_list() for p in pages for st, words in p.streams.items()
                 for f in cue_findings(p.index, st, words, s.exceptions, keep_orgs)]
+        doctors, patients = set(), set()
+        if s.opt("aerzte") == "behalten":
+            from .aerzte import names
+            doctors, patients = names(pages)
         try:
             from .live import page_images
             live = page_images(path, pages, s.intern / "vorschau" / sha[:16])
             if live:
                 from .live import finding_boxes
-                rules = [f for f in _rule_findings(s, pages, _W["matcher"]) if _keep(s, f)]
+                keep = doctors - patients - _profile_tokens(_W["terms"])
+                rules = [f for f in _rule_findings(s, pages, _W["matcher"]) if _keep(s, f) and not _doctor(f, keep)]
                 boxes = finding_boxes(pages, rules)
                 live = [{**img, "rules": boxes.get(img["page"], [])} for img in live]
         except Exception:
             live = []  # die Live-Ansicht ist nur Anzeige und darf den Lauf nie stören
-        return {"rel": rel, "sha": sha, "hit": hit, "cues": cues, "pages": len(pages), "live": live}
+        return {"rel": rel, "sha": sha, "hit": hit, "cues": cues, "pages": len(pages), "live": live,
+                "aerzte": sorted(doctors), "patienten": sorted(patients)}
     except Exception as e:  # ein kaputtes Dokument darf den Lauf nicht stoppen
         return {"rel": rel, "error": fehlertext(e), "bericht": bericht(e, "lesen")}
 
@@ -252,7 +258,29 @@ def _keep(s: Settings, f: Finding) -> bool:
     return not is_exception(f.text, s.exceptions)
 
 
-def _doc_findings(sha: str) -> list[Finding]:
+def _profile_tokens(terms: list[Term]) -> set[str]:
+    from .aerzte import tokens
+    return {t for term in terms if term.source == "profil" and term.category == "PERSON" for t in tokens(term.text)}
+
+
+def _doctor(f: Finding, doctors: set[str]) -> bool:
+    """Ein Arztname, der nach den Einstellungen stehen bleibt. Profil und eigene Begriffe gelten immer."""
+    if not doctors or f.category != "PERSON" or f.source in ("profil", "begriff"):
+        return False
+    from .aerzte import is_doctor
+    return is_doctor(f.text, doctors)
+
+
+def _kept_doctors(s: Settings, analysed: list[dict], terms: list[Term]) -> set[str]:
+    """Namensteile von Ärzten im ganzen Bestand, ohne alles, was irgendwo als Patient oder im Profil vorkommt."""
+    if s.opt("aerzte") != "behalten":
+        return set()
+    doctors = {t for a in analysed for t in a.get("aerzte", [])}
+    patients = {t for a in analysed for t in a.get("patienten", [])}
+    return doctors - patients - _profile_tokens(terms)
+
+
+def _doc_findings(sha: str, doctors: set[str] = frozenset()) -> list[Finding]:
     s: Settings = _W["settings"]
     matcher: TermMatcher = _W["matcher"]
     pages = load_pages(s, sha)
@@ -262,7 +290,7 @@ def _doc_findings(sha: str) -> list[Finding]:
         found += [Finding.from_list(v) for v in read_json(cache) or []]
     # Unsichere KI-Funde (zwischen Vorschlags- und Auto-Schwelle) werden vorsorglich geschwärzt und als Frage
     # gestellt. Wer "nicht schwärzen" antwortet, landet in ausnahmen.txt.
-    kept = [f for f in found if _keep(s, f)]
+    kept = [f for f in found if _keep(s, f) and not _doctor(f, doctors)]
     kept += _propagate_in_document(pages, kept, s.exceptions)
     kept.sort(key=lambda f: (SOURCE_PRIORITY.get(f.source, 9), -len(f.words), f.page, f.stream, f.words))
     covered: set[tuple[int, str, int]] = set()
@@ -325,12 +353,12 @@ def _propagate_in_document(pages: list[PageData], found: list[Finding], exceptio
     return out
 
 
-def _findings_job(item: tuple[str, str]) -> tuple[str, list[list]]:
-    rel, sha = item
+def _findings_job(item: tuple[str, str, list[str]]) -> tuple[str, list[list]]:
+    rel, sha, doctors = item
     try:
         with _an(rel):
             taetigkeit.melde("Sucht Namen, Adressen und Nummern")
-            return rel, [f.to_list() for f in _doc_findings(sha)]
+            return rel, [f.to_list() for f in _doc_findings(sha, set(doctors))]
     except Exception as e:
         return rel, [["ERROR", fehlertext(e), bericht(e, "funde")]]
 
@@ -715,7 +743,8 @@ def _run(ws: Path, progress, emit, cancel) -> RunResult:
     check()
     emit({"event": "phase", "name": "lernen", "total": len(analysed)})
     taetigkeit.melde("Lernt Namen über alle Dokumente hinweg")
-    suggestions, learned = _learn(s, analysed, extra, base_terms)
+    doctors = _kept_doctors(s, analysed, base_terms)
+    suggestions, learned = _learn(s, analysed, extra, base_terms, doctors)
     _add_context(s, suggestions, analysed)
     all_terms = base_terms + learned
 
@@ -723,7 +752,8 @@ def _run(ws: Path, progress, emit, cancel) -> RunResult:
     by_rel = {a["rel"]: a for a in analysed}
     findings: dict[str, list[list]] = {}
     emit({"event": "phase", "name": "funde", "total": len(analysed)})
-    for rel, flist in _pool(s, workers).map(_findings_job, [(a["rel"], a["sha"]) for a in analysed], all_terms):
+    for rel, flist in _pool(s, workers).map(_findings_job, [(a["rel"], a["sha"], sorted(doctors)) for a in analysed],
+                                           all_terms):
         if flist and flist[0][0] == "ERROR":
             errors[rel] = flist[0][1]
             berichte[rel] = flist[0][2] if len(flist[0]) > 2 else None
@@ -1312,7 +1342,8 @@ def _COMMON_EN() -> frozenset[str]:
 _EN5000 = None
 
 
-def _learn(s: Settings, analysed: list[dict], extra: dict[str, list[Finding]], base_terms: list[Term]):
+def _learn(s: Settings, analysed: list[dict], extra: dict[str, list[Finding]], base_terms: list[Term],
+           doctors: set[str] = frozenset()):
     """Sicher erkannte Personen und Organisationen werden zu Begriffen für den ganzen Bestand."""
     known = TermMatcher(base_terms)
     auto_thr, sugg_thr = float(s.opt("ki_schwelle")), float(s.opt("ki_vorschlag_schwelle"))
@@ -1320,7 +1351,7 @@ def _learn(s: Settings, analysed: list[dict], extra: dict[str, list[Finding]], b
     for a in analysed:
         cands = [Finding.from_list(v) for v in a["cues"]] + extra.get(a["rel"], [])
         for f in cands:
-            if f.category not in ("PERSON", "ORGANISATION") or f.source not in AUTO_SOURCES:
+            if f.category not in ("PERSON", "ORGANISATION") or f.source not in AUTO_SOURCES or _doctor(f, doctors):
                 continue
             text = re.sub(r"\s+", " ", f.text).strip(" ,.;:")
             if len(plain(text)) < 3 or is_numeric(text) or is_exception(text, s.exceptions) \

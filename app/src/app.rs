@@ -1830,6 +1830,9 @@ impl TacitaApp {
                                ("schwaerzen.kontakt", "Kontaktdaten"), ("schwaerzen.nummern", "Kennnummern")]
             .iter().filter(|(k, _)| self.option_str(k) == "false").map(|(_, n)| *n).collect();
         let mut kept: Vec<String> = kept.into_iter().map(String::from).collect();
+        if self.option_str("aerzte") == "behalten" {
+            kept.push("Ärzte".into());
+        }
         if self.option_str("organisationen") == "behalten" {
             kept.push("Kliniken".into());
         }
@@ -1890,6 +1893,9 @@ impl TacitaApp {
         });
         setting_row(ui, p, "Datumsangaben", "Behandlungs- und Befunddaten", |ui| {
             self.choice(ui, p, "datumsangaben", &[("schwaerzen", "Schwärzen"), ("behalten", "Behalten")]);
+        });
+        setting_row(ui, p, "Ärztinnen und Ärzte", "Mit Titel oder Rolle wie Dr. oder Oberärztin. Patienten bleiben geschwärzt", |ui| {
+            self.choice(ui, p, "aerzte", &[("schwaerzen", "Schwärzen"), ("behalten", "Behalten")]);
         });
         setting_row(ui, p, "Kliniken und Praxen", "Namen von Krankenhäusern, Praxen und Laboren", |ui| {
             self.choice(ui, p, "organisationen", &[("schwaerzen", "Schwärzen"), ("behalten", "Behalten")]);
