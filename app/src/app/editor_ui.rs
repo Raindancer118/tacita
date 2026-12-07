@@ -88,6 +88,7 @@ fn category_name(c: &str) -> String {
         "GEBURTSDATUM" => "Geburtsdaten",
         "BEGRIFF" => "Eigene Begriffe",
         "UNTERSCHRIFT" => "Unterschriften",
+        "CODE" => "QR- und Strichcodes",
         "SELTEN" | "SELTENE_ERKRANKUNG" => "Seltene Erkrankungen",
         other => return other.chars().next().map_or(String::new(), |f| {
             f.to_string() + &other[f.len_utf8()..].to_lowercase()

@@ -1836,6 +1836,9 @@ impl TacitaApp {
         if self.option_str("unterschriften") == "behalten" {
             kept.push("Unterschriften".into());
         }
+        if self.option_str("codes") == "behalten" {
+            kept.push("QR- und Strichcodes".into());
+        }
         if self.option_str("datumsangaben") != "schwaerzen" {
             kept.push("Datumsangaben".into());
         }
@@ -1893,6 +1896,9 @@ impl TacitaApp {
         });
         setting_row(ui, p, "Unterschriften", "Handschrift und Stempel unter dem Gruß oder neben einem Namen", |ui| {
             self.choice(ui, p, "unterschriften", &[("schwaerzen", "Schwärzen"), ("behalten", "Behalten")]);
+        });
+        setting_row(ui, p, "QR- und Strichcodes", "Etiketten, Medikationsplan, Überweisungen, mit der Nummer darunter", |ui| {
+            self.choice(ui, p, "codes", &[("schwaerzen", "Schwärzen"), ("behalten", "Behalten")]);
         });
         setting_row(ui, p, "Seltene Erkrankungen",
                     "Diagnosen, die so selten sind, dass sie allein auf einen Menschen schließen lassen (Orphanet)", |ui| {

@@ -110,26 +110,39 @@ def load_pages(settings: Settings, sha: str) -> list[PageData]:
 
 
 MARKEN_VERSION = 1  # erhöhen, wenn sich ink_marks ändert
-RENDER_VERSION = 1  # erhöhen, wenn sich das Schwärzen ändert: alle Ergebnisse werden dann neu erzeugt
+CODES_VERSION = 1  # erhöhen, wenn sich find_codes ändert
+RENDER_VERSION = 2  # erhöhen, wenn sich das Schwärzen ändert: alle Ergebnisse werden dann neu erzeugt
 
 
-def marks_for(s: Settings, sha: str, path: Path, pages: list[PageData]) -> dict[int, list[list[float]]]:
-    """Tinte, die kein Wort ist, je Seite (unterschriften.py). Eigener Cache, damit dafür nicht neu gelesen wird."""
-    cache = _cache_path(s, "marken", f"{sha}-{MARKEN_VERSION}-{ANALYSE_VERSION}")
+def _per_page(s: Settings, kind: str, version: int, sha: str, path: Path, pages: list[PageData],
+              find) -> dict[int, list[list[float]]]:
+    """Rechtecke je Seite aus find(page, words), in eigenem Cache, damit dafür nicht neu gelesen wird."""
+    cache = _cache_path(s, kind, f"{sha}-{version}-{ANALYSE_VERSION}")
     cached = read_json(cache)
     if isinstance(cached, dict):
         return {int(k): v for k, v in cached.items()}
     from .document import open_document
-    from .unterschriften import ink_marks
     out = {}
     with open_document(path) as doc:
         for p in pages:
             if not p.blank:
-                found = ink_marks(doc[p.index], [w for ws in p.streams.values() for w in ws])
+                found = find(doc[p.index], [w for ws in p.streams.values() for w in ws])
                 if found:
                     out[p.index] = found
     write_json(cache, out)
     return out
+
+
+def marks_for(s: Settings, sha: str, path: Path, pages: list[PageData]) -> dict[int, list[list[float]]]:
+    """Tinte, die kein Wort ist (unterschriften.py)."""
+    from .unterschriften import ink_marks
+    return _per_page(s, "marken", MARKEN_VERSION, sha, path, pages, ink_marks)
+
+
+def codes_for(s: Settings, sha: str, path: Path, pages: list[PageData]) -> dict[int, list[list[float]]]:
+    """QR- und Strichcodes (codes.py)."""
+    from .codes import find_codes
+    return _per_page(s, "codes", CODES_VERSION, sha, path, pages, find_codes)
 
 
 def _analyse_job(path: Path) -> dict:
@@ -364,6 +377,11 @@ def _render_doc(job: dict) -> dict:
             frei_marks = set(job.get("frei_marks") or [])
             marks = marks_for(s, job["sha"], s.eingang / job["rel"], pages)
             boxes += [b for k, b in signature_boxes(pages, findings, marks) if k not in frei_marks]
+        if s.opt("codes") != "behalten":
+            from .codes import code_boxes
+            frei_marks = set(job.get("frei_marks") or [])
+            codes = codes_for(s, job["sha"], s.eingang / job["rel"], pages)
+            boxes += [b for k, b in code_boxes(pages, codes) if k not in frei_marks]
         released = [Finding.from_list(v) for v in job.get("frei_funde") or []]
         allowed = boxes_for(pages, released, {i: "" for i in range(len(released))}) + kept_areas(pages, findings, cuts)
         allowed_words = {t for f in released for t in f.text.split()}
@@ -815,7 +833,7 @@ def _doc_job(s: Settings, rel: str, sha: str, out_rel: str, raw: list[list], lab
     keep = [i for i, f in enumerate(flist) if fkey(f) not in frei]
     job = {"rel": rel, "sha": sha, "out_rel": out_rel, "findings": [raw[i] for i in keep],
            "labels": [labels[i] for i in keep], "freed": freed, "manuell": manual["hinzu"],
-           "frei_marks": sorted(k for k in frei if k.startswith("sig:")),
+           "frei_marks": sorted(k for k in frei if k.startswith(("sig:", "code:"))),
            "frei_funde": [raw[i] for i, f in enumerate(flist) if fkey(f) in frei]}
     if manual["geprueft"]:  # nur wenn gesetzt, sonst ändert sich der Fingerabdruck alter Ergebnisse
         job["geprueft"] = True
@@ -887,7 +905,7 @@ def _skipped_note(skipped: list[str]) -> str:
 
 def _render_options(s: Settings) -> list:
     return [s.opt(k) for k in ("ausgabe_dpi", "pruefung", "ocr_sprache", "datumsangaben", "schwaerzen",
-                               "geburtsdatum", "telefon", "organisationen", "unterschriften")]
+                               "geburtsdatum", "telefon", "organisationen", "unterschriften", "codes")]
 
 
 def _unique(rel: str, used: set[str]) -> str:

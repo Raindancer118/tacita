@@ -138,6 +138,13 @@ def detail(s: Settings, rel: str) -> dict:
             by_page.setdefault(b.page, []).append({"key": k, "rect": to_view(pages[b.page], b.rect), "label": SIG,
                                                    "category": "UNTERSCHRIFT", "text": "Unterschrift",
                                                    "frei": k in frei, "unsicher": False})
+    if s.opt("codes") != "behalten":
+        from .codes import LABEL as CODE, code_boxes
+        from .pipeline import codes_for
+        for k, b in code_boxes(pages, codes_for(s, sha, s.eingang / rel, pages)):
+            by_page.setdefault(b.page, []).append({"key": k, "rect": to_view(pages[b.page], b.rect), "label": CODE,
+                                                   "category": "CODE", "text": "QR- oder Strichcode",
+                                                   "frei": k in frei, "unsicher": False})
     folder = s.intern / "bearbeiten" / f"{sha[:16]}-{DPI}"
     folder.mkdir(parents=True, exist_ok=True)
     out = []
