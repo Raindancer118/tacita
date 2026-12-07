@@ -13,7 +13,10 @@ from pathlib import PurePath
 from .document import UnreadablePage, fehlertext
 
 _QUOTED = re.compile(r"»[^«]*«|«[^»]*»|„[^“”]*[“”]|'[^']*'|\"[^\"]*\"")
-_PATH = re.compile(r"(?:[A-Za-z]:\\|\\\\|/)[^\s,;:]*")
+# Pfade dürfen Leerzeichen enthalten (»C:\Users\Hans Müller\…«), deshalb bis zum Zeilenende oder einem Trenner.
+# Lieber zu viel entfernen als einen Namen durchlassen. »1/2« ist kein Pfad.
+_PATH = re.compile(r"(?:\b[A-Za-z]:[\\/]|\\\\|(?<![\w.])/(?=[\w~.]))[^\n,;\"'»«()\[\]]*?(?=$|[\n,;\"'»«()\[\]]|:\s)",
+                   re.M)
 _MAIL = re.compile(r"\S+@\S+")
 _FILE = re.compile(r"\b[\w.-]+\.(?:pdf|png|jpe?g|tiff?|bmp|gif|webp|txt|yaml|json)\b", re.I)
 

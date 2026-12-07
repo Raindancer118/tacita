@@ -53,3 +53,19 @@ def test_unreadable_pages_are_warnings_everything_else_a_defect():
     from tacita.document import UnreadablePage
     assert bericht(_raise(UnreadablePage("Seite 1: zu groß")), "lesen")["severity"] == "WARNUNG"
     assert bericht(_raise(KeyError("x")), "funde")["severity"] == "SCHWER"
+
+
+def test_paths_with_spaces_do_not_leak_the_rest():
+    """Windows-Benutzerordner heißen oft wie der Mensch: »C:\\Users\\Hans Müller\\…«."""
+    from tacita.fehlerbericht import sauber
+    for text in (r"Kann C:\Users\Hans Müller\Befunde Mai\x.pdf nicht öffnen",
+                 r"[WinError 32] Datei belegt: C:\Users\Hans Müller\Tacita\Ausgang\Brief von Hans.pdf",
+                 "Fehlt: /home/hans müller/Eingang/Brief von Hans",
+                 r"\\praxis-server\Patienten\Hans Müller\Akte"):
+        msg = sauber(text)
+        assert "Müller" not in msg and "Hans" not in msg, msg
+
+
+def test_fractions_and_page_counts_survive():
+    from tacita.fehlerbericht import sauber
+    assert sauber("Seite 1/2 hat 3/4 Tinte") == "Seite 1/2 hat 3/4 Tinte"
