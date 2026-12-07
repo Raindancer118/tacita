@@ -3,9 +3,12 @@
 Diese Datei zeigt die App nach einem Update an, und sie steht auf der Release-Seite. Je Version ein Abschnitt
 `## X.Y.Z`, darunter Punkte mit `- `. Kurz und für Anwender geschrieben, nicht für Entwickler.
 
+## 0.11.1
+
+- Die Live-Seite zieht die Balken wieder mit dem Textmarker, wie vor 0.11.0.
+
 ## 0.11.0
 
-- Beim Speichern und Schwärzen sehen Sie, was passiert: Eine Linie fährt über die Seite und brennt die Balken ein, ein Etikett mit den Metadaten läuft durch den Schredder, am Ende kommt ein Haken.
 - Liegt der Tacita-Ordner in OneDrive, Dropbox, Google Drive oder iCloud, weist Tacita darauf hin. Originale und Zwischenstände würden sonst unbemerkt in die Cloud hochgeladen.
 - Seiten mit nur einer kurzen Zeile, etwa einem Namen oder einer Unterschrift, wurden als leer übersprungen. Sie werden jetzt gelesen und geschwärzt. Beim ersten Lauf nach dem Update liest Tacita deshalb alle Dokumente einmal neu.
 - Geschwärzte Ergebnisse bleiben erhalten, wenn Sie die Originale aus dem Eingang wegräumen.
