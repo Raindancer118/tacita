@@ -50,9 +50,9 @@ def dark_share(pdf: Path, r: pymupdf.Rect) -> float:
     return sum(1 for v in pix.samples if v < 60) / len(pix.samples)
 
 
-def covered(src: Path, out: Path, r: pymupdf.Rect) -> float:
+def covered(src: Path, out: Path, r: pymupdf.Rect, dpi: int = 72) -> float:
     """Anteil der Tinte im Original, die im Ergebnis unter Schwarz liegt."""
-    a, b = (pymupdf.open(f)[0].get_pixmap(dpi=72, colorspace=pymupdf.csGRAY, clip=r).samples for f in (src, out))
+    a, b = (pymupdf.open(f)[0].get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY, clip=r).samples for f in (src, out))
     ink = [i for i, v in enumerate(a) if v < 128]
     return sum(1 for i in ink if b[i] < 60) / len(ink)
 
@@ -109,3 +109,19 @@ def test_switching_the_option_redoes_finished_documents(workspace: Path):
     set_option(workspace, "codes", "behalten")
     out = _out(workspace, run(workspace))
     assert dark_share(out, QR) < 0.7
+
+
+def test_long_guard_bars_of_retail_codes_are_covered(workspace: Path):
+    """EAN- und UPC-Codes haben Randstriche, die unter die übrigen Striche ragen."""
+    src = workspace / "Eingang" / "packung.pdf"
+    doc = pymupdf.open()
+    page = _text_page(doc, BRIEF)
+    ean = pymupdf.Rect(60, 260, 260, 320)
+    png = Image.fromarray(np.array(zxingcpp.create_barcode("4006381333931", zxingcpp.BarcodeFormat.EAN13)
+                                   .to_image(scale=3)))
+    buf = io.BytesIO()
+    png.save(buf, format="PNG")
+    page.insert_image(ean, stream=buf.getvalue(), keep_proportion=False)
+    doc.save(src)
+    out = _out(workspace, run(workspace))
+    assert covered(src, out, ean + (-10, -10, 10, 10), dpi=200) == 1.0

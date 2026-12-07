@@ -34,6 +34,9 @@ def find_codes(page: pymupdf.Page, words: list[Word]) -> list[list[float]]:
         pts = [code.position.top_left, code.position.top_right, code.position.bottom_right, code.position.bottom_left]
         r = pymupdf.Rect(min(p.x for p in pts) / k + ox, min(p.y for p in pts) / k + oy,
                          max(p.x for p in pts) / k + ox, max(p.y for p in pts) / k + oy) + (-PAD, -PAD, PAD, PAD)
+        if code.format & zxingcpp.BarcodeFormat.AllLinear:
+            # Randstriche von EAN und UPC ragen über die gemeldete Höhe hinaus
+            r += (0, -0.15 * r.height, 0, 0.15 * r.height)
         content = _alnum(code.text)
         near = r + (-r.width / 2, -r.height, r.width / 2, r.height)
         for w in words:

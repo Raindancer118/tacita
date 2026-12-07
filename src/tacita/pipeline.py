@@ -110,7 +110,7 @@ def load_pages(settings: Settings, sha: str) -> list[PageData]:
 
 
 MARKEN_VERSION = 1  # erhöhen, wenn sich ink_marks ändert
-CODES_VERSION = 1  # erhöhen, wenn sich find_codes ändert
+CODES_VERSION = 2  # erhöhen, wenn sich find_codes ändert
 RENDER_VERSION = 2  # erhöhen, wenn sich das Schwärzen ändert: alle Ergebnisse werden dann neu erzeugt
 
 
