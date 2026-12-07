@@ -19,12 +19,12 @@ import queue
 import re
 from collections import Counter, defaultdict
 from concurrent.futures import Future, ProcessPoolExecutor
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Callable
 
 from . import netguard, taetigkeit
-from .config import AUSGANG, Settings, load_settings, profile_terms
+from .config import AUSGANG, Settings, llm_wahl, load_settings, profile_terms
 from .detect import (SOURCE_PRIORITY, Finding, cue_findings, entity_key, harmless_model_text, pattern_findings,
                      stream_text, plausible_model_finding, term_findings, trim_entity)
 from .dateien import read_json, write_json
@@ -346,12 +346,17 @@ def _propagate_in_document(pages: list[PageData], found: list[Finding], exceptio
                     add(part, f, part=True)
     if not terms:
         return []
+    # Hat das Sprachmodell beim Namen gezögert (experimentell), bleibt auch jede weitere Fundstelle unsicher
+    unsure: dict[str, float] = {}
+    for f in found:
+        if f.source == "sprachmodell" and f.confidence < 0.75:
+            unsure[f.entity] = min(unsure.get(f.entity, 1.0), f.confidence)
     matcher = TermMatcher(terms)
     out = []
     for p in pages:
         for st, words in p.streams.items():
             for m in term_findings(p.index, st, words, matcher):
-                out.append(m)
+                out.append(replace(m, confidence=unsure[m.entity]) if m.entity in unsure else m)
     return out
 
 
@@ -545,9 +550,11 @@ def _model_key(s: Settings, kind: str) -> str:
     else:
         llm = s.opt("sprachmodell") or {}
         from .llm_runtime import aufgeloest, nutzbar
-        stufe = nutzbar(aufgeloest(llm.get("stufe"), auslagern=bool(llm.get("auslagern")))) or llm.get("stufe")
+        stufe = nutzbar(aufgeloest(llm.get("stufe"), **llm_wahl(s))) or llm.get("stufe")
         name = (f"tacita-{stufe}" if llm.get("quelle", "tacita") == "tacita"
                 else f"{llm.get('modell')}-{llm.get('adresse')}")
+        from .config import experiment
+        name += "".join(f"-{x}" for x in ("unsicherheit", "seitenbild") if experiment(s, x))
     return hashlib.sha256(f"{name}-{ANALYSE_VERSION}".encode()).hexdigest()[:12]
 
 
@@ -1309,7 +1316,9 @@ def _run_kind(s, kind, analysed, extra, llm_cfg, say, emit, check, stack, total:
             if kind == "sprachmodell":
                 if leser is None:
                     from .llm import Leser
-                    leser = stack.enter_context(Leser(model, llm_cfg.get("modell") or "lokal"))
+                    from .config import experiment
+                    leser = stack.enter_context(Leser(model, llm_cfg.get("modell") or "lokal",
+                                                      sicherheit=experiment(s, "unsicherheit")))
                 for j in range(i - 1, min(len(analysed), i - 1 + LLM_VORAUS)):
                     vorlegen(j)
                 found = _llm_funde(s, a, anfragen.pop(i - 1, None), emit, check)
@@ -1384,14 +1393,27 @@ def _llm_funde(s: Settings, a: dict, anfragen, emit, check) -> list[Finding]:
         hits = []
         for fut in futures:
             hits += _interruptible(fut.result, check)
-        hits = [(trim_entity(t, c), c) for t, c in hits]
-        terms = [Term(t, c, "sprachmodell") for t, c in hits
-                 if len(plain(t)) >= 2 and not is_exception(t, s.exceptions)]
+        found += _llm_stellen(s, p, hits)
+    emit({"event": "detail", "text": ""})
+    return found
+
+
+def _llm_stellen(s: Settings, p: PageData, hits: list[tuple]) -> list[Finding]:
+    """Genannte Angaben auf der Seite finden, auch mit Lesefehlern. Mit Sicherheitswert (experimentell) bekommt
+    jede Stelle die Sicherheit des Modells: unter 0,75 zeigt der Editor sie gelb."""
+    groups: dict[float, list[Term]] = defaultdict(list)
+    for hit in hits:
+        t, c = trim_entity(hit[0], hit[1]), hit[1]
+        conf = 0.8 if len(hit) < 3 or hit[2] >= 0.75 else round(hit[2], 2)
+        if len(plain(t)) >= 2 and not is_exception(t, s.exceptions):
+            groups[conf].append(Term(t, c, "sprachmodell"))
+    found = []
+    for conf, terms in groups.items():
+        matcher = TermMatcher(terms)
         for stn, ws_ in p.streams.items():
             found += [Finding(f.page, f.stream, f.words, f.category, entity_key(f.category, f.text),
-                              "sprachmodell", 0.8, f.text)
-                      for f in term_findings(p.index, stn, ws_, TermMatcher(terms))]
-    emit({"event": "detail", "text": ""})
+                              "sprachmodell", conf, f.text)
+                      for f in term_findings(p.index, stn, ws_, matcher)]
     return found
 
 
@@ -1424,10 +1446,10 @@ def _load_model(s: Settings, kind: str, stack: contextlib.ExitStack | None = Non
     if cfg.get("quelle", "tacita") == "tacita":
         from . import llm_runtime
         from .ner import NerUnavailable
-        stufe = llm_runtime.nutzbar(llm_runtime.aufgeloest(cfg.get("stufe"), auslagern=bool(cfg.get("auslagern"))))
+        stufe = llm_runtime.nutzbar(llm_runtime.aufgeloest(cfg.get("stufe"), **llm_wahl(s)))
         if stufe is None:
             raise NerUnavailable("Kein Sprachmodell heruntergeladen (Einstellungen, Sprachmodell)")
-        server = llm_runtime.Server(stufe, auslagern=bool(cfg.get("auslagern")))
+        server = llm_runtime.Server(stufe, **llm_wahl(s))
         if stack is None:
             return server.__enter__()
         stack.callback(server.__exit__, None, None, None)  # schon vor dem Start, damit Anhalten ihn sicher beendet
@@ -1451,7 +1473,7 @@ def llm_problem(s: Settings) -> str | None:
     cfg = s.opt("sprachmodell") or {}
     if cfg.get("quelle", "tacita") == "tacita":
         from . import llm_runtime
-        stufe = llm_runtime.aufgeloest(cfg.get("stufe"), auslagern=bool(cfg.get("auslagern")))
+        stufe = llm_runtime.aufgeloest(cfg.get("stufe"), **llm_wahl(s))
         if llm_runtime.nutzbar(stufe):
             return None
         name = next((m["name"] for m in llm_runtime.MODELLE if m["id"] == stufe), stufe)
@@ -1579,7 +1601,10 @@ def _learn(s: Settings, analysed: list[dict], extra: dict[str, list[Finding]], b
                 continue
             if known.find(text.split()):
                 continue
-            auto = f.source not in ("ki", "deid") or f.confidence >= auto_thr
+            # Zögerliche Sprachmodell-Funde (experimentell) bleiben im eigenen Dokument geschwärzt, werden aber
+            # nicht ungefragt im ganzen Bestand gelernt: sie kommen als Rückfrage
+            auto = (f.source not in ("ki", "deid") or f.confidence >= auto_thr) \
+                and not (f.source == "sprachmodell" and f.confidence < 0.75)
             if not auto and f.confidence < sugg_thr:
                 continue
             g = groups.setdefault((f.category, fold(text, False)), {"texts": Counter(), "docs": set(),

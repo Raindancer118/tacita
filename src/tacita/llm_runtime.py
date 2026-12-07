@@ -158,10 +158,60 @@ def sekunden_pro_seite(m: dict, gbs: float, gpu: bool) -> float:
     return round((AUSGABE_TOKEN + EINGABE_TOKEN / (25 if gpu else 3)) / tok_s, 1)
 
 
-def sekunden_ausgelagert(m: dict, gbs: float) -> float:
+def sekunden_ausgelagert(m: dict, gbs: float, cpu_anteil: float = 1.0) -> float:
+    """cpu_anteil: welcher Teil der Experten im Arbeitsspeicher liegt (1 = alle, --cpu-moe)."""
     g = m["size"] / 1e9 * m["aktiv"] / _GESAMT.get(m["id"], m["aktiv"])
-    je_token = 0.7 * g / (0.6 * CPU_GBS) + 0.3 * g / (0.6 * gbs)
+    cpu = 0.7 * cpu_anteil
+    je_token = cpu * g / (0.6 * CPU_GBS) + (1 - cpu) * g / (0.6 * gbs)
     return round((AUSGABE_TOKEN + EINGABE_TOKEN / 10) * je_token, 1)
+
+
+def _cpu_anteil(m: dict, vram: float) -> float:
+    """Feines Auslagern (experimentell): nur so viele Experten in den Arbeitsspeicher, wie nicht auf die Karte passen."""
+    experten = m["size"] * EXPERTEN_ANTEIL / 2**30
+    frei = vram - GPU_RESERVE_GB - m["size"] * (1 - EXPERTEN_ANTEIL) / 2**30 - KONTEXT_GB - 0.5  # 0,5 GB Puffer
+    return min(1.0, max(0.0, 1 - frei / experten))
+
+
+def n_cpu_moe(m: dict, vram: float, bloecke: int) -> int:
+    """Schichten, deren Experten in den Arbeitsspeicher gehen (--n-cpu-moe)."""
+    import math
+    return min(bloecke, math.ceil(bloecke * _cpu_anteil(m, vram)))
+
+
+def gguf_bloecke(path: Path) -> int | None:
+    """Schichtzahl aus dem GGUF-Kopf (<arch>.block_count), ohne das Modell zu laden. None bei fremden Dateien."""
+    import struct
+    groessen = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
+    try:
+        with open(path, "rb") as f:
+            if f.read(4) != b"GGUF":
+                return None
+            _version, _tensors, kvs = struct.unpack("<IQQ", f.read(20))
+
+            def string():
+                (n,) = struct.unpack("<Q", f.read(8))
+                return f.read(n).decode("utf-8", "replace")
+
+            def skip(t):
+                if t == 8:
+                    string()
+                elif t == 9:
+                    inner, n = struct.unpack("<IQ", f.read(12))
+                    for _ in range(n):
+                        skip(inner)
+                else:
+                    f.read(groessen[t])
+
+            for _ in range(kvs):
+                key = string()
+                (t,) = struct.unpack("<I", f.read(4))
+                if key.endswith(".block_count") and t in (4, 5):
+                    return struct.unpack("<I", f.read(4))[0]
+                skip(t)
+    except (OSError, struct.error, KeyError):
+        return None
+    return None
 
 
 def passt_ausgelagert(m: dict, vram: float, ram: float) -> bool:
@@ -176,13 +226,13 @@ def _karte(hw) -> tuple[str, float]:
     return best.get("name") or "", best.get("vram_gb") or 0.0
 
 
-def stufen(hw, auslagern: bool = False) -> list[dict]:
+def stufen(hw, auslagern: bool = False, fein: bool = False) -> list[dict]:
     """Jedes Modell mit: passt es auf diesen Rechner, wie schnell läuft es ungefähr, wie gut ist sein Deutsch?
     auslagern: große MoE-Modelle dürfen ihre Experten in den Arbeitsspeicher legen."""
     from .grafikkarten import bandbreite
     name, vram = _karte(hw)
     gbs = bandbreite(name, vram) if vram else 0
-    best = empfehlung(hw, auslagern)
+    best = empfehlung(hw, auslagern, fein)
     out = []
     for m in MODELLE:
         need = _need_gb(m)
@@ -193,7 +243,7 @@ def stufen(hw, auslagern: bool = False) -> list[dict]:
             sek = sekunden_pro_seite(m, gbs, True)
             tempo = "schnell" if sek <= MAX_SEKUNDEN else "langsam"
         elif geteilt:
-            sek = sekunden_ausgelagert(m, gbs)
+            sek = sekunden_ausgelagert(m, gbs, _cpu_anteil(m, vram) if fein else 1.0)
             tempo = "schnell" if sek <= MAX_SEKUNDEN else "langsam" if sek <= MAX_SEKUNDEN_AUSGELAGERT else "sehr langsam"
         else:
             sek = sekunden_pro_seite(m, CPU_GBS, False)
@@ -205,7 +255,7 @@ def stufen(hw, auslagern: bool = False) -> list[dict]:
     return out
 
 
-def empfehlung(hw, auslagern: bool = False) -> str | None:
+def empfehlung(hw, auslagern: bool = False, fein: bool = False) -> str | None:
     """Das im Deutschen beste Modell, das ganz auf die Grafikkarte passt und eine Seite in höchstens MAX_SEKUNDEN
     schafft. Mit auslagern auch MoE-Modelle, die geteilt in MAX_SEKUNDEN_AUSGELAGERT bleiben. Auf dem Prozessor
     allein ist ein Sprachmodell für große Bestände zu langsam, dann keine Empfehlung."""
@@ -222,16 +272,16 @@ def empfehlung(hw, auslagern: bool = False) -> str | None:
             if sekunden_pro_seite(m, gbs, True) <= MAX_SEKUNDEN:
                 ok.append(m)
         elif auslagern and passt_ausgelagert(m, vram, hw.ram_gb) \
-                and sekunden_ausgelagert(m, gbs) <= MAX_SEKUNDEN_AUSGELAGERT:
+                and sekunden_ausgelagert(m, gbs, _cpu_anteil(m, vram) if fein else 1.0) <= MAX_SEKUNDEN_AUSGELAGERT:
             ok.append(m)
     return min(ok, key=lambda m: (EUROEVAL[m["id"]], -m["size"]))["id"] if ok else None
 
 
-def aufgeloest(stufe: str | None, hw=None, auslagern: bool = False) -> str:
+def aufgeloest(stufe: str | None, hw=None, auslagern: bool = False, fein: bool = False) -> str:
     """»auto« (Standard) heißt: das beste Modell für diese Grafikkarte, ohne passende Karte das kleinste."""
     if stufe and stufe != "auto":
         return stufe
-    return empfehlung(hw if hw is not None else _hardware(), auslagern) or MODELLE[0]["id"]
+    return empfehlung(hw if hw is not None else _hardware(), auslagern, fein) or MODELLE[0]["id"]
 
 
 def _hardware():
@@ -399,14 +449,15 @@ def plaetze(model_id: str, hw=None) -> int:
 
 
 def server_args(model: Path, port: int, threads: int | None, full_gpu: bool = True, slots: int = 1,
-                experten_ram: bool = False) -> list[str]:
+                experten_ram: bool = False, n_cpu_moe: int | None = None) -> list[str]:
     """Erster Versuch: alle Schichten auf die GPU, 4096 Token (eine Seite plus Anweisung passt locker). Auf einer
     Quadro T1000 mit 4 GB dauert eine Seite so 16 s statt 2 Minuten. Passt das nicht, teilt --fit selbst auf.
     Kontextspeicher in 8 Bit und ein einziger Anfrage-Platz sparen in beiden Fällen Grafikspeicher."""
     args = ["-m", str(model), "--host", "127.0.0.1", "--port", str(port)]
     # -c ist der Kontext aller Plätze zusammen, jeder Platz bekommt seinen Anteil
     if experten_ram:
-        args += ["-ngl", "99", "--cpu-moe", "-c", str(KONTEXT_GPU)]
+        teilen = ["--n-cpu-moe", str(n_cpu_moe)] if n_cpu_moe is not None else ["--cpu-moe"]
+        args += ["-ngl", "99", *teilen, "-c", str(KONTEXT_GPU)]
     elif full_gpu:
         args += ["-ngl", "99", "-c", str(KONTEXT_GPU * slots)]
     else:
@@ -439,12 +490,13 @@ def stop_all():
 class Server:
     """Startet llama-server für die Dauer eines Laufs: `with Server("gemma4-12b") as url: ...`"""
 
-    def __init__(self, model_id: str, threads: int | None = None, auslagern: bool = False):
+    def __init__(self, model_id: str, threads: int | None = None, auslagern: bool = False, fein: bool = False):
         if not installiert(model_id):
             raise LlmInstallError(f"Sprachmodell {model_id} ist nicht installiert")
         self.model_id = model_id
         self.threads = threads
         self.auslagern = auslagern
+        self.fein = fein
         self.proc: subprocess.Popen | None = None
         self.closed = False  # Anhalten während des Starts: der Server darf danach nicht weiterlaufen
 
@@ -463,11 +515,18 @@ class Server:
     def _passt(self) -> bool:
         return _karte(_hardware())[1] - GPU_RESERVE_GB >= _need_gb(_BY_ID[self.model_id])
 
+    def _n_cpu_moe(self) -> int | None:
+        if not self.fein:
+            return None
+        bloecke = gguf_bloecke(_model_path(self.model_id))
+        return n_cpu_moe(_BY_ID[self.model_id], _karte(_hardware())[1], bloecke) if bloecke else None
+
     def _start(self, full_gpu: bool, experten_ram: bool = False) -> str:
         exe = _server_exe()
         port = _free_port()
         args = [str(exe)] + server_args(_model_path(self.model_id), port, self.threads, full_gpu,
-                                        plaetze(self.model_id) if full_gpu else 1, experten_ram)
+                                        plaetze(self.model_id) if full_gpu else 1, experten_ram,
+                                        self._n_cpu_moe() if experten_ram else None)
         env = dict(os.environ)
         if os.name != "nt":
             env["LD_LIBRARY_PATH"] = f"{exe.parent}:{env.get('LD_LIBRARY_PATH', '')}"

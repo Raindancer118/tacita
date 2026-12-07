@@ -116,3 +116,28 @@ def test_the_request_asks_for_json_matching_the_schema(monkeypatch):
 def test_the_prompt_asks_for_everything_that_identifies_a_person():
     for word in ("PERSON", "ADRESSE", "KENNUMMER", "TELEFON", "Diagnosen", "JSON", "vollständig"):
         assert word in llm.PROMPT, word
+
+
+def test_hesitant_tokens_make_a_finding_unsure():
+    """Experimentell: Hat das Modell beim Schreiben eines Namens gezögert, gilt der Fund als unsicher."""
+    import math
+    pieces = [('{"schwaerzen": [{"text": "', 0.0), ("Beh", -0.01), ('rendt", "kategorie": "PERSON"}, ', 0.0),
+              ('{"text": "', 0.0), ("Op", math.log(0.3)), ('fing", "kategorie": "ORT"}]}', -0.02)]
+    raw = "".join(p for p, _ in pieces)
+    hits = llm.pruefen(raw)
+    p = llm.sicherheit(raw, pieces, hits)
+    assert p[0] > 0.95 and abs(p[1] - 0.3) < 0.01
+
+
+def test_the_reader_reports_how_sure_the_model_was(monkeypatch):
+    import math
+    raw = antwort(("Opfing", "ORT"))
+
+    def frage(_u, _m, messages, timeout=300, wahrscheinlich=False):
+        assert wahrscheinlich
+        i = raw.index("Opfing")
+        return raw, [(raw[:i], 0.0), ("Opfing", math.log(0.4)), (raw[i + 6:], 0.0)]
+    monkeypatch.setattr(llm, "frage", frage)
+    with llm.Leser("http://127.0.0.1:1", "m", sicherheit=True) as leser:
+        [(text, cat, p)] = leser.lesen("Seite A").result(5)
+    assert (text, cat) == ("Opfing", "ORT") and abs(p - 0.4) < 0.01

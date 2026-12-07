@@ -50,6 +50,14 @@ optionen:
     auslagern: false           # große MoE-Modelle teils in den Arbeitsspeicher: klüger, aber langsamer
     adresse: http://127.0.0.1:11434
     modell: qwen3:8b
+  experimentell:               # Funktionen im Test. Wirken nur, wenn aktiv: true
+    aktiv: false
+    angriff: false             # Sprachmodell versucht, im Ergebnis noch jemanden zu erkennen
+    seitenbild: false          # Sprachmodell sieht das Seitenbild: Handschrift, Stempel, Fotos
+    konsens: false             # zweites Sprachmodell einer anderen Familie liest mit
+    entwurf: false             # kleines Entwurfsmodell beschleunigt das große
+    unsicherheit: false        # zögerliche Funde des Sprachmodells im Editor gelb
+    fein_auslagern: false      # beim Auslagern nur so viele Experten in den RAM wie nötig
   datumsangaben: behalten      # behalten | schwaerzen (Geburtsdaten werden immer geschwärzt)
   organisationen: schwaerzen   # Kliniken, Praxen, Labore: schwaerzen | behalten
   unterschriften: schwaerzen   # handschriftliche Unterschriften und Stempel im Grußblock: schwaerzen | behalten
@@ -129,6 +137,8 @@ MODUS = {
     "aggressiv": {"ki_vorschlag_schwelle": 0.15, "ki_schwelle": 0.35, "deid_schwelle": 0.003, "gegenlesen": False},
 }
 
+EXPERIMENTE = ("angriff", "seitenbild", "konsens", "entwurf", "unsicherheit", "fein_auslagern")
+
 DEFAULTS = {
     "ocr": "auto", "ocr_sprache": "deu+eng", "ocr_dpi": 300, "ausgabe_dpi": 200, "tesseract_pfad": "",
     "ki_erkennung": True, "ki_modell": "urchade/gliner_multi_pii-v1", "ki_schwelle": 0.5,
@@ -138,6 +148,7 @@ DEFAULTS = {
                      "modell": "qwen3:8b"}, "datumsangaben": "behalten",
     "organisationen": "schwaerzen", "unterschriften": "schwaerzen", "codes": "schwaerzen", "aerzte": "schwaerzen", "seltene_erkrankungen": "sehr_selten", "ersetzen": "platzhalter", "pruefung": "voll", "prozesse": 0,
     "gegenlesen": True, "turbo": False, "ki_gpu": True,
+    "experimentell": {"aktiv": False, **{n: False for n in EXPERIMENTE}},
     # Was überhaupt geschwärzt wird. Eigene Begriffe (begriffe.txt) gelten immer.
     "schwaerzen": {"personen": True, "adressen": True, "kontakt": True, "nummern": True},
     "geburtsdatum": "ganz",  # ganz | tag (Monat und Jahr bleiben) | tag_monat (Jahr bleibt) | aus
@@ -235,6 +246,8 @@ OPTIONEN = {
     "sprachmodell.quelle": _choice("tacita", "extern"),
     "sprachmodell.stufe": _choice("auto", *_LLM_IDS),
     "sprachmodell.auslagern": _bool,
+    "experimentell.aktiv": _bool,
+    **{f"experimentell.{n}": _bool for n in EXPERIMENTE},
     "sprachmodell.adresse": _local_url,
     "sprachmodell.modell": _text,
 }
@@ -285,6 +298,17 @@ def set_option(ws: Path, key: str, value) -> None:
     text = "\n".join(lines) + "\n"
     yaml.safe_load(text)  # bricht ab, bevor eine kaputte Datei geschrieben wird
     path.write_text(text, encoding="utf-8")
+
+
+def experiment(s: "Settings", name: str) -> bool:
+    """Eine experimentelle Funktion wirkt nur mit Hauptschalter und eigenem Schalter."""
+    e = s.opt("experimentell") or {}
+    return bool(e.get("aktiv")) and bool(e.get(name))
+
+
+def llm_wahl(s: "Settings") -> dict:
+    """Was die Modellwahl außer der Hardware beeinflusst: Auslagern und feines Auslagern (experimentell)."""
+    return {"auslagern": bool((s.opt("sprachmodell") or {}).get("auslagern")), "fein": experiment(s, "fein_auslagern")}
 
 
 def options_flat(s: "Settings") -> dict:

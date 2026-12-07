@@ -5,6 +5,7 @@ Stelle wird über die unscharfe Begriffssuche im Seitentext gefunden, auch mit L
 from __future__ import annotations
 
 import json
+import math
 import re
 import urllib.error
 import urllib.request
@@ -79,31 +80,35 @@ class UngueltigeAntwort(LlmError):
         self.fehler, self.raw = fehler, raw
 
 
-def frage(url: str, model: str, messages: list[dict], timeout: float = 300) -> str:
-    """Eine Anfrage, Antwort als Rohtext. JSON-Schema ist gesetzt, damit llama.cpp nur gültige Form erzeugt."""
+def frage(url: str, model: str, messages: list[dict], timeout: float = 300, wahrscheinlich: bool = False):
+    """Eine Anfrage, Antwort als Rohtext. JSON-Schema ist gesetzt, damit llama.cpp nur gültige Form erzeugt.
+    wahrscheinlich: zusätzlich die Stücke der Antwort mit ihrer Log-Wahrscheinlichkeit, (text, [(stück, lp)])."""
     check_endpoint(url)
     body = json.dumps({
         "model": model, "temperature": 0, "stream": True, "max_tokens": MAX_TOKENS, "messages": messages,
         "response_format": {"type": "json_schema", "json_schema": {"name": "schwaerzen", "schema": SCHEMA}},
+        **({"logprobs": True} if wahrscheinlich else {}),
     }).encode()
     req = urllib.request.Request(url.rstrip("/") + "/v1/chat/completions", body,
                                  {"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return _bis_zur_wiederholung(resp)
+            text, pieces = _bis_zur_wiederholung(resp)
     except Exception as e:
         raise LlmError(f"Sprachmodell nicht erreichbar: {e}") from e
+    return (text, pieces) if wahrscheinlich else text
 
 
 _EINTRAG = re.compile(r"\{[^{}]*\}")
 
 
-def _bis_zur_wiederholung(resp) -> str:
+def _bis_zur_wiederholung(resp) -> tuple[str, list[tuple[str, float]]]:
     """Liest gestreamte Antworten (SSE) und hört beim ersten wiederholten Eintrag auf: dann ist die Liste fertig und
     das Modell läuft nur noch im Kreis. Die Liste bis dahin wird geschlossen und gilt. Ohne Streaming: JSON."""
     if "event-stream" not in (resp.headers.get("Content-Type") or ""):
-        return json.loads(resp.read())["choices"][0]["message"]["content"] or ""
-    text, seen, pos = "", set(), 0
+        choice = json.loads(resp.read())["choices"][0]
+        return choice["message"]["content"] or "", _stuecke(choice)
+    text, seen, pos, pieces = "", set(), 0, []
     for raw in resp:
         line = raw.decode("utf-8", "replace").strip()
         if not line.startswith("data:"):
@@ -112,16 +117,43 @@ def _bis_zur_wiederholung(resp) -> str:
         if data == "[DONE]":
             break
         try:
-            text += json.loads(data)["choices"][0].get("delta", {}).get("content") or ""
+            choice = json.loads(data)["choices"][0]
+            text += choice.get("delta", {}).get("content") or ""
+            pieces += _stuecke(choice)
         except (json.JSONDecodeError, KeyError, IndexError):
             continue
         for m in _EINTRAG.finditer(text, pos):
             key = re.sub(r"\s+", "", m.group())
             if key in seen:  # Verbindung schließen beendet auch die Erzeugung
-                return text[:m.start()].rstrip().rstrip(",") + "]}"
+                return text[:m.start()].rstrip().rstrip(",") + "]}", pieces
             seen.add(key)
             pos = m.end()
-    return text
+    return text, pieces
+
+
+def _stuecke(choice: dict) -> list[tuple[str, float]]:
+    lp = choice.get("logprobs") or {}
+    return [(t.get("token", ""), float(t.get("logprob", 0.0))) for t in lp.get("content") or []]
+
+
+def sicherheit(raw: str, pieces: list[tuple[str, float]], hits: list[tuple[str, str]]) -> list[float]:
+    """Je Fund die kleinste Wahrscheinlichkeit der Token, aus denen sein Text besteht: Zögern beim Namen
+    heißt, das Modell war sich nicht sicher. Ohne Angaben vom Server 1.0."""
+    spans, pos = [], 0
+    for p, lp in pieces:
+        spans.append((pos, pos + len(p), lp))
+        pos += len(p)
+    out, start = [], 0
+    for text, _cat in hits:
+        i = raw.find(json.dumps(text, ensure_ascii=False)[1:-1], start)
+        if i < 0 or not spans:
+            out.append(1.0)
+            continue
+        j = i + len(text)
+        lps = [lp for a, b, lp in spans if a < j and b > i]
+        out.append(round(math.exp(min(lps)), 3) if lps else 1.0)
+        start = j
+    return out
 
 
 def pruefen(raw: str) -> list[tuple[str, str]]:
@@ -152,9 +184,9 @@ class Leser:
     Modell, hinten in die Warteschlange: die übrigen Seiten laufen derweil weiter.
     `with Leser(url, model) as l: l.lesen(text).result()`"""
 
-    def __init__(self, url: str, model: str, parallel: int = 2):
+    def __init__(self, url: str, model: str, parallel: int = 2, sicherheit: bool = False):
         from concurrent.futures import ThreadPoolExecutor
-        self.url, self.model = url, model
+        self.url, self.model, self.sicherheit = url, model, sicherheit
         self.pool = ThreadPoolExecutor(parallel, thread_name_prefix="sprachmodell")
 
     def lesen(self, text: str):
@@ -173,8 +205,13 @@ class Leser:
         if fut.cancelled():
             return
         try:
-            raw = frage(self.url, self.model, messages)
-            fut.set_result(pruefen(raw))
+            if self.sicherheit:
+                raw, pieces = frage(self.url, self.model, messages, wahrscheinlich=True)
+                hits = pruefen(raw)
+                fut.set_result([(t, c, p) for (t, c), p in zip(hits, sicherheit(raw, pieces, hits))])
+            else:
+                raw = frage(self.url, self.model, messages)
+                fut.set_result(pruefen(raw))
         except UngueltigeAntwort as e:
             if n >= VERSUCHE:
                 fut.set_exception(e)

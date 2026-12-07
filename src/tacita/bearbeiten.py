@@ -104,7 +104,7 @@ def save_funde(s: Settings, sha: str, findings: list[Finding], labels: dict[str,
     write_json(_funde_path(s, sha), [[f.to_list(), labels.get(key(f), "")] for f in findings])
 
 
-UNSICHER_QUELLEN = {"ki", "deid", "sprachmodell", "hinweiswort"}
+UNSICHER_QUELLEN = {"ki", "deid", "sprachmodell", "hinweiswort", "dokument"}  # dokument: nur zögerliche Modellnamen
 
 
 def _unsicher(f: Finding) -> bool:

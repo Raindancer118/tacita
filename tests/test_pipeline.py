@@ -1014,9 +1014,14 @@ def _llm_on(workspace, monkeypatch, answers):
     monkeypatch.setattr(pipeline, "_load_model", lambda s, kind, stack=None: "http://127.0.0.1:9")
     calls = []
 
-    def frage(_url, _model, messages, timeout=300):
+    def frage(_url, _model, messages, timeout=300, wahrscheinlich=False):
         calls.append(messages)
-        return answers(messages[0]["content"], len(messages) // 2 + 1)
+        raw = answers(messages[0]["content"], len(messages) // 2 + 1)
+        if not wahrscheinlich:
+            return raw
+        import math
+        i = raw.find("Zwackelmann")  # das Modell zögert bei diesem Namen
+        return raw, ([(raw, 0.0)] if i < 0 else [(raw[:i], 0.0), ("Zwackelmann", math.log(0.35)), (raw[i + 11:], 0.0)])
     monkeypatch.setattr(llm, "frage", frage)
     return calls
 
@@ -1057,3 +1062,20 @@ def test_progress_tells_how_many_pages_each_document_had(workspace):
     progress = [e for e in events if e["event"] == "progress"]
     assert progress and all(e.get("seiten") == 1 for e in progress if e["phase"] in ("lesen", "schwaerzen", "ki")), \
         progress
+
+
+def test_experimental_unsure_findings_of_the_language_model_show_up_yellow(workspace, monkeypatch):
+    import json
+
+    from tacita.bearbeiten import detail
+    from tacita.config import load_settings, set_option
+    text = ARZTBRIEF.replace("Die Ehefrau Ilse Behrendt war", "Nachbar Quirinus Zwackelmann war")
+    _llm_on(workspace, monkeypatch, lambda page, versuch: json.dumps({"schwaerzen": [
+        {"text": "Quirinus Zwackelmann", "kategorie": "PERSON"}]}))
+    set_option(workspace, "experimentell.aktiv", True)
+    set_option(workspace, "experimentell.unsicherheit", True)
+    make_digital(workspace / "Eingang" / "brief.pdf", text)
+    run(workspace)
+    boxes = [b for pg in detail(load_settings(workspace), "brief.pdf")["pages"] for b in pg["boxes"]]
+    hit = [b for b in boxes if "Zwackelmann" in b["text"]]
+    assert hit and all(b["unsicher"] for b in hit), hit

@@ -95,3 +95,44 @@ def test_server_keeps_experts_in_ram_only_when_asked():
     args = " ".join(rt.server_args(Path("m.gguf"), 1, None, experten_ram=True))
     assert "--cpu-moe" in args and "-ngl 99" in args
     assert "--cpu-moe" not in " ".join(rt.server_args(Path("m.gguf"), 1, None))
+
+
+def _gguf(path, arch="qwen35moe", blocks=40):
+    """Kleinster GGUF-Kopf: Version 3, keine Tensoren, Architektur und Schichtzahl."""
+    import struct
+
+    def s(x):
+        b = x.encode()
+        return struct.pack("<Q", len(b)) + b
+    kv = s("general.architecture") + struct.pack("<I", 8) + s(arch)
+    kv += s("general.tags") + struct.pack("<IIQ", 9, 8, 2) + s("a") + s("bc")  # Liste überspringen können
+    kv += s(f"{arch}.block_count") + struct.pack("<II", 4, blocks)
+    path.write_bytes(b"GGUF" + struct.pack("<IQQ", 3, 0, 3) + kv)
+    return path
+
+
+def test_the_layer_count_is_read_from_the_model_file(tmp_path):
+    assert rt.gguf_bloecke(_gguf(tmp_path / "m.gguf", blocks=48)) == 48
+    (tmp_path / "kaputt.gguf").write_bytes(b"nicht gguf")
+    assert rt.gguf_bloecke(tmp_path / "kaputt.gguf") is None
+
+
+def test_fine_offloading_keeps_as_many_experts_on_the_card_as_fit():
+    m = next(x for x in rt.MODELLE if x["id"] == "qwen3.5-35b-a3b")
+    on_12 = rt.n_cpu_moe(m, 12.0, 40)
+    on_8 = rt.n_cpu_moe(m, 8.0, 40)
+    assert 10 < on_12 < on_8 <= 40, (on_12, on_8)
+    assert rt.n_cpu_moe(m, 48.0, 40) == 0
+
+
+def test_fine_offloading_is_faster_on_a_12_gb_card():
+    karte = hw("NVIDIA GeForce RTX 3060", 12.0, ram=32.0)
+    grob = {s["id"]: s for s in rt.stufen(karte, auslagern=True)}["qwen3.5-35b-a3b"]["sekunden_pro_seite"]
+    fein = {s["id"]: s for s in rt.stufen(karte, auslagern=True, fein=True)}["qwen3.5-35b-a3b"]["sekunden_pro_seite"]
+    assert fein < grob * 0.75, (fein, grob)
+
+
+def test_server_moves_only_some_experts_when_told_how_many():
+    from pathlib import Path
+    args = " ".join(rt.server_args(Path("m.gguf"), 1, None, experten_ram=True, n_cpu_moe=24))
+    assert "--n-cpu-moe 24" in args and "--cpu-moe" not in args.replace("--n-cpu-moe", "")

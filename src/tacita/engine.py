@@ -21,7 +21,7 @@ from pathlib import Path
 
 from . import __version__
 from .detect import fachwoerter
-from .config import (append_line, init_workspace, load_settings, options_flat, parse_term_line, remove_line,
+from .config import (append_line, init_workspace, llm_wahl, load_settings, options_flat, parse_term_line, remove_line,
                      set_option)
 from . import llm_runtime
 from .hardware import KI_MODELLE, KI_STUFEN, ZWEITMODELL, detect, installed_models, suggest
@@ -33,10 +33,10 @@ def after_llm_install(ws: Path, stufe: str) -> None:
     """Wer ein Sprachmodell herunterlädt, will damit arbeiten: genau dieses einstellen und einschalten. Ist es das,
     was »Automatisch wählen« ohnehin nimmt, bleibt es automatisch."""
     from .config import load_settings
-    cfg = load_settings(ws).opt("sprachmodell") or {}
-    current = cfg.get("stufe") or "auto"
+    settings = load_settings(ws)
+    current = (settings.opt("sprachmodell") or {}).get("stufe") or "auto"
     set_option(ws, "sprachmodell.quelle", "tacita")
-    if not (current == "auto" and llm_runtime.aufgeloest("auto", auslagern=bool(cfg.get("auslagern"))) == stufe):
+    if not (current == "auto" and llm_runtime.aufgeloest("auto", **llm_wahl(settings)) == stufe):
         set_option(ws, "sprachmodell.stufe", stufe)
     set_option(ws, "sprachmodell.aktiv", True)
 
@@ -145,7 +145,7 @@ class Engine:
             set_option(self.ws, str(cmd.get("key", "")), cmd.get("value"))
             self.emit(self.state())
             self.vorwaermen()
-            if cmd.get("key") == "sprachmodell.auslagern":  # Liste und Empfehlung ändern sich
+            if str(cmd.get("key")).startswith(("sprachmodell.auslagern", "experimentell.")):  # Liste ändert sich
                 threading.Thread(target=self._hardware, daemon=True).start()
         elif name == "hardware":
             threading.Thread(target=self._hardware, daemon=True).start()
@@ -232,16 +232,17 @@ class Engine:
             last = sig
 
     def _hardware(self):
-        llm = load_settings(self.ws).opt("sprachmodell") or {}
-        url, auslagern = llm.get("adresse", "http://127.0.0.1:11434"), bool(llm.get("auslagern"))
+        settings = load_settings(self.ws)
+        url = (settings.opt("sprachmodell") or {}).get("adresse", "http://127.0.0.1:11434")
+        wahl = llm_wahl(settings)
         hw = detect(url)
         self.suggestion = suggest(hw)
         installed = installed_models()
         self.emit({"event": "hardware", **self.suggestion,
                    "ki_modelle": [{**m, "installed": m["id"] in installed} for m in KI_MODELLE],
                    "ki_stufen": ki_stufen(installed),
-                   "sprachstufen": llm_runtime.stufen(hw, auslagern),
-                   "sprach_empfehlung": llm_runtime.empfehlung(hw, auslagern),
+                   "sprachstufen": llm_runtime.stufen(hw, **wahl),
+                   "sprach_empfehlung": llm_runtime.empfehlung(hw, **wahl),
                    "ki_gpu": self._ki_gpu(hw)})
 
     def _ki_gpu(self, hw) -> dict:
