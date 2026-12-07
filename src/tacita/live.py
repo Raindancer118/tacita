@@ -111,9 +111,8 @@ def doc_thumbnails(s, docs: list[str]) -> dict:
     """Erste Seite des geschwärzten Ergebnisses als Miniatur, nur für die angefragten Dokumente (die App fragt,
     was gerade sichtbar ist). Der Schlüssel ist der Fingerabdruck des Ergebnisses: neu geschwärzt, neues Bild.
     Ergebnisbilder sind geschwärzt und dürfen liegen bleiben, anders als die Editorbilder."""
-    import json
-    status_path = s.intern / "status.json"
-    status = json.loads(status_path.read_text(encoding="utf-8")) if status_path.exists() else {}
+    from .dateien import read_json
+    status = read_json(s.intern / "status.json") or {}
     folder = s.intern / "miniaturen"
     folder.mkdir(parents=True, exist_ok=True)
     items = []

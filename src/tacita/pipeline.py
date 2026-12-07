@@ -25,6 +25,7 @@ from . import netguard, taetigkeit
 from .config import Settings, load_settings, profile_terms
 from .detect import (SOURCE_PRIORITY, Finding, cue_findings, entity_key, harmless_model_text, pattern_findings,
                      stream_text, plausible_model_finding, term_findings, trim_entity)
+from .dateien import read_json, write_json
 from .document import ANALYSE_VERSION, SUPPORTED, PageData, UnreadablePage, analyse, fehlertext
 from .fehlerbericht import bericht
 from .output import FIXED_MTIME, boxes_for, heal_text, render_pdf, render_text
@@ -114,8 +115,9 @@ MARKEN_VERSION = 1  # erhöhen, wenn sich ink_marks ändert
 def marks_for(s: Settings, sha: str, path: Path, pages: list[PageData]) -> dict[int, list[list[float]]]:
     """Tinte, die kein Wort ist, je Seite (unterschriften.py). Eigener Cache, damit dafür nicht neu gelesen wird."""
     cache = _cache_path(s, "marken", f"{sha}-{MARKEN_VERSION}-{ANALYSE_VERSION}")
-    if cache.exists():
-        return {int(k): v for k, v in json.loads(cache.read_text(encoding="utf-8")).items()}
+    cached = read_json(cache)
+    if isinstance(cached, dict):
+        return {int(k): v for k, v in cached.items()}
     from .document import open_document
     from .unterschriften import ink_marks
     out = {}
@@ -125,10 +127,7 @@ def marks_for(s: Settings, sha: str, path: Path, pages: list[PageData]) -> dict[
                 found = ink_marks(doc[p.index], [w for ws in p.streams.values() for w in ws])
                 if found:
                     out[p.index] = found
-    cache.parent.mkdir(parents=True, exist_ok=True)
-    tmp = cache.with_suffix(".tmp")
-    tmp.write_text(json.dumps(out), encoding="utf-8")
-    tmp.replace(cache)
+    write_json(cache, out)
     return out
 
 
@@ -144,17 +143,14 @@ def _analyse_doc(s: Settings, path: Path, rel: str) -> dict:
         sha = _sha256(path)
         cache = _cache_path(s, "analyse", sha)
         hit = False
-        if cache.exists() and json.loads(cache.read_text(encoding="utf-8")).get("key") == _ocr_key(s):
+        cached = read_json(cache)
+        if isinstance(cached, dict) and cached.get("key") == _ocr_key(s) and "pages" in cached:
             pages = load_pages(s, sha)
             hit = True
         else:
             pages = analyse(path, s.opt("ocr_sprache"), s.opt("ocr"), int(s.opt("ocr_dpi")),
                             s.opt("tesseract_pfad"))
-            cache.parent.mkdir(parents=True, exist_ok=True)
-            tmp = cache.with_suffix(".tmp")
-            tmp.write_text(json.dumps({"key": _ocr_key(s), "pages": [p.to_json() for p in pages]},
-                                      ensure_ascii=False), encoding="utf-8")
-            tmp.replace(cache)
+            write_json(cache, {"key": _ocr_key(s), "pages": [p.to_json() for p in pages]})
         keep_orgs = s.opt("organisationen") == "behalten"
         cues = [f.to_list() for p in pages for st, words in p.streams.items()
                 for f in cue_findings(p.index, st, words, s.exceptions, keep_orgs)]
@@ -249,8 +245,7 @@ def _doc_findings(sha: str) -> list[Finding]:
     found = _rule_findings(s, pages, matcher)
     for kind in ("ki", "sprachmodell"):
         cache = _cache_path(s, kind, f"{sha}-{_model_key(s, kind)}")
-        if cache.exists():
-            found += [Finding.from_list(v) for v in json.loads(cache.read_text(encoding="utf-8"))]
+        found += [Finding.from_list(v) for v in read_json(cache) or []]
     # Unsichere KI-Funde (zwischen Vorschlags- und Auto-Schwelle) werden vorsorglich geschwärzt und als Frage
     # gestellt. Wer "nicht schwärzen" antwortet, landet in ausnahmen.txt.
     kept = [f for f in found if _keep(s, f)]
@@ -724,7 +719,7 @@ def _run(ws: Path, progress, emit, cancel) -> RunResult:
     surrogates = Surrogates(s.intern / "ersatz.key") if s.opt("ersetzen") == "ersatznamen" else None
     name_matcher = TermMatcher(all_terms)
     status_path = s.intern / "status.json"
-    status = json.loads(status_path.read_text(encoding="utf-8")) if status_path.exists() else {}
+    status = read_json(status_path) or {}
     used_names: set[str] = set()
     jobs, results = [], {}
     for rel in sorted(findings):
@@ -738,7 +733,6 @@ def _run(ws: Path, progress, emit, cancel) -> RunResult:
         out_rel = _unique(safe_relpath(rel, name_matcher), used_names)
         # Manuelle Entscheidungen (bearbeiten.py): freigegebene Funde fallen weg, eigene Balken kommen dazu
         from .bearbeiten import key as fkey
-        from .bearbeiten import load as load_manual
         from .bearbeiten import save_funde
         sha = by_rel[rel]["sha"]
         save_funde(s, sha, flist, {fkey(f): lab for f, lab in zip(flist, labels)})
@@ -840,7 +834,7 @@ def apply_manual(ws: Path, rel: str, emit: Callable[[dict], None]) -> DocResult 
     netguard.install()
     s = load_settings(ws)
     status_path = s.intern / "status.json"
-    status = json.loads(status_path.read_text(encoding="utf-8")) if status_path.exists() else {}
+    status = read_json(status_path) or {}
     prev = status.get(rel) or {}
     src = s.eingang / rel
     out_rel = (prev.get("result") or {}).get("out_relpath")
@@ -850,9 +844,9 @@ def apply_manual(ws: Path, rel: str, emit: Callable[[dict], None]) -> DocResult 
     # Ergebnisse von vor 0.10 haben keinen Auftrag: Ausgabename steht im Ergebnis, Funde liegen je Prüfsumme
     auftrag = prev.get("auftrag") or {"sha": sha, "out_rel": out_rel, "freed": []}
     funde = _funde_path(s, sha)
-    if sha != auftrag["sha"] or not funde.exists():
+    stored = read_json(funde)
+    if sha != auftrag["sha"] or not isinstance(stored, list):
         return None
-    stored = json.loads(funde.read_text(encoding="utf-8"))
     job = _doc_job(s, rel, sha, auftrag["out_rel"], [raw for raw, _ in stored], [lab for _, lab in stored],
                    auftrag["freed"])
     try:
@@ -876,10 +870,7 @@ def apply_manual(ws: Path, rel: str, emit: Callable[[dict], None]) -> DocResult 
     return res
 
 
-def _save_json(path: Path, data):
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-    tmp.replace(path)
+_save_json = write_json
 
 
 def _render_options(s: Settings) -> list:
@@ -1053,8 +1044,9 @@ def _run_kind(s, kind, analysed, extra, llm_cfg, say, emit, check, stack, total:
             emit({"event": "progress", "phase": kind, "done": i, "total": total, "doc": a["rel"]})
             continue
         cache = _cache_path(s, kind, f"{a['sha']}-{_model_key(s, kind)}")
-        if cache.exists():
-            cached = [Finding.from_list(v) for v in json.loads(cache.read_text(encoding="utf-8"))]
+        cached = read_json(cache)
+        if isinstance(cached, list):
+            cached = [Finding.from_list(v) for v in cached]
             extra[a["rel"]] += cached
             _emit_focus(s, emit, kind, a, cached)
             emit({"event": "progress", "phase": kind, "done": i, "total": total, "doc": a["rel"]})
@@ -1101,8 +1093,7 @@ def _run_kind(s, kind, analysed, extra, llm_cfg, say, emit, check, stack, total:
                     found += [Finding(f.page, f.stream, f.words, f.category, entity_key(f.category, f.text),
                                       "sprachmodell", 0.8, f.text)
                               for f in term_findings(p.index, stn, ws_, TermMatcher(terms))]
-        cache.parent.mkdir(parents=True, exist_ok=True)
-        cache.write_text(json.dumps([f.to_list() for f in found], ensure_ascii=False), encoding="utf-8")
+        write_json(cache, [f.to_list() for f in found])
         extra[a["rel"]] += found
         _emit_focus(s, emit, kind, a, found)
         say(f"[{i}/{total}] {'KI' if kind == 'ki' else 'Sprachmodell'}: {a['rel']}")

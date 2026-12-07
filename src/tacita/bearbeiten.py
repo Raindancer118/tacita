@@ -9,12 +9,12 @@ Die App zeigt dazu die Seite mit allen Funden des letzten Laufs (.tacita/funde/<
 from __future__ import annotations
 
 import hashlib
-import json
 from pathlib import Path
 
 import pymupdf
 
 from .config import Settings
+from .dateien import read_json, write_json
 from .detect import Finding
 from .document import PageData, open_document
 from .ocr import render_dpi
@@ -43,7 +43,9 @@ def _sha(s: Settings, rel: str) -> str:
 
 def load(s: Settings, sha: str) -> dict:
     path = _manual_path(s, sha)
-    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    data = read_json(path)
+    if not isinstance(data, dict):
+        data = {}
     return {"frei": list(data.get("frei", [])), "hinzu": list(data.get("hinzu", [])),
             "geprueft": bool(data.get("geprueft", False))}
 
@@ -57,9 +59,7 @@ def save(s: Settings, rel: str, data: dict) -> None:
         if r[2] - r[0] > 0.002 and r[3] - r[1] > 0.002:
             hinzu.append({"page": int(b["page"]), "rect": [round(v, 4) for v in r]})
     path = _manual_path(s, _sha(s, rel))
-    path.parent.mkdir(parents=True, exist_ok=True)
-    out = {"frei": frei, "hinzu": hinzu, "geprueft": bool(data.get("geprueft", False))}
-    path.write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
+    write_json(path, {"frei": frei, "hinzu": hinzu, "geprueft": bool(data.get("geprueft", False))})
 
 
 def apply(findings: list[Finding], manual: dict) -> list[Finding]:
@@ -101,10 +101,7 @@ def freed_boxes(pages: list[PageData], findings: list[Finding], manual: dict):
 
 
 def save_funde(s: Settings, sha: str, findings: list[Finding], labels: dict[str, str]) -> None:
-    path = _funde_path(s, sha)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps([[f.to_list(), labels.get(key(f), "")] for f in findings], ensure_ascii=False),
-                    encoding="utf-8")
+    write_json(_funde_path(s, sha), [[f.to_list(), labels.get(key(f), "")] for f in findings])
 
 
 UNSICHER_QUELLEN = {"ki", "deid", "sprachmodell", "hinweiswort"}
@@ -119,15 +116,15 @@ def detail(s: Settings, rel: str) -> dict:
     """Für die App: Seiten als Bild, alle Funde des letzten Laufs mit Schlüssel und Freigabe, eigene Balken."""
     from .pipeline import load_pages
     sha = _sha(s, rel)
-    funde = _funde_path(s, sha)
-    if not funde.exists():
+    stored = read_json(_funde_path(s, sha))
+    if not isinstance(stored, list):
         return {"event": "error", "message": f"{rel}: zuerst schwärzen, dann bearbeiten"}
     pages = load_pages(s, sha)
     manual = load(s, sha)
     frei = set(manual["frei"])
     by_page: dict[int, list] = {}
     from .output import boxes_for
-    for raw, label in json.loads(funde.read_text(encoding="utf-8")):
+    for raw, label in stored:
         f = Finding.from_list(raw)
         for b in boxes_for(pages, [f], {0: label}):
             by_page.setdefault(f.page, []).append({"key": key(f), "rect": to_view(pages[f.page], b.rect),
@@ -136,7 +133,7 @@ def detail(s: Settings, rel: str) -> dict:
     if s.opt("unterschriften") != "behalten":
         from .pipeline import marks_for
         from .unterschriften import LABEL as SIG, signature_boxes
-        found = [Finding.from_list(raw) for raw, _label in json.loads(funde.read_text(encoding="utf-8"))]
+        found = [Finding.from_list(raw) for raw, _label in stored]
         for k, b in signature_boxes(pages, found, marks_for(s, sha, s.eingang / rel, pages)):
             by_page.setdefault(b.page, []).append({"key": k, "rect": to_view(pages[b.page], b.rect), "label": SIG,
                                                    "category": "UNTERSCHRIFT", "text": "Unterschrift",
