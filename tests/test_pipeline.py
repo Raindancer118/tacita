@@ -894,3 +894,19 @@ def test_outputs_carry_no_metadata_at_all(workspace: Path):
     assert not any(out.metadata[k] for k in ("producer", "creator", "author", "title", "creationDate", "modDate"))
     for ext in (".pdf", ".txt"):
         assert os.stat(f"{base}{ext}").st_mtime == 946684800, "fester Zeitstempel 01.01.2000 statt Bearbeitungszeit"
+
+
+def test_downloaded_model_is_used_even_if_another_one_is_chosen(workspace, monkeypatch):
+    from tacita import llm_runtime, pipeline
+    from tacita.config import load_settings, set_option
+    set_option(workspace, "sprachmodell.aktiv", True)
+    set_option(workspace, "sprachmodell.stufe", "gemma4-e4b")
+    monkeypatch.setattr(llm_runtime, "installiert", lambda m: m == "qwen3-4b")
+    started = []
+    monkeypatch.setattr(llm_runtime, "Server", lambda stufe: started.append(stufe) or (_ for _ in ()).throw(
+        RuntimeError("nur Auswahl prüfen")))
+    s = load_settings(workspace)
+    assert pipeline.llm_problem(s) is None
+    with pytest.raises(RuntimeError):
+        pipeline._load_model(s, "sprachmodell")
+    assert started == ["qwen3-4b"]

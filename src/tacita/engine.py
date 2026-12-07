@@ -29,6 +29,13 @@ from .report import read_suggestions
 from .textnorm import plain
 
 
+def after_llm_install(ws: Path, stufe: str) -> None:
+    """Wer ein Sprachmodell herunterlädt, will damit arbeiten: genau dieses einstellen und einschalten."""
+    set_option(ws, "sprachmodell.quelle", "tacita")
+    set_option(ws, "sprachmodell.stufe", stufe)
+    set_option(ws, "sprachmodell.aktiv", True)
+
+
 def _size_mb(model_id: str) -> int:
     return next((m["size_mb"] for m in KI_MODELLE + [ZWEITMODELL] if m["id"] == model_id), 0)
 
@@ -242,6 +249,9 @@ class Engine:
                            "erledigt": msg["erledigt"], "gesamt": msg["gesamt"]})
             error = msg.get("fehler", error)
         ok = proc.wait() == 0
+        if ok:
+            after_llm_install(self.ws, stufe)
+            self.emit(self.state())
         self.emit({"event": "download", "model": stufe, "status": "fertig" if ok else "fehler", "message": error})
         self._hardware()
 

@@ -591,3 +591,16 @@ fn no_error_code_when_reports_are_switched_off() {
     let h = harness(a);
     assert!(h.query_by_label_contains("Q9Z2-NTZ").is_none());
 }
+
+#[test]
+fn language_model_slider_shows_the_model_the_engine_uses() {
+    // Eingestellt ist ein Modell, das laut Hardware nicht passt. Früher zeigte der Regler dann das erste passende,
+    // der Download lud dieses, und die Engine suchte weiter das eingestellte.
+    let mut a = app(Page::Einstellungen, true);
+    a.model.state.options.insert("sprachmodell.stufe".into(), serde_json::json!("gemma4-31b"));
+    let mut h = harness_sized(a, 4000.0);
+    h.get_by_label("Gemma 4 31B herunterladen (17,7 GB)").click();
+    h.run_steps(2);
+    assert!(h.state().outbox.iter().any(|c| c["cmd"] == "install_llm" && c["model"] == "gemma4-31b"),
+            "{:?}", h.state().outbox);
+}

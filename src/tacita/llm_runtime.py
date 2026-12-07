@@ -136,6 +136,21 @@ def installiert(model_id: str) -> bool:
         ok.read_text().strip() == _BY_ID[model_id]["sha256"]
 
 
+def nutzbar(stufe: str) -> str | None:
+    """Das Modell, mit dem ein Lauf tatsächlich arbeitet: das eingestellte, sonst das nächstkleinere
+    heruntergeladene, sonst irgendein heruntergeladenes. Wer ein Modell lädt, will damit arbeiten, auch wenn die
+    Einstellung noch auf einem anderen steht."""
+    if installiert(stufe):
+        return stufe
+    ids = [m["id"] for m in MODELLE]
+    have = [i for i in ids if installiert(i)]
+    if not have:
+        return None
+    pos = ids.index(stufe) if stufe in ids else len(ids)
+    smaller = [i for i in have if ids.index(i) < pos]
+    return smaller[-1] if smaller else have[0]
+
+
 def download(url: str, target: Path, sha256: str, size: int, progress) -> None:
     """Lädt mit Fortsetzen nach Abbruch und prüft die Prüfsumme. Falsche Dateien werden gelöscht."""
     target.parent.mkdir(parents=True, exist_ok=True)

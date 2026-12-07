@@ -238,3 +238,18 @@ def test_answer_stops_at_the_first_repeated_line():
         assert hits == [("Tim Müller", "PERSON"), ("Koblenz", "ORT"), ("Klinik für Nephrologie", "ORGANISATION")]
     finally:
         srv.shutdown()
+
+
+def test_an_installed_model_is_used_when_the_chosen_one_is_missing(monkeypatch):
+    """Vater lud ein Modell herunter, eingestellt blieb ein anderes: Tacita arbeitete dann ohne Sprachmodell."""
+    from tacita import llm_runtime as rt
+    have = {"qwen3-4b", "gemma4-26b"}
+    monkeypatch.setattr(rt, "installiert", lambda m: m in have)
+    assert rt.nutzbar("gemma4-26b") == "gemma4-26b"
+    assert rt.nutzbar("gemma4-12b") == "qwen3-4b", "nächstkleineres heruntergeladenes Modell"
+    assert rt.nutzbar("gemma4-31b") == "gemma4-26b"
+    have.clear()
+    have.add("gemma4-26b")
+    assert rt.nutzbar("qwen3-4b") == "gemma4-26b", "sonst das einzige vorhandene"
+    have.clear()
+    assert rt.nutzbar("qwen3-4b") is None

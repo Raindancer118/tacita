@@ -482,7 +482,9 @@ def _model_key(s: Settings, kind: str) -> str:
         name = f"{s.opt('ki_zweitmodell')}-{s.opt('datumsangaben')}-{DEID_MIN}"
     else:
         llm = s.opt("sprachmodell") or {}
-        name = (f"tacita-{llm.get('stufe')}" if llm.get("quelle", "tacita") == "tacita"
+        from .llm_runtime import nutzbar
+        stufe = nutzbar(llm.get("stufe") or "qwen3-4b") or llm.get("stufe")
+        name = (f"tacita-{stufe}" if llm.get("quelle", "tacita") == "tacita"
                 else f"{llm.get('modell')}-{llm.get('adresse')}")
     return hashlib.sha256(f"{name}-{ANALYSE_VERSION}".encode()).hexdigest()[:12]
 
@@ -1056,9 +1058,9 @@ def _load_model(s: Settings, kind: str, stack: contextlib.ExitStack | None = Non
     if cfg.get("quelle", "tacita") == "tacita":
         from . import llm_runtime
         from .ner import NerUnavailable
-        stufe = cfg.get("stufe") or "qwen3-4b"
-        if not llm_runtime.installiert(stufe):
-            raise NerUnavailable(f"Sprachmodell {stufe} ist nicht installiert (Einstellungen, Sprachmodell)")
+        stufe = llm_runtime.nutzbar(cfg.get("stufe") or "qwen3-4b")
+        if stufe is None:
+            raise NerUnavailable("Kein Sprachmodell heruntergeladen (Einstellungen, Sprachmodell)")
         server = llm_runtime.Server(stufe)
         if stack is None:
             return server.__enter__()
@@ -1084,7 +1086,7 @@ def llm_problem(s: Settings) -> str | None:
     if cfg.get("quelle", "tacita") == "tacita":
         from . import llm_runtime
         stufe = cfg.get("stufe") or "qwen3-4b"
-        if llm_runtime.installiert(stufe):
+        if llm_runtime.nutzbar(stufe):
             return None
         name = next((m["name"] for m in llm_runtime.MODELLE if m["id"] == stufe), stufe)
         return f"Ohne Sprachmodell geschwärzt: {name} ist nicht heruntergeladen (Einstellungen, Sprachmodell)"

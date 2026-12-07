@@ -1996,20 +1996,25 @@ impl TacitaApp {
     }
 
     fn llm_ladder(&mut self, ui: &mut Ui, p: &Palette, hw: &serde_json::Map<String, serde_json::Value>) {
+        let current = self.option_str("sprachmodell.stufe");
+        // Das eingestellte Modell steht immer in der Liste, auch wenn es eigentlich nicht passt. Sonst zeigte der
+        // Regler ein anderes Modell, als die Engine benutzt, und der Download lud das falsche.
         let steps: Vec<serde_json::Value> = hw.get("sprachstufen").and_then(|v| v.as_array()).cloned()
-            .unwrap_or_default().into_iter().filter(|s| s["passt"] == json!(true)).collect();
+            .unwrap_or_default().into_iter()
+            .filter(|s| s["passt"] == json!(true) || s["id"] == current.as_str() || s["installiert"] == json!(true))
+            .collect();
         let recommended = hw.get("sprach_empfehlung").and_then(|v| v.as_str()).unwrap_or("").to_string();
         if steps.is_empty() {
             setting_row(ui, p, "Modell", "Für ein eingebautes Sprachmodell fehlt auf diesem Rechner der Speicher", |_| {});
             return;
         }
-        let current = self.option_str("sprachmodell.stufe");
         let mut idx = steps.iter().position(|s| s["id"] == current.as_str()).unwrap_or(0);
         let step = steps[idx].clone();
         let id = step["id"].as_str().unwrap_or("").to_string();
         let tempo = step["tempo"].as_str().unwrap_or("");
-        let mut desc = format!("{} · {} GB · läuft hier {}", step["name"].as_str().unwrap_or(""),
-                               de_num(step["gb"].as_f64().unwrap_or(0.0)), tempo);
+        let speed = if tempo.is_empty() { "zu groß für diesen Rechner".to_string() } else { format!("läuft hier {tempo}") };
+        let mut desc = format!("{} · {} GB · {speed}", step["name"].as_str().unwrap_or(""),
+                               de_num(step["gb"].as_f64().unwrap_or(0.0)));
         if id == recommended {
             desc.push_str(" · empfohlen für diesen Rechner");
         }

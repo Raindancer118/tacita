@@ -367,3 +367,12 @@ def test_state_names_the_size_of_missing_ki_models(workspace):
         assert st["ki_missing_mb"] == sum(_size_mb(m) for m in st["ki_missing"])
     finally:
         e.close()
+
+
+def test_a_finished_download_selects_and_switches_on_that_model(workspace):
+    from tacita.config import load_settings, set_option
+    from tacita.engine import after_llm_install
+    set_option(workspace, "sprachmodell.stufe", "gemma4-e4b")
+    after_llm_install(workspace, "qwen3-4b")
+    cfg = load_settings(workspace).opt("sprachmodell")
+    assert cfg["stufe"] == "qwen3-4b" and cfg["aktiv"] is True and cfg["quelle"] == "tacita"
