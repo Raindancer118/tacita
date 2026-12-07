@@ -110,6 +110,7 @@ def load_pages(settings: Settings, sha: str) -> list[PageData]:
 
 
 MARKEN_VERSION = 1  # erhöhen, wenn sich ink_marks ändert
+RENDER_VERSION = 1  # erhöhen, wenn sich das Schwärzen ändert: alle Ergebnisse werden dann neu erzeugt
 
 
 def marks_for(s: Settings, sha: str, path: Path, pages: list[PageData]) -> dict[int, list[list[float]]]:
@@ -817,7 +818,7 @@ def _doc_job(s: Settings, rel: str, sha: str, out_rel: str, raw: list[list], lab
 
 
 def _fingerprint(s: Settings, job: dict) -> str:
-    return hashlib.sha256(json.dumps([job, _render_options(s), ANALYSE_VERSION], ensure_ascii=False,
+    return hashlib.sha256(json.dumps([job, _render_options(s), ANALYSE_VERSION, RENDER_VERSION], ensure_ascii=False,
                                      sort_keys=True).encode()).hexdigest()
 
 

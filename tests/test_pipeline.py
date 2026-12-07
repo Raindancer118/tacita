@@ -948,3 +948,13 @@ def test_a_file_changed_during_the_run_is_not_redacted_with_old_boxes(workspace:
     r = _render_doc({"rel": "a.pdf", "out_rel": "a", "sha": sha, "findings": [], "labels": []})
     assert r["status"] == "FEHLER" and "geändert" in r["reasons"][0]
     assert not (workspace / "Ausgang" / "a.pdf").exists()
+
+
+def test_a_better_redaction_logic_redoes_old_results(workspace: Path, monkeypatch):
+    """Ändert ein Update das Schwärzen, dürfen alte Ergebnisse nicht unverändert liegen bleiben."""
+    from tacita import pipeline
+    make_digital(workspace / "Eingang" / "a.pdf", ARZTBRIEF)
+    run(workspace)
+    assert run(workspace).rendered == 0
+    monkeypatch.setattr(pipeline, "RENDER_VERSION", pipeline.RENDER_VERSION + 1)
+    assert run(workspace).rendered == 1
