@@ -23,6 +23,8 @@ def loads(workspace, monkeypatch):
     monkeypatch.setattr(deid_model, "deid_findings", lambda *a, **k: [])
     pipeline.vergessen()
     yield calls
+    # Vorlade-Fäden der Engine laufen sonst nach dem Test weiter und laden das echte Modell
+    _until(lambda: not any(t.name == "vorwaermen" for t in threading.enumerate()))
     pipeline.vergessen()
 
 
@@ -145,9 +147,35 @@ def test_a_dead_worker_does_not_break_the_next_run(workspace, warm_pool):
     make_digital(workspace / "Eingang" / "a.pdf", ARZTBRIEF)
     make_digital(workspace / "Eingang" / "b.pdf", RECHNUNG)
     run(workspace)
-    for proc in list(pipeline._POOL.ex._processes.values()):
+    procs = list(pipeline._POOL.ex._processes.values())
+    for proc in procs:
         proc.kill()
+    for proc in procs:
+        proc.join(10)  # tot, aber der Pool hat es womöglich noch nicht bemerkt: so eilig wie ein Klick danach
     make_digital(workspace / "Eingang" / "c.pdf", ARZTBRIEF.replace("Behrendt", "Albers"))
     result = run(workspace)
     assert all(d.status != "FEHLER" for d in result.documents), [(d.relpath, d.reasons) for d in result.documents]
     assert len(result.documents) == 3
+
+
+def test_a_replaced_model_still_waiting_is_not_loaded(workspace, monkeypatch, loads):
+    """Schnell zweimal umgeschaltet: das erste Modell lädt nicht mehr umsonst."""
+    gate = threading.Event()
+    seen = []
+
+    def slow(s, kind, stack=None):
+        seen.append((kind, s.opt("ki_modell")))
+        gate.wait(5)
+        return object()
+    monkeypatch.setattr(pipeline, "_load_model", slow)
+    set_option(workspace, "ki_zweitmodell", "")
+    pipeline.vorladen(load_settings(workspace))  # lädt (wartet am Tor)
+    _until(lambda: len(seen) == 1)
+    set_option(workspace, "ki_modell", "a/eins")
+    pipeline.vorladen(load_settings(workspace))  # wartet in der Schlange
+    set_option(workspace, "ki_modell", "b/zwei")
+    pipeline.vorladen(load_settings(workspace))
+    gate.set()
+    _until(lambda: len(seen) >= 2)
+    time.sleep(0.3)
+    assert [m for _k, m in seen[1:]] == ["b/zwei"], seen

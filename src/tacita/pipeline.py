@@ -571,12 +571,14 @@ def vorladen(s: Settings) -> None:
                              ("deid", bool(s.opt("ki_erkennung")) and bool(s.opt("ki_zweitmodell")))) if on]
     with _VORAB_LOCK:
         for kind in set(_VORAB) - set(kinds):
-            del _VORAB[kind]
+            _VORAB.pop(kind)[1].cancel()  # noch in der Schlange: lädt dann gar nicht erst
         for kind in kinds:
             key = _vorab_schluessel(s, kind)
             held = _VORAB.get(kind)
             if held and held[0] == key and not (held[1].done() and held[1].exception() is not None):
                 continue
+            if held:
+                held[1].cancel()
             if _LADER is None:
                 # ein Faden, nacheinander: zwei Fäden, die gleichzeitig transformers importieren, sehen halbfertige
                 # Module. Daemon, damit ein Laden beim Beenden der App nicht wartet.
@@ -633,7 +635,12 @@ class _Pool:
 
     @property
     def kaputt(self) -> bool:
-        return self.ex is not None and bool(getattr(self.ex, "_broken", False))
+        # _broken setzt Python erst, wenn sein Verwaltungsfaden den toten Prozess bemerkt hat: zu spät für einen
+        # Lauf, der gleich danach startet. Deshalb auch selbst nachsehen, ob alle Worker noch leben.
+        if self.ex is None:
+            return False
+        procs = list((getattr(self.ex, "_processes", None) or {}).values())
+        return bool(getattr(self.ex, "_broken", False)) or any(not p.is_alive() for p in procs)
 
     def _executor(self) -> ProcessPoolExecutor:
         if self.ex is None:
