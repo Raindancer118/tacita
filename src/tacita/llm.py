@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import re
+import urllib.error
 import urllib.request
 from urllib.parse import urlparse
 
@@ -44,6 +45,18 @@ def check_endpoint(url: str):
     host = urlparse(url).hostname or ""
     if not is_local(host):
         raise LlmError(f"Sprachmodell-Adresse {url} ist nicht lokal. Erlaubt sind nur dieser Rechner und das Heimnetz.")
+
+
+def reachable(url: str, timeout: float = 5) -> bool:
+    """Antwortet dort überhaupt ein Server? Jede HTTP-Antwort zählt, auch 404."""
+    try:
+        check_endpoint(url)
+        with urllib.request.urlopen(url.rstrip("/") + "/v1/models", timeout=timeout):
+            return True
+    except urllib.error.HTTPError:
+        return True
+    except (OSError, LlmError, ValueError):
+        return False
 
 
 def ask(url: str, model: str, text: str, timeout: float = 300) -> list[tuple[str, str]]:

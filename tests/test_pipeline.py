@@ -319,6 +319,7 @@ def _fake_kinds(monkeypatch, seconds, fail=None):
         extra["a.pdf"].append(kind)
         log.append((kind, "ende", _t.monotonic()))
     monkeypatch.setattr(pipeline, "_run_kind", fake)
+    monkeypatch.setattr(pipeline, "llm_problem", lambda _s: None)  # als wäre das Sprachmodell installiert
     return log
 
 
@@ -852,3 +853,25 @@ def test_models_are_preloaded_one_after_another(workspace, monkeypatch):
     monkeypatch.setattr(deid_model, "deid_findings", lambda *a, **k: [])
     run(workspace)
     assert overlap and max(overlap) == 1, overlap
+
+
+@pytest.mark.parametrize("quelle", ["tacita", "extern"])
+def test_missing_language_model_skips_it_instead_of_failing_the_run(workspace, monkeypatch, quelle):
+    """Sprachmodell eingeschaltet, aber nicht heruntergeladen (oder eigener Server aus): der Lauf brach ab, und
+    damit auch »Speichern und neu schwärzen« im Editor. Jetzt läuft er ohne Sprachmodell und sagt das."""
+    from tacita import llm, llm_runtime
+    from tacita.config import set_option
+
+    make_digital(workspace / "Eingang" / "brief.pdf", ARZTBRIEF)
+    set_option(workspace, "sprachmodell.aktiv", True)
+    set_option(workspace, "sprachmodell.quelle", quelle)
+    set_option(workspace, "sprachmodell.stufe", "gemma4-e4b")
+    set_option(workspace, "sprachmodell.adresse", "http://127.0.0.1:9")
+    monkeypatch.setattr(llm_runtime, "installiert", lambda _m: False)
+    events = []
+    result = run(workspace, on_event=events.append)
+    assert [d.status for d in result.documents] == ["OK"]
+    done = next(e for e in events if e["event"] == "done")
+    assert any("Sprachmodell" in h for h in done["summary"]["hinweise"]), done
+    assert_clean((workspace / "Ausgang" / f"{result.documents[0].out_relpath}.txt").read_text(encoding="utf-8"),
+                 "txt")

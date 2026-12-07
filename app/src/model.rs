@@ -129,6 +129,9 @@ pub struct Summary {
     pub fehler: usize,
     #[serde(default)]
     pub fragen: usize,
+    /// Was im Lauf fehlte, etwa ein nicht heruntergeladenes Sprachmodell
+    #[serde(default)]
+    pub hinweise: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -668,6 +671,9 @@ mod tests {
         assert!(matches!(ev(r#"{"event":"hardware","recommended":"sparsam","profiles":[]}"#),
                          Event::Hardware(ref m) if m["recommended"] == "sparsam"));
         assert!(matches!(ev(r#"{"event":"download","model":"a/b","status":"läuft"}"#), Event::Download { .. }));
+        let d = ev(r#"{"event":"done","summary":{"ok":1,"pruefen":0,"fehler":0,"neu":1,"fragen":0,
+                       "hinweise":["Ohne Sprachmodell geschwärzt: Gemma 4 E4B ist nicht heruntergeladen"]}}"#);
+        assert!(matches!(d, Event::Done { ref summary } if summary.hinweise.len() == 1));
         let s = ev(r#"{"event":"state","workspace":"/w","running":false,"inbox":3,"persons":[],
                        "terms":[{"text":"Dr. Wenzel","category":"PERSON"}],"exceptions":["Weserland"],
                        "suggestions":[],"questions":[{"text":"Rastede","category":"ORT","docs":4,
@@ -745,7 +751,7 @@ mod tests {
         m.apply(Event::Progress { phase: "lesen".into(), done: 600, total: 6000, doc: "a.pdf".into() }, 60.0);
         assert!(m.running);
         assert_eq!(m.eta_seconds(60.0).map(|s| s.round()), Some(540.0));
-        m.apply(Event::Done { summary: Summary { ok: 5, pruefen: 1, fehler: 0, fragen: 2 } }, 70.0);
+        m.apply(Event::Done { summary: Summary { ok: 5, pruefen: 1, fehler: 0, fragen: 2, hinweise: vec![] } }, 70.0);
         assert!(!m.running && m.summary.is_some());
     }
 

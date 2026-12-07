@@ -991,6 +991,9 @@ impl TacitaApp {
         if self.model.stopped {
             ui.label(RichText::new("Angehalten. Ein neuer Start macht dort weiter.").color(p.text3));
         }
+        for h in &s.hinweise {
+            ui.label(RichText::new(h).font(sans(14.0)).color(p.text3));
+        }
         ui.add_space(16.0);
         ui.horizontal(|ui| {
             if fragen > 0 && primary(ui, p, "Rückfragen beantworten").clicked() {

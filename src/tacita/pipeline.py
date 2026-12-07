@@ -641,7 +641,8 @@ def _run(ws: Path, progress, emit, cancel) -> RunResult:
     if streams:
         extra = _finish_streams(streams, check)
     done_kinds = tuple(lane["kind"] for lane in streams[1]) if streams else ()
-    for rel, found in _run_models(s, analysed, base_terms, say, emit, check, skip=done_kinds).items():
+    notes: list[str] = []
+    for rel, found in _run_models(s, analysed, base_terms, say, emit, check, skip=done_kinds, notes=notes).items():
         extra[rel] += found
 
     # 3. Lernen
@@ -750,7 +751,7 @@ def _run(ws: Path, progress, emit, cancel) -> RunResult:
     write_suggestions(s, suggestions)
     summary = {"ok": sum(d.status == "OK" for d in docs), "pruefen": sum(d.status == "PRÜFEN" for d in docs),
                "fehler": sum(d.status == "FEHLER" for d in docs), "neu": len(jobs),
-               "fragen": sum(1 for g in suggestions if g.status == "vorschlag")}
+               "fragen": sum(1 for g in suggestions if g.status == "vorschlag"), "hinweise": notes}
     say(f"Fertig: {summary['ok']} OK, {summary['pruefen']} prüfen, {summary['fehler']} Fehler. "
         f"Bericht: {ws / 'bericht.html'}")
     emit({"event": "done", "summary": summary})
@@ -869,13 +870,20 @@ def _finish_streams(streams, check) -> dict[str, list[Finding]]:
 
 
 def _run_models(s: Settings, analysed: list[dict], base_terms: list[Term], say, emit=lambda _e: None,
-                check=lambda: None, skip: tuple[str, ...] = ()) -> dict[str, list[Finding]]:
-    """KI und Sprachmodell laufen im Hauptprozess (ein Modell im Speicher), Ergebnisse werden zwischengespeichert."""
+                check=lambda: None, skip: tuple[str, ...] = (),
+                notes: list[str] | None = None) -> dict[str, list[Finding]]:
+    """KI und Sprachmodell laufen im Hauptprozess (ein Modell im Speicher), Ergebnisse werden zwischengespeichert.
+    Ist das Sprachmodell nicht nutzbar, läuft der Rest ohne es, der Grund landet in notes."""
     extra: dict[str, list[Finding]] = defaultdict(list)
     llm_cfg = s.opt("sprachmodell") or {}
     kinds = [k for k, on in (("ki", bool(s.opt("ki_erkennung"))),
                              ("deid", bool(s.opt("ki_erkennung")) and bool(s.opt("ki_zweitmodell"))),
                              ("sprachmodell", bool(llm_cfg.get("aktiv")))) if on and k not in skip]
+    if "sprachmodell" in kinds and analysed and (problem := llm_problem(s)):
+        kinds.remove("sprachmodell")
+        say(problem)
+        if notes is not None:
+            notes.append(problem)
     # Das Sprachmodell rechnet auf der GPU, KI- und Klinik-Modell auf der CPU: beide gleichzeitig, dann zählt die
     # langsamere Seite statt der Summe. Jeder Faden schreibt in eigene Ergebnisse, gemischt wird am Ende.
     side = None
@@ -1037,12 +1045,26 @@ def _snippet(words, idx) -> str:
     return ("… " if a else "") + " ".join(parts) + (" …" if b < len(words) else "")
 
 
-def llm_available(s: Settings) -> bool:
+def llm_problem(s: Settings) -> str | None:
+    """Warum das Sprachmodell gerade nicht nutzbar ist, oder None. Ein fehlendes Sprachmodell darf den Lauf nicht
+    abbrechen: es ist eine zusätzliche Meinung, und der Editor startet für jedes Speichern einen Lauf."""
     cfg = s.opt("sprachmodell") or {}
     if cfg.get("quelle", "tacita") == "tacita":
         from . import llm_runtime
-        return llm_runtime.installiert(cfg.get("stufe") or "qwen3-4b")
-    return bool(cfg.get("aktiv"))  # fremder Server: nur, wenn ausdrücklich eingeschaltet
+        stufe = cfg.get("stufe") or "qwen3-4b"
+        if llm_runtime.installiert(stufe):
+            return None
+        name = next((m["name"] for m in llm_runtime.MODELLE if m["id"] == stufe), stufe)
+        return f"Ohne Sprachmodell geschwärzt: {name} ist nicht heruntergeladen (Einstellungen, Sprachmodell)"
+    if not cfg.get("aktiv"):
+        return "Sprachmodell ist ausgeschaltet"  # fremder Server: nur, wenn ausdrücklich eingeschaltet
+    from .llm import reachable
+    url = cfg.get("adresse", "http://127.0.0.1:11434")
+    return None if reachable(url) else f"Ohne Sprachmodell geschwärzt: unter {url} antwortet kein Server"
+
+
+def llm_available(s: Settings) -> bool:
+    return llm_problem(s) is None
 
 
 def _review(s: Settings, by_rel: dict, findings: dict[str, list[list]], suggestions: list[Suggestion], emit,
