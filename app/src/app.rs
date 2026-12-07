@@ -154,6 +154,8 @@ pub struct TacitaApp {
     import_job: Option<std::sync::Arc<std::sync::Mutex<Option<crate::einlegen::Imported>>>>,
     /// Kurze Meldung unten, mit Zeitpunkt (unendlich: bleibt, bis sie ersetzt wird)
     toast: Option<(String, f64)>,
+    /// Zuletzt im Explorer geöffneter Ordner (in Tests wird nichts wirklich geöffnet)
+    pub opened: Option<PathBuf>,
 }
 
 impl TacitaApp {
@@ -232,6 +234,7 @@ impl TacitaApp {
             sync_ok: None,
             import_job: None,
             toast: None,
+            opened: None,
             fehler: Default::default(),
             fehler_ids: Default::default(),
             last_fraw_flush: f64::NEG_INFINITY,
@@ -598,6 +601,20 @@ impl TacitaApp {
             child.add_space(8.0);
             self.turbo_toggle(&mut child, p);
         }
+        child.add_space(8.0);
+        if editor_ui::text_icon_button(&mut child, p, egui::include_image!("../assets/icons/folder-open.svg"),
+                                       "Eingang öffnen", "Den Ordner öffnen, aus dem Tacita die Dokumente nimmt").clicked() {
+            self.open_inbox();
+        }
+    }
+
+    fn open_inbox(&mut self) {
+        let eingang = self.workspace.join("Eingang");
+        let _ = std::fs::create_dir_all(&eingang);
+        if self.persist {
+            let _ = open::that(&eingang);
+        }
+        self.opened = Some(eingang);
     }
 
     /// Turbo: alle Kerne, nur ein KI-Modell, Sprachmodell nur zum Gegenlesen. Überlagert die Einstellungen nur.

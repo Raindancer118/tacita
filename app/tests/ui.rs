@@ -966,3 +966,17 @@ fn dropping_files_on_the_window_puts_them_into_the_inbox() {
     assert!(root.join("Tacita/Eingang/Arztbrief.pdf").exists());
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn the_inbox_folder_opens_from_every_page() {
+    let root = scratch("oeffnen");
+    let mut a = TacitaApp::detached(root.join("Tacita"), false);
+    a.page = Page::Begriffe;
+    let mut h = harness(a);
+    h.get_by_label("Eingang öffnen").click();
+    h.run_steps(2);
+    let eingang = root.join("Tacita/Eingang");
+    assert!(eingang.is_dir(), "fehlt der Ordner, wird er angelegt");
+    assert_eq!(h.state().opened.as_deref(), Some(eingang.as_path()));
+    std::fs::remove_dir_all(&root).unwrap();
+}

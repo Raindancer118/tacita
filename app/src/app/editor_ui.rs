@@ -969,7 +969,7 @@ fn icon_button(ui: &mut Ui, p: &Palette, icon: egui::ImageSource<'static>, tip: 
 }
 
 /// Icon mit Beschriftung, für Befehle, deren Icon allein nicht eindeutig ist
-fn text_icon_button(ui: &mut Ui, p: &Palette, icon: egui::ImageSource<'static>, label: &str, tip: &str) -> egui::Response {
+pub(super) fn text_icon_button(ui: &mut Ui, p: &Palette, icon: egui::ImageSource<'static>, label: &str, tip: &str) -> egui::Response {
     text_toggle(ui, p, icon, label, tip, false)
 }
 
