@@ -394,3 +394,28 @@ def test_a_draft_the_server_rejects_is_dropped(tmp_path, monkeypatch):
         assert url.startswith("http://127.0.0.1:")
     lines = log.read_text().splitlines()
     assert "-md" in lines[0] and "-md" not in lines[-1]
+
+
+def test_a_finished_part_file_is_taken_instead_of_asking_again(tmp_path, monkeypatch):
+    """Abbruch nach dem letzten Byte, vor dem Umbenennen: der nächste Versuch fragte ab Dateiende und bekam 416."""
+    import hashlib
+    import urllib.error
+    data = b"llama" * 1000
+    sha = hashlib.sha256(data).hexdigest()
+    target = tmp_path / "laufzeit.tar.gz"
+    (tmp_path / "laufzeit.tar.gz.teil").write_bytes(data)
+
+    def kein_netz(req, timeout=60):
+        raise AssertionError("vollständige Datei braucht kein Netz")
+    monkeypatch.setattr(rt.urllib.request, "urlopen", kein_netz)
+    rt.download("https://x/laufzeit.tar.gz", target, sha, len(data), lambda d, t: None)
+    assert target.read_bytes() == data
+
+    # Größe unbekannt oder anders angegeben: der Server sagt 416, dann zählt die Prüfsumme
+    (tmp_path / "b.teil").write_bytes(data)
+
+    def antwort_416(req, timeout=60):
+        raise urllib.error.HTTPError(req.full_url, 416, "Range Not Satisfiable", {}, None)
+    monkeypatch.setattr(rt.urllib.request, "urlopen", antwort_416)
+    rt.download("https://x/b", tmp_path / "b", sha, len(data) + 1, lambda d, t: None)
+    assert (tmp_path / "b").read_bytes() == data

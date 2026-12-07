@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tarfile
 import time
+import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -440,15 +441,17 @@ def nutzbar(stufe: str) -> str | None:
     return smaller[-1] if smaller else have[0]
 
 
-def download(url: str, target: Path, sha256: str, size: int, progress) -> None:
-    """Lädt mit Fortsetzen nach Abbruch und prüft die Prüfsumme. Falsche Dateien werden gelöscht."""
-    target.parent.mkdir(parents=True, exist_ok=True)
-    part = target.with_name(target.name + ".teil")
-    have = part.stat().st_size if part.exists() else 0
+def _laden(url: str, part: Path, have: int, size: int, progress) -> None:
     req = urllib.request.Request(url, headers={"User-Agent": "Tacita"})
     if have and url.startswith("http"):
         req.add_header("Range", f"bytes={have}-")
-    with urllib.request.urlopen(req, timeout=60) as resp:
+    try:
+        resp = urllib.request.urlopen(req, timeout=60)
+    except urllib.error.HTTPError as e:
+        if e.code == 416 and have:  # nichts mehr zu holen, die Prüfsumme entscheidet
+            return
+        raise
+    with resp:
         if have and getattr(resp, "status", 200) != 206:
             have = 0  # Server kann nicht fortsetzen
         with part.open("ab" if have else "wb") as f:
@@ -457,6 +460,15 @@ def download(url: str, target: Path, sha256: str, size: int, progress) -> None:
                 f.write(chunk)
                 done += len(chunk)
                 progress(done, size)
+
+
+def download(url: str, target: Path, sha256: str, size: int, progress) -> None:
+    """Lädt mit Fortsetzen nach Abbruch und prüft die Prüfsumme. Falsche Dateien werden gelöscht."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    part = target.with_name(target.name + ".teil")
+    have = part.stat().st_size if part.exists() else 0
+    if have != size:  # schon ganz da (Abbruch vor dem Umbenennen): nur noch prüfen
+        _laden(url, part, have, size, progress)
     h = hashlib.sha256()
     with part.open("rb") as f:
         while chunk := f.read(1 << 22):
