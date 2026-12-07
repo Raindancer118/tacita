@@ -745,7 +745,8 @@ def _run(ws: Path, progress, emit, cancel) -> RunResult:
     current_outputs = {r.out_relpath for r in results.values()} | {j["out_rel"] for j in jobs}
     for prev_rel, prev in status.items():
         old = prev.get("result", {}).get("out_relpath")
-        if old and old not in current_outputs:
+        # Nur umbenannte Ergebnisse ersetzen. Ist das Original weg, bleibt das Ergebnis: Es ist oft das Einzige, was übrig ist.
+        if old and old not in current_outputs and prev_rel in by_rel:
             for ext in (".pdf", ".txt"):
                 (s.ausgang / f"{old}{ext}").unlink(missing_ok=True)
     fps = {j["rel"]: j["fp"] for j in jobs}

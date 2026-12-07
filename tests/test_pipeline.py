@@ -910,3 +910,24 @@ def test_downloaded_model_is_used_even_if_another_one_is_chosen(workspace, monke
     with pytest.raises(RuntimeError):
         pipeline._load_model(s, "sprachmodell")
     assert started == ["qwen3-4b"]
+
+
+def test_results_stay_when_the_original_leaves_the_inbox(workspace: Path):
+    """Wer erledigte Originale wegräumt, behält die geschwärzten Ergebnisse."""
+    a = make_digital(workspace / "Eingang" / "a.pdf", ARZTBRIEF)
+    make_digital(workspace / "Eingang" / "b.pdf", RECHNUNG)
+    run(workspace)
+    a.unlink()
+    run(workspace)
+    assert (workspace / "Ausgang" / "a.pdf").exists() and (workspace / "Ausgang" / "a.txt").exists()
+
+
+def test_a_renamed_result_replaces_the_old_one(workspace: Path):
+    """Neuer Begriff im Dateinamen: das alte Ergebnis mit dem Namen darin verschwindet."""
+    make_digital(workspace / "Eingang" / "Befund_Zebrastreifen.pdf", ARZTBRIEF)
+    run(workspace)
+    assert (workspace / "Ausgang" / "Befund_Zebrastreifen.pdf").exists()
+    with (workspace / "begriffe.txt").open("a", encoding="utf-8") as f:
+        f.write("\nZebrastreifen\n")
+    run(workspace)
+    assert not any("Zebrastreifen" in p.name for p in (workspace / "Ausgang").rglob("*"))
