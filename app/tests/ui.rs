@@ -886,3 +886,83 @@ fn a_workspace_in_onedrive_gets_a_warning_until_it_is_acknowledged() {
     h.run_steps(3);
     h.get_by_label_contains("liegt in OneDrive");
 }
+
+fn scratch(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("tacita-einlegen-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+#[test]
+fn dropped_files_are_copied_into_the_inbox() {
+    use tacita_app::einlegen::import;
+    let root = scratch("kopie");
+    let (src, eingang) = (root.join("Downloads"), root.join("Tacita/Eingang"));
+    std::fs::create_dir_all(src.join("Akte Mai/Labor")).unwrap();
+    std::fs::write(src.join("Brief.pdf"), b"%PDF-1 eins").unwrap();
+    std::fs::write(src.join("Notiz.xyz"), b"x").unwrap();
+    std::fs::write(src.join("Akte Mai/Befund.PDF"), b"%PDF-1 zwei").unwrap();
+    std::fs::write(src.join("Akte Mai/Labor/Werte.png"), b"png").unwrap();
+    std::fs::write(src.join("Akte Mai/.DS_Store"), b"").unwrap();
+    let formats: Vec<String> = [".pdf", ".png"].iter().map(|s| s.to_string()).collect();
+    let r = import(&eingang, &[src.join("Brief.pdf"), src.join("Notiz.xyz"), src.join("Akte Mai")], &formats);
+    assert_eq!(r.copied, 3, "{r:?}");
+    assert_eq!(r.skipped, vec!["Notiz.xyz".to_string()]);
+    assert!(eingang.join("Brief.pdf").exists() && eingang.join("Akte Mai/Labor/Werte.png").exists());
+    assert!(eingang.join("Akte Mai/Befund.PDF").exists() && !eingang.join("Akte Mai/.DS_Store").exists());
+    assert!(src.join("Brief.pdf").exists(), "Originale bleiben, wo sie sind");
+    // dieselbe Datei noch einmal: kein Doppel; gleicher Name, anderer Inhalt: eigener Name
+    let r = import(&eingang, &[src.join("Brief.pdf")], &formats);
+    assert_eq!((r.copied, r.already), (0, 1));
+    std::fs::write(src.join("Brief.pdf"), b"%PDF-1 anders").unwrap();
+    let r = import(&eingang, &[src.join("Brief.pdf")], &formats);
+    assert_eq!(r.copied, 1);
+    assert_eq!(std::fs::read(eingang.join("Brief (2).pdf")).unwrap(), b"%PDF-1 anders");
+    let leftovers: Vec<_> = std::fs::read_dir(&eingang).unwrap().flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".part")).collect();
+    assert!(leftovers.is_empty(), "keine halben Kopien");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[derive(Debug)]
+struct Dropped(PathBuf);
+
+impl egui::DroppedFile for Dropped {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
+#[test]
+fn dropping_files_on_the_window_puts_them_into_the_inbox() {
+    let root = scratch("fenster");
+    std::fs::write(root.join("Arztbrief.pdf"), b"%PDF-1").unwrap();
+    std::fs::write(root.join("Foto.heif-unbekannt"), b"x").unwrap();
+    let mut a = TacitaApp::detached(root.join("Tacita"), false);
+    a.feed(ev(r#"{"event":"ready","version":"0.1.0","formats":[".pdf",".png"]}"#), 0.0);
+    let mut h = harness(a);
+    h.input_mut().hovered_files.push(egui::HoveredFile { path: Some(root.join("Arztbrief.pdf")), mime: String::new() });
+    h.run_steps(2);
+    h.get_by_label_contains("in den Eingang zu legen");
+    save(&mut h, "ablegen");
+    h.input_mut().hovered_files.clear();
+    for f in ["Arztbrief.pdf", "Foto.heif-unbekannt"] {
+        h.input_mut().dropped_files.push(std::sync::Arc::new(Dropped(root.join(f))));
+    }
+    for _ in 0..40 {
+        h.run_steps(1);
+        if h.query_by_label_contains("im Eingang").is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    h.get_by_label_contains("1 Datei liegt jetzt im Eingang");
+    h.get_by_label_contains(".heif-unbekannt");
+    save(&mut h, "abgelegt");
+    assert!(root.join("Tacita/Eingang/Arztbrief.pdf").exists());
+    std::fs::remove_dir_all(&root).unwrap();
+}

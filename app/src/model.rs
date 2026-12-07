@@ -7,7 +7,12 @@ use serde::Deserialize;
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Event {
-    Ready { version: String },
+    Ready {
+        version: String,
+        /// Dateiendungen, die die Engine lesen kann (».pdf«)
+        #[serde(default)]
+        formats: Vec<String>,
+    },
     Phase { name: String, total: usize },
     Progress { phase: String, done: usize, total: usize, doc: String },
     Preview { doc: String, page: usize, pages: usize, image: String, boxes: Vec<(f32, f32, f32, f32, String)> },
@@ -271,6 +276,7 @@ pub fn reading_order(boxes: &mut [(f32, f32, f32, f32, String)]) {
 #[derive(Debug, Default)]
 pub struct Model {
     pub version: Option<String>,
+    pub formats: Vec<String>,
     pub state: StateEv,
     pub running: bool,
     pub phase: Option<String>,
@@ -323,7 +329,10 @@ impl Model {
 
     pub fn apply(&mut self, ev: Event, now: f64) {
         match ev {
-            Event::Ready { version } => self.version = Some(version),
+            Event::Ready { version, formats } => {
+                self.version = Some(version);
+                self.formats = formats;
+            }
             Event::Phase { name, total } => {
                 if parallel_phase(&name) {
                     // Läuft noch das Lesen, wenn die KI dazukommt, bekommt es eine eigene Zeile
@@ -659,7 +668,7 @@ mod tests {
     #[test]
     fn parses_engine_events() {
         assert_eq!(ev(r#"{"event":"ready","version":"0.1.0","workspace":"/x"}"#),
-                   Event::Ready { version: "0.1.0".into() });
+                   Event::Ready { version: "0.1.0".into(), formats: vec![] });
         let p = ev(r#"{"event":"preview","doc":"a.pdf","pages":1,"page":0,"image":"/p.png",
                        "boxes":[[0.1,0.2,0.3,0.4,"PATIENT"]]}"#);
         assert!(matches!(p, Event::Preview { ref boxes, .. } if boxes[0].4 == "PATIENT"));

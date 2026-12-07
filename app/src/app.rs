@@ -150,6 +150,10 @@ pub struct TacitaApp {
     fraw_input: String,
     fraw_invalid: bool,
     sync_ok: Option<PathBuf>,
+    /// Hineingezogene Dateien, die gerade kopiert werden
+    import_job: Option<std::sync::Arc<std::sync::Mutex<Option<crate::einlegen::Imported>>>>,
+    /// Kurze Meldung unten, mit Zeitpunkt (unendlich: bleibt, bis sie ersetzt wird)
+    toast: Option<(String, f64)>,
 }
 
 impl TacitaApp {
@@ -226,6 +230,8 @@ impl TacitaApp {
             fraw_input: fraw_standard(),
             fraw_invalid: false,
             sync_ok: None,
+            import_job: None,
+            toast: None,
             fehler: Default::default(),
             fehler_ids: Default::default(),
             last_fraw_flush: f64::NEG_INFINITY,
@@ -403,6 +409,93 @@ impl TacitaApp {
                     ui.add_space(32.0);
                 });
             });
+        self.drop_zone(&ctx, &p, now);
+    }
+
+    /// Dateien aus dem Explorer aufs Fenster ziehen: Hinweis beim Darüberhalten, Kopieren im Hintergrund,
+    /// danach eine kurze Meldung. Große Scans blockieren so nicht die Oberfläche.
+    fn drop_zone(&mut self, ctx: &egui::Context, p: &Palette, now: f64) {
+        let (hovering, dropped) = ctx.input(|i| {
+            (!i.raw.hovered_files.is_empty(),
+             i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect::<Vec<_>>())
+        });
+        if !dropped.is_empty() && self.import_job.is_none() {
+            let job = std::sync::Arc::new(std::sync::Mutex::new(None));
+            let (eingang, formats, out) = (self.workspace.join("Eingang"), self.model.formats.clone(), job.clone());
+            let repaint = ctx.clone();
+            std::thread::spawn(move || {
+                let r = crate::einlegen::import(&eingang, &dropped, &formats);
+                *out.lock().unwrap() = Some(r);
+                repaint.request_repaint();
+            });
+            self.import_job = Some(job);
+            self.toast = Some(("Wird in den Eingang gelegt".into(), f64::INFINITY));
+        }
+        if let Some(r) = self.import_job.as_ref().and_then(|j| j.lock().unwrap().take()) {
+            self.import_job = None;
+            self.toast = Some((crate::einlegen::summary(&r), now));
+        }
+        if hovering {
+            let screen = ctx.content_rect();
+            let n = ctx.input(|i| i.raw.hovered_files.len());
+            egui::Area::new(egui::Id::unique("ablegen")).order(egui::Order::Foreground).fixed_pos(screen.min)
+                .interactable(false).show(ctx, |ui| {
+                    let (r, _) = ui.allocate_exact_size(screen.size(), Sense::hover());
+                    ui.painter().rect_filled(r, CornerRadius::ZERO, p.bg.gamma_multiply(0.94));
+                    // Die Zone: ein Feld mit gestrichelter Kante in der Mitte, wie ein Ablagefach
+                    let zone = Rect::from_center_size(r.center(), vec2(r.width().min(560.0) - 64.0, 300.0));
+                    ui.painter().rect_filled(zone, CornerRadius::ZERO, p.surface);
+                    let corners = [zone.left_top(), zone.right_top(), zone.right_bottom(), zone.left_bottom(), zone.left_top()];
+                    for w in corners.windows(2) {
+                        ui.painter().extend(egui::Shape::dashed_line(&[w[0], w[1]], Stroke::new(2.0, p.live), 10.0, 6.0));
+                    }
+                    let icon = Rect::from_center_size(zone.center() - vec2(0.0, 52.0), vec2(56.0, 56.0));
+                    ui.put(icon, egui::Image::new(egui::include_image!("../assets/icons/file-down.svg")).tint(p.live)
+                        .fit_to_exact_size(icon.size()));
+                    let mut inner = ui.new_child(egui::UiBuilder::new()
+                        .max_rect(Rect::from_min_max(pos2(zone.left() + 24.0, icon.bottom() + 20.0), zone.right_bottom()))
+                        .layout(Layout::top_down(Align::Center)));
+                    let what = match n {
+                        0 | 1 => "Hier ablegen, um sie in den Eingang zu legen".to_string(),
+                        n => format!("{n} Dateien hier ablegen, um sie in den Eingang zu legen"),
+                    };
+                    inner.add(egui::Label::new(RichText::new(what).font(strong(20.0)).color(p.text1)).wrap());
+                    inner.add_space(8.0);
+                    inner.label(RichText::new("Die Originale bleiben, wo sie sind.").font(sans(15.0)).color(p.text2));
+                });
+            ctx.request_repaint();
+        }
+        let Some((text, since)) = self.toast.clone() else { return };
+        if now - since > 10.0 {
+            self.toast = None;
+            return;
+        }
+        let screen = ctx.content_rect();
+        egui::Area::new(egui::Id::unique("meldung")).order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_BOTTOM, vec2(126.0, -24.0)).show(ctx, |ui| {
+                Frame::NONE.fill(p.surface).stroke(Stroke::new(1.0, p.line_strong)).corner_radius(6)
+                    .inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
+                        let w = (screen.width() - 252.0 - 96.0).clamp(240.0, 640.0);
+                        ui.set_width(w);
+                        ui.horizontal(|ui| {
+                            if self.import_job.is_some() {
+                                ui.add(egui::Spinner::new().size(14.0).color(p.text3));
+                            }
+                            ui.vertical(|ui| {
+                                ui.set_max_width(w - 96.0);
+                                ui.add(egui::Label::new(RichText::new(&text).font(sans(14.0)).color(p.text1)).wrap());
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if self.import_job.is_none() && link(ui, p, "Schließen").clicked() {
+                                    self.toast = None;
+                                }
+                            });
+                        });
+                    });
+            });
+        if self.toast.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        }
     }
 
     // ------------------------------------------------------------------ Seitenleiste
@@ -895,7 +988,7 @@ impl TacitaApp {
         ui.label(RichText::new(
             "Unsichere Stellen werden vorsorglich geschwärzt und unter Rückfragen gesammelt.").font(sans(16.0)).color(p.text2));
         ui.add_space(8.0);
-        ui.label(RichText::new(format!("Dokumente liegen in {}", self.workspace.join("Eingang").display()))
+        ui.label(RichText::new(format!("Dateien hierher ziehen oder in {} legen", self.workspace.join("Eingang").display()))
             .font(sans(13.0)).color(p.text3));
     }
 
