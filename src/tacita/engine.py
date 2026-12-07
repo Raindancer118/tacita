@@ -436,7 +436,8 @@ def main(argv=None):
         init_workspace(ws)
     engine = Engine(ws, proto)
     threading.Thread(target=engine.watch_inbox, args=(engine.inbox_signature(),), daemon=True).start()
-    engine.emit({"event": "ready", "version": __version__, "workspace": str(ws)})
+    from .document import SUPPORTED
+    engine.emit({"event": "ready", "version": __version__, "workspace": str(ws), "formats": sorted(SUPPORTED)})
     for line in _stdin_lines():
         if not line.strip():
             continue

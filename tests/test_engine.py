@@ -376,3 +376,14 @@ def test_a_finished_download_selects_and_switches_on_that_model(workspace):
     after_llm_install(workspace, "qwen3-4b")
     cfg = load_settings(workspace).opt("sprachmodell")
     assert cfg["stufe"] == "qwen3-4b" and cfg["aktiv"] is True and cfg["quelle"] == "tacita"
+
+
+def test_engine_tells_the_app_which_files_it_can_read(workspace):
+    """Die App nimmt beim Hineinziehen nur, was die Engine auch lesen kann."""
+    from tacita.document import SUPPORTED
+    e = Engine(workspace)
+    try:
+        ev = e.until("ready")
+        assert sorted(ev["formats"]) == sorted(SUPPORTED) and ".pdf" in ev["formats"]
+    finally:
+        e.close()

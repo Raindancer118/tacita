@@ -983,3 +983,14 @@ def test_a_model_error_on_one_document_does_not_stop_the_run(workspace, monkeypa
     monkeypatch.setattr(ner, "ner_findings", lambda *a, **k: [])
     docs = {d.relpath: d for d in run(workspace).documents}
     assert docs["schlecht.pdf"].status == "OK", "beim nächsten Lauf wird es noch einmal versucht"
+
+
+def test_files_tacita_cannot_read_are_named_in_the_summary(workspace: Path):
+    """Bisher standen sie nur im Bericht. Wer nur die App ansieht, hält sie sonst für erledigt."""
+    make_digital(workspace / "Eingang" / "a.pdf", ARZTBRIEF)
+    (workspace / "Eingang" / "Brief.pages").write_bytes(b"PK")
+    (workspace / "Eingang" / "Notiz.xyz").write_bytes(b"x")
+    events = []
+    run(workspace, on_event=events.append)
+    hints = [e for e in events if e["event"] == "done"][0]["summary"]["hinweise"]
+    assert any("2 Dateien" in h and ".xyz" in h for h in hints), hints

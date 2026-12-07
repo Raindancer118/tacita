@@ -794,6 +794,8 @@ def _run(ws: Path, progress, emit, cancel) -> RunResult:
     taetigkeit.melde("Schreibt den Bericht")
     write_report(s, docs, skipped)
     write_suggestions(s, suggestions)
+    if skipped:
+        notes.append(_skipped_note(skipped))
     summary = {"ok": sum(d.status == "OK" for d in docs), "pruefen": sum(d.status == "PRÜFEN" for d in docs),
                "fehler": sum(d.status == "FEHLER" for d in docs), "neu": len(jobs),
                "fragen": sum(1 for g in suggestions if g.status == "vorschlag"), "hinweise": notes}
@@ -875,6 +877,12 @@ def apply_manual(ws: Path, rel: str, emit: Callable[[dict], None]) -> DocResult 
 
 
 _save_json = write_json
+
+
+def _skipped_note(skipped: list[str]) -> str:
+    kinds = ", ".join(sorted({Path(r).suffix.lower() or Path(r).name for r in skipped}))
+    n = len(skipped)
+    return f"{n} {'Datei' if n == 1 else 'Dateien'} übersprungen, Tacita kann sie nicht lesen ({kinds})"
 
 
 def _render_options(s: Settings) -> list:
