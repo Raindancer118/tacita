@@ -3,6 +3,11 @@
 Diese Datei zeigt die App nach einem Update an, und sie steht auf der Release-Seite. Je Version ein Abschnitt
 `## X.Y.Z`, darunter Punkte mit `- `. Kurz und für Anwender geschrieben, nicht für Entwickler.
 
+## 0.9.0
+
+- Unterschriften werden geschwärzt: Handschrift und Stempel unter dem Gruß oder neben einem Namen bekommen einen Balken. Läuft eine Unterschrift über den gedruckten Namen, wird der mitgeschwärzt. Abschaltbar unter Einstellungen, „Was geschwärzt wird“, und im Editor einzeln freizugeben.
+- Ist ein Sprachmodell eingeschaltet, aber nicht heruntergeladen, bricht Tacita nicht mehr ab. Es schwärzt ohne Sprachmodell und sagt das am Ende. Damit klappt auch „Speichern und neu schwärzen“ im Editor wieder.
+
 ## 0.8.1
 
 - Noch schneller: Die KI rechnet jetzt schon, während Dokumente gelesen werden, und ist beim Start sofort bereit. Zusammen mit 0.8.0 schafft Tacita einen Stapel Scans in weniger als der Hälfte der Zeit von Version 0.7, bei gleicher Erkennung.
