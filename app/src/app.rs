@@ -157,12 +157,14 @@ pub struct TacitaApp {
     fraw_input: String,
     fraw_invalid: bool,
     sync_ok: Option<PathBuf>,
-    /// Hineingezogene Dateien, die gerade kopiert werden
-    import_job: Option<std::sync::Arc<std::sync::Mutex<Option<crate::einlegen::Imported>>>>,
+    /// Hineingezogene oder eingefügte Dateien, die gerade kopiert werden. Ergebnis ist der Text der Meldung.
+    import_job: Option<std::sync::Arc<std::sync::Mutex<Option<String>>>>,
     /// Kurze Meldung unten, mit Zeitpunkt (unendlich: bleibt, bis sie ersetzt wird)
     toast: Option<(String, f64)>,
     /// Zuletzt im Explorer geöffneter Ordner (in Tests wird nichts wirklich geöffnet)
     pub opened: Option<PathBuf>,
+    /// Liest die Zwischenablage für »Einfügen«, in Tests ersetzbar
+    pub clipboard: std::sync::Arc<dyn Fn() -> crate::einlegen::Clip + Send + Sync>,
 }
 
 impl TacitaApp {
@@ -242,6 +244,7 @@ impl TacitaApp {
             import_job: None,
             toast: None,
             opened: None,
+            clipboard: std::sync::Arc::new(crate::einlegen::read_clipboard),
             fehler: Default::default(),
             fehler_ids: Default::default(),
             last_fraw_flush: f64::NEG_INFINITY,
@@ -429,21 +432,25 @@ impl TacitaApp {
             (!i.raw.hovered_files.is_empty(),
              i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect::<Vec<_>>())
         });
-        if !dropped.is_empty() && self.import_job.is_none() {
-            let job = std::sync::Arc::new(std::sync::Mutex::new(None));
-            let (eingang, formats, out) = (self.workspace.join("Eingang"), self.model.formats.clone(), job.clone());
-            let repaint = ctx.clone();
-            std::thread::spawn(move || {
-                let r = crate::einlegen::import(&eingang, &dropped, &formats);
-                *out.lock().unwrap() = Some(r);
-                repaint.request_repaint();
+        if !dropped.is_empty() {
+            self.start_import(ctx, move |eingang, formats| {
+                crate::einlegen::summary(&crate::einlegen::import(eingang, &dropped, formats))
             });
-            self.import_job = Some(job);
-            self.toast = Some(("Wird in den Eingang gelegt".into(), f64::INFINITY));
         }
-        if let Some(r) = self.import_job.as_ref().and_then(|j| j.lock().unwrap().take()) {
+        // Strg+V außerhalb von Textfeldern: Bildschirmfotos, unter Linux auch kopierte Dateien (als Pfade im Text)
+        if !ctx.egui_wants_keyboard_input() {
+            let pasted = ctx.input(|i| i.events.iter().find_map(|e| match e {
+                egui::Event::PasteImage(img) => Some(crate::einlegen::Clip::Image((**img).clone())),
+                egui::Event::Paste(text) => crate::einlegen::paths_in_text(text).map(crate::einlegen::Clip::Files),
+                _ => None,
+            }));
+            if let Some(clip) = pasted {
+                self.start_import(ctx, move |eingang, formats| paste(eingang, formats, clip));
+            }
+        }
+        if let Some(text) = self.import_job.as_ref().and_then(|j| j.lock().unwrap().take()) {
             self.import_job = None;
-            self.toast = Some((crate::einlegen::summary(&r), now));
+            self.toast = Some((text, now));
         }
         if hovering {
             let screen = ctx.content_rect();
@@ -632,6 +639,36 @@ impl TacitaApp {
                                        "Eingang öffnen", "Den Ordner öffnen, aus dem Tacita die Dokumente nimmt").clicked() {
             self.open_inbox();
         }
+        child.add_space(4.0);
+        if editor_ui::text_icon_button(&mut child, p, egui::include_image!("../assets/icons/clipboard-paste.svg"),
+                                       "Einfügen", "Bildschirmfoto oder kopierte Dateien in den Eingang legen (Strg+V)")
+            .clicked() {
+            let ctx = child.ctx().clone();
+            self.paste_from_clipboard(&ctx);
+        }
+    }
+
+    /// Kopiert im Hintergrund in den Eingang, große Scans blockieren so nicht die Oberfläche. Läuft schon ein
+    /// Import, wird nichts Neues angenommen.
+    fn start_import(&mut self, ctx: &egui::Context,
+                    work: impl FnOnce(&std::path::Path, &[String]) -> String + Send + 'static) {
+        if self.import_job.is_some() {
+            return;
+        }
+        let job = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let (eingang, formats, out) = (self.workspace.join("Eingang"), self.model.formats.clone(), job.clone());
+        let repaint = ctx.clone();
+        std::thread::spawn(move || {
+            *out.lock().unwrap() = Some(work(&eingang, &formats));
+            repaint.request_repaint();
+        });
+        self.import_job = Some(job);
+        self.toast = Some(("Wird in den Eingang gelegt".into(), f64::INFINITY));
+    }
+
+    fn paste_from_clipboard(&mut self, ctx: &egui::Context) {
+        let read = self.clipboard.clone();
+        self.start_import(ctx, move |eingang, formats| paste(eingang, formats, read()));
     }
 
     fn open_inbox(&mut self) {
@@ -1032,7 +1069,7 @@ impl TacitaApp {
         ui.label(RichText::new(
             "Unsichere Stellen werden vorsorglich geschwärzt und unter Rückfragen gesammelt.").font(sans(16.0)).color(p.text2));
         ui.add_space(8.0);
-        ui.label(RichText::new(format!("Dateien hierher ziehen oder in {} legen", self.workspace.join("Eingang").display()))
+        ui.label(RichText::new(format!("Dateien hierher ziehen, mit Strg+V einfügen oder in {} legen", self.workspace.join("Eingang").display()))
             .font(sans(13.0)).color(p.text3));
     }
 
@@ -2509,6 +2546,17 @@ fn de_num(v: f64) -> String {
 fn dot(ui: &mut Ui, color: Color32) {
     let (r, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
     ui.painter().circle_filled(r.center(), 4.0, color);
+}
+
+/// Inhalt der Zwischenablage in den Eingang, Ergebnis als Satz für die Meldung.
+fn paste(eingang: &std::path::Path, formats: &[String], clip: crate::einlegen::Clip) -> String {
+    use crate::einlegen::{Clip, import, save_image, summary};
+    match clip {
+        Clip::Image(img) => summary(&save_image(eingang, &img)),
+        Clip::Files(files) => summary(&import(eingang, &files, formats)),
+        Clip::Nothing => "In der Zwischenablage ist kein Bild und keine Datei. Bildschirmfoto machen oder Dateien \
+                          im Explorer kopieren, dann noch einmal.".into(),
+    }
 }
 
 fn live_dot(ui: &mut Ui, p: &Palette, text: &str) {

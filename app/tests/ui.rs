@@ -1006,6 +1006,88 @@ fn the_inbox_folder_opens_from_every_page() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
+fn wait_for(h: &mut Harness<'static, TacitaApp>, text: &str) {
+    for _ in 0..80 {
+        h.run_steps(1);
+        if h.query_by_label_contains(text).is_some() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    panic!("»{text}« erscheint nicht");
+}
+
+#[test]
+fn a_screenshot_pasted_with_ctrl_v_lands_in_the_inbox() {
+    let root = scratch("bildschirmfoto");
+    let mut a = TacitaApp::detached(root.join("Tacita"), false);
+    a.feed(ev(r#"{"event":"ready","version":"0.1.0","formats":[".pdf",".png"]}"#), 0.0);
+    let mut h = harness(a);
+    let shot = egui::ColorImage::new([40, 30], vec![egui::Color32::from_rgb(200, 30, 30); 1200]);
+    h.event(egui::Event::PasteImage(std::sync::Arc::new(shot.clone())));
+    wait_for(&mut h, "im Eingang");
+    h.get_by_label_contains("Bildschirmfoto.png");
+    save(&mut h, "eingefuegt");
+    let img = image::open(root.join("Tacita/Eingang/Bildschirmfoto.png")).unwrap();
+    assert_eq!((img.width(), img.height()), (40, 30));
+    // dasselbe Bild noch einmal: kein Doppel
+    h.event(egui::Event::PasteImage(std::sync::Arc::new(shot)));
+    wait_for(&mut h, "lag schon dort");
+    let files: Vec<_> = std::fs::read_dir(root.join("Tacita/Eingang")).unwrap().flatten().collect();
+    assert_eq!(files.len(), 1, "keine Reste und kein Doppel");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn text_pasted_into_a_text_field_is_not_imported() {
+    let root = scratch("textfeld");
+    std::fs::write(root.join("Brief.pdf"), b"%PDF-1").unwrap();
+    let mut a = app(Page::Begriffe, true);
+    a.workspace = root.join("Tacita");
+    let mut h = harness(a);
+    h.get_all_by_role(egui::accesskit::Role::TextInput).next().unwrap().focus();
+    h.run_steps(2);
+    h.event(egui::Event::Paste(root.join("Brief.pdf").display().to_string()));
+    h.run_steps(6);
+    assert!(!root.join("Tacita/Eingang/Brief.pdf").exists(), "der Pfad gehört ins Textfeld");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn file_paths_pasted_as_text_are_imported() {
+    let root = scratch("pfade");
+    let mut a = TacitaApp::detached(root.join("Tacita"), false);
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("Brief.pdf"), b"%PDF-1").unwrap();
+    a.feed(ev(r#"{"event":"ready","version":"0.1.0","formats":[".pdf"]}"#), 0.0);
+    let mut h = harness(a);
+    // ein Dateipfad als Text, ohne Textfeld im Fokus: wie im Dateimanager kopiert
+    h.event(egui::Event::Paste(format!("file://{}", root.join("Brief.pdf").display())));
+    wait_for(&mut h, "im Eingang");
+    assert!(root.join("Tacita/Eingang/Brief.pdf").exists());
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn files_copied_in_the_explorer_are_pasted_with_the_button() {
+    let root = scratch("einfuegen");
+    std::fs::write(root.join("Befund.pdf"), b"%PDF-1").unwrap();
+    let mut a = TacitaApp::detached(root.join("Tacita"), false);
+    let file = root.join("Befund.pdf");
+    a.clipboard = std::sync::Arc::new(move || tacita_app::einlegen::Clip::Files(vec![file.clone()]));
+    a.feed(ev(r#"{"event":"ready","version":"0.1.0","formats":[".pdf"]}"#), 0.0);
+    let mut h = harness(a);
+    h.get_by_label("Einfügen").click();
+    wait_for(&mut h, "im Eingang");
+    assert!(root.join("Tacita/Eingang/Befund.pdf").exists());
+    let mut a = TacitaApp::detached(root.join("Tacita"), false);
+    a.clipboard = std::sync::Arc::new(|| tacita_app::einlegen::Clip::Nothing);
+    let mut h = harness(a);
+    h.get_by_label("Einfügen").click();
+    wait_for(&mut h, "kein Bild und keine Datei");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
 #[test]
 fn every_page_shows_the_progress_of_a_run() {
     for page in [Page::Fragen, Page::Begriffe, Page::Pruefliste, Page::Einstellungen] {

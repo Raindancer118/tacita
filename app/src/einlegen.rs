@@ -14,6 +14,8 @@ pub struct Imported {
     pub skipped: Vec<String>,
     /// Dateinamen, die sich nicht kopieren ließen
     pub failed: Vec<String>,
+    /// Namen neu angelegter Dateien, wenn Tacita sie selbst benannt hat (Bildschirmfoto)
+    pub names: Vec<String>,
 }
 
 pub fn import(eingang: &Path, paths: &[PathBuf], formats: &[String]) -> Imported {
@@ -83,6 +85,81 @@ fn copy_one(src: &Path, target: &Path, readable: &dyn Fn(&Path) -> bool, out: &m
     }
 }
 
+/// Was in der Zwischenablage liegt.
+pub enum Clip {
+    Image(egui::ColorImage),
+    Files(Vec<PathBuf>),
+    Nothing,
+}
+
+/// Liest die echte Zwischenablage: erst kopierte Dateien (Explorer), dann ein Bild (Bildschirmfoto).
+pub fn read_clipboard() -> Clip {
+    let Ok(mut cb) = arboard::Clipboard::new() else { return Clip::Nothing };
+    if let Ok(files) = cb.get().file_list() {
+        if !files.is_empty() {
+            return Clip::Files(files);
+        }
+    }
+    match cb.get_image() {
+        Ok(img) => Clip::Image(egui::ColorImage::from_rgba_unmultiplied(
+            [img.width, img.height], &img.bytes)),
+        Err(_) => Clip::Nothing,
+    }
+}
+
+/// Text aus der Zwischenablage, der nur aus vorhandenen Dateipfaden besteht (so kopieren Dateimanager unter
+/// Linux). Sonst None: normaler Text ist keine Datei.
+pub fn paths_in_text(text: &str) -> Option<Vec<PathBuf>> {
+    let paths: Vec<PathBuf> = text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| PathBuf::from(percent_decode(l.strip_prefix("file://").unwrap_or(l).trim_matches('"'))))
+        .collect();
+    (!paths.is_empty() && paths.iter().all(|p| p.is_absolute() && p.exists())).then_some(paths)
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Some(v) = std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Ein Bild aus der Zwischenablage als »Bildschirmfoto.png« in den Eingang, bei Bedarf »Bildschirmfoto (2).png«.
+pub fn save_image(eingang: &Path, img: &egui::ColorImage) -> Imported {
+    let mut out = Imported::default();
+    let name = "Bildschirmfoto.png".to_string();
+    let part = eingang.join(format!(".{name}.part"));
+    let rgba: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
+    let written = std::fs::create_dir_all(eingang).is_ok()
+        && image::save_buffer_with_format(&part, &rgba, img.size[0] as u32, img.size[1] as u32,
+                                          image::ExtendedColorType::Rgba8, image::ImageFormat::Png).is_ok();
+    if !written {
+        let _ = std::fs::remove_file(&part);
+        out.failed.push(name);
+        return out;
+    }
+    match free_name(&part, &eingang.join(&name)) {
+        None => out.already += 1,
+        Some(target) if std::fs::rename(&part, &target).is_ok() => {
+            out.copied += 1;
+            out.names.push(target.file_name().unwrap_or_default().to_string_lossy().into_owned());
+        }
+        Some(_) => out.failed.push(name),
+    }
+    let _ = std::fs::remove_file(&part);
+    out
+}
+
 /// Freier Name im Eingang: »Brief.pdf«, sonst »Brief (2).pdf« usw. None, wenn dieselbe Datei schon da liegt.
 fn free_name(src: &Path, target: &Path) -> Option<PathBuf> {
     let stem = target.file_stem().unwrap_or_default().to_string_lossy().into_owned();
@@ -109,6 +186,7 @@ pub fn summary(r: &Imported) -> String {
     let mut parts = vec![];
     match r.copied {
         0 => {}
+        1 if r.names.len() == 1 => parts.push(format!("{} liegt jetzt im Eingang.", r.names[0])),
         1 => parts.push("1 Datei liegt jetzt im Eingang.".to_string()),
         n => parts.push(format!("{n} Dateien liegen jetzt im Eingang.")),
     }

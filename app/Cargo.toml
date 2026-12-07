@@ -8,6 +8,7 @@ dirs = "7.0.0"
 eframe = { version = "0.37.0", features = ["glow"] }  # glow als Rückfall, wenn wgpu keinen Adapter findet
 egui = "0.37.0"
 egui_extras = { version = "0.37", features = ["svg"] }
+arboard = { version = "3.7", default-features = false, features = ["image-data"] }  # Bilder und kopierte Dateien aus der Zwischenablage
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 open = "5.4.5"
 rfd = "0.18.0"

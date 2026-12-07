@@ -3635,6 +3635,7 @@ dependencies = [
 name = "tacita-app"
 version = "0.12.0"
 dependencies = [
+ "arboard",
  "dirs",
  "eframe",
  "egui",
