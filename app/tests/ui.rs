@@ -53,7 +53,8 @@ fn app(page: Page, dark: bool) -> TacitaApp {
           {"id":"gemma4-e4b","name":"Gemma 4 E4B","gb":5.2,"passt":true,"tempo":"schnell","installiert":false},
           {"id":"qwen3-8b","name":"Qwen3 8B","gb":5.0,"passt":true,"tempo":"schnell","installiert":false},
           {"id":"gemma4-12b","name":"Gemma 4 12B","gb":7.0,"passt":true,"tempo":"schnell","installiert":false},
-          {"id":"gemma4-26b","name":"Gemma 4 26B (MoE)","gb":14.4,"passt":true,"tempo":"mittel","installiert":false},
+          {"id":"gemma4-26b","name":"Gemma 4 26B (MoE)","gb":14.4,"passt":true,"tempo":"schnell","installiert":false,
+           "sekunden_pro_seite":4.2,"warum":"Fand in der DeidSharp-Studie 96,8 %."},
           {"id":"gemma4-31b","name":"Gemma 4 31B","gb":17.7,"passt":false,"tempo":null,"installiert":false}],
         "profiles":[
           {"name":"leistung","title":"Maximale Leistung","description":"Am schnellsten, braucht am meisten Strom.",
@@ -167,7 +168,7 @@ fn navigation_and_stop() {
 
 #[test]
 fn doctors_can_be_kept_in_the_settings() {
-    let mut h = harness_sized(app(Page::Einstellungen, true), 3000.0);
+    let mut h = harness_sized(app(Page::Einstellungen, true), 5000.0);
     let _ = h.get_by_label("Ärztinnen und Ärzte");
     // Reihenfolge: Geburtsdatum, Datumsangaben, Ärzte, Kliniken, Unterschriften, Codes
     let n = h.get_all_by_label("Behalten").count();
@@ -180,7 +181,7 @@ fn doctors_can_be_kept_in_the_settings() {
 
 #[test]
 fn codes_can_be_kept_in_the_settings() {
-    let mut h = harness_sized(app(Page::Einstellungen, true), 3000.0);
+    let mut h = harness_sized(app(Page::Einstellungen, true), 5000.0);
     let _ = h.get_by_label("QR- und Strichcodes");
     let n = h.get_all_by_label("Behalten").count();
     h.get_all_by_label("Behalten").nth(n - 1).unwrap().click();
@@ -192,7 +193,7 @@ fn codes_can_be_kept_in_the_settings() {
 
 #[test]
 fn settings_change_theme_and_options() {
-    let mut h = harness_sized(app(Page::Einstellungen, true), 3000.0);
+    let mut h = harness_sized(app(Page::Einstellungen, true), 5000.0);
     save(&mut h, "einstellungen-ganz");
     h.get_by_label("Hell").click();
     h.run_steps(3);
@@ -201,17 +202,18 @@ fn settings_change_theme_and_options() {
     h.run_steps(2);
     assert!(h.state().outbox.iter().any(|c| c["cmd"] == "set_option" && c["key"] == "datumsangaben"
         && c["value"] == "schwaerzen"), "{:?}", h.state().outbox);
-    let _ = h.get_by_label("Sprachmodell");
-    let _ = h.get_by_label("Gemma 4 26B (MoE) · 14,4 GB · läuft hier mittel · empfohlen für diesen Rechner");
+    let _ = h.get_by_label("14,4 GB · läuft hier schnell, etwa 4,2 s je Seite · empfohlen für diesen Rechner\n\
+                            Fand in der DeidSharp-Studie 96,8 %.");
     let _ = h.get_by_label("KI-Modelle");
     let _ = h.get_by_label("GLiNER und Klinik-Sprachmodell · Findet mehr, braucht länger");
-    let _ = h.get_by_label("Gemma 4 26B");
-    assert!(h.get_all_by_label("Modell ist noch nicht heruntergeladen und installiert.").count() >= 2);
+    let _ = h.get_by_label("Gemma 4 26B (MoE)");
+    assert!(h.get_all_by_label("Modell ist noch nicht heruntergeladen und installiert.").count() >= 1);
     h.get_by_label("Gemma 4 26B herunterladen (14,4 GB)").click();
     h.run_steps(2);
     assert!(h.state().outbox.iter().any(|c| c["cmd"] == "install_llm" && c["model"] == "gemma4-26b"));
-    let _ = h.get_by_label("Schnell oder gründlich");
-    let _ = h.get_by_label("KI: schnell oder gründlich");
+    let _ = h.get_by_label("Ein Modell");
+    let _ = h.get_by_label("Zwei Modelle");
+    let _ = h.get_by_label("Automatisch wählen");
     let _ = h.get_by_label("KI auf der NVIDIA-Grafikkarte");
     let _ = h.get_by_label("Noch nicht heruntergeladen und installiert.");
     h.get_by_label("NVIDIA-Unterstützung herunterladen (≈ 2 GB)").click();
@@ -662,7 +664,7 @@ fn update_search_button_works_even_with_auto_update_off() {
     use tacita_app::updater::Status;
     let mut a = app(Page::Einstellungen, true);
     a.auto_update = false;
-    let mut h = harness_sized(a, 3600.0); // der Knopf steht ganz unten
+    let mut h = harness_sized(a, 5000.0); // der Knopf steht ganz unten
     h.get_by_label("Nach Updates suchen").click();
     h.run_steps(2);
     assert!(h.state().update_requested, "Klick fordert eine Suche an");
@@ -775,6 +777,41 @@ fn no_error_code_when_reports_are_switched_off() {
     a.feed(ev(&format!(r#"{{"event":"error","message":"Ein Bild im Dokument ist zu groß zum Lesen","bericht":{BERICHT}}}"#)), 0.0);
     let h = harness(a);
     assert!(h.query_by_label_contains("Q9Z2-NTZ").is_none());
+}
+
+#[test]
+fn every_language_model_can_be_picked_and_auto_is_one_click_away() {
+    let mut h = harness_sized(app(Page::Einstellungen, true), 4000.0);
+    save(&mut h, "einstellungen-sprachmodelle");
+    assert_eq!(h.get_all_by_label("Ausgewählt").count(), 1, "genau ein Modell ist gewählt");
+    h.get_all_by_label("Verwenden").next().unwrap().click(); // die erste Zeile: Automatisch
+    h.run_steps(2);
+    assert!(h.state().outbox.iter().any(|c| c["cmd"] == "set_option" && c["key"] == "sprachmodell.stufe"
+        && c["value"] == "auto"), "{:?}", h.state().outbox);
+    assert!(h.query_by_label("Nimmt das beste Modell für diese Grafikkarte, hier Gemma 4 26B (MoE)").is_some());
+    h.get_by_label("Ein Modell").click();
+    h.run_steps(2);
+    assert!(h.state().outbox.iter().any(|c| c["cmd"] == "set_option" && c["key"] == "ki_zweitmodell"
+        && c["value"] == ""), "{:?}", h.state().outbox);
+}
+
+#[test]
+fn big_models_can_be_split_into_ram_on_request() {
+    let mut a = app(Page::Einstellungen, true);
+    a.model.state.options.insert("sprachmodell.auslagern".into(), serde_json::json!(false));
+    let mut h = harness_sized(a, 4000.0);
+    let _ = h.get_by_label("Große Modelle mit Arbeitsspeicher");
+    let before = h.state().outbox.len();
+    let count = h.query_all_by_label("An").count();
+    for n in 0..count {
+        h.query_all_by_label("An").nth(n).unwrap().click();
+        h.run_steps(2);
+        if h.state().outbox[before..].iter().any(|c| c["key"] == "sprachmodell.auslagern") {
+            break;
+        }
+    }
+    assert!(h.state().outbox.iter().any(|c| c["cmd"] == "set_option" && c["key"] == "sprachmodell.auslagern"
+        && c["value"] == true), "{:?}", h.state().outbox);
 }
 
 #[test]

@@ -14,7 +14,8 @@ pub enum Event {
         formats: Vec<String>,
     },
     Phase { name: String, total: usize },
-    Progress { phase: String, done: usize, total: usize, doc: String },
+    /// seiten: Seiten des gerade fertigen Dokuments, für »Sekunden je Seite«
+    Progress { phase: String, done: usize, total: usize, doc: String, #[serde(default)] seiten: usize },
     Preview { doc: String, page: usize, pages: usize, image: String, boxes: Vec<(f32, f32, f32, f32, String)> },
     /// Live-Ansicht vor dem Schwärzen: die Seite beim Lesen und mit den Funden der KI-Phasen
     Focus { phase: String, doc: String, pages: Vec<FocusPage> },
@@ -290,6 +291,8 @@ pub struct Model {
     pub shown_hold: f64,
     /// Gleichzeitig laufende Modell-Phasen (KI auf der CPU, Sprachmodell auf der GPU)
     pub lanes: Vec<Lane>,
+    /// Seiten je Phase, die in diesem Lauf schon fertig sind (für »Sekunden je Seite«)
+    pub pages_done: std::collections::HashMap<String, usize>,
     pub detail: String,
     /// Seit wann die aktuelle Meldung steht (für »· 1:42«)
     pub detail_since: f64,
@@ -334,6 +337,7 @@ impl Model {
                 self.formats = formats;
             }
             Event::Phase { name, total } => {
+                self.pages_done.insert(name.clone(), 0);
                 if parallel_phase(&name) {
                     // Läuft noch das Lesen, wenn die KI dazukommt, bekommt es eine eigene Zeile
                     if let Some(cur) = self.phase.clone().filter(|c| !parallel_phase(c) && self.done < self.total)
@@ -358,7 +362,8 @@ impl Model {
                 self.done = 0;
                 self.total = total;
             }
-            Event::Progress { phase, done, total, doc } => {
+            Event::Progress { phase, done, total, doc, seiten } => {
+                *self.pages_done.entry(phase.clone()).or_default() += seiten;
                 if let Some(l) = self.lanes.iter_mut().find(|l| l.name == phase) {
                     l.done = done;
                     l.total = total;
@@ -509,25 +514,45 @@ impl Model {
         Some((self.total - self.done) as f64 / rate)
     }
 
-    /// Fortschritt für die Kopfzeile jeder Seite: »Lesen und Texterkennung · 12 von 61 · noch 3 Min.« und der
-    /// erledigte Anteil. Laufen Phasen parallel, zählt die langsamste, sie bestimmt, wann der Lauf weitergeht.
-    pub fn headline(&self, now: f64) -> Option<(String, f32)> {
-        if !self.running {
-            return None;
-        }
+    /// Die Phase, die die Kopfzeile zeigt: name, erledigt, gesamt, Restzeit, Beginn. Laufen Phasen parallel, zählt
+    /// die langsamste, sie bestimmt, wann der Lauf weitergeht.
+    fn headline_phase(&self, now: f64) -> Option<(&str, usize, usize, Option<f64>, f64)> {
         let frac = |done: usize, total: usize| if total > 0 { done as f32 / total as f32 } else { 0.0 };
         let slowest = self.lanes.iter().filter(|l| l.done < l.total)
             .min_by(|a, b| frac(a.done, a.total).total_cmp(&frac(b.done, b.total)));
-        let (name, done, total, eta) = match slowest {
+        Some(match slowest {
             Some(l) if self.lanes.iter().filter(|l| l.done < l.total).count() > 1 =>
-                (l.name.as_str(), l.done, l.total, l.eta_seconds(now)),
-            _ => (self.phase.as_deref()?, self.done, self.total, self.eta_seconds(now)),
-        };
+                (l.name.as_str(), l.done, l.total, l.eta_seconds(now), l.started),
+            _ => (self.phase.as_deref()?, self.done, self.total, self.eta_seconds(now), self.phase_started),
+        })
+    }
+
+    /// Durchschnitt dieser Phase im laufenden Lauf, ab drei Seiten (vorher schwankt es zu stark)
+    pub fn seconds_per_page(&self, now: f64) -> Option<f64> {
+        let (name, _, _, _, started) = self.headline_phase(now)?;
+        let pages = *self.pages_done.get(name)?;
+        (pages >= 3).then(|| (now - started).max(0.0) / pages as f64)
+    }
+
+    /// Fortschritt für die Kopfzeile jeder Seite: »Lesen und Texterkennung · 12 von 61 · 2,1 s je Seite · noch etwa
+    /// 3 Min., fertig gegen 14:35« und der erledigte Anteil. clock: Minuten seit Mitternacht, Ortszeit.
+    pub fn headline(&self, now: f64, clock: u32) -> Option<(String, f32)> {
+        if !self.running {
+            return None;
+        }
+        let (name, done, total, eta, _) = self.headline_phase(now)?;
         let mut text = format!("{} · {} von {}", phase_label(name), thousands(done), thousands(total));
+        if let Some(sek) = self.seconds_per_page(now) {
+            text.push_str(&format!(" · {} s je Seite", format!("{sek:.1}").replace('.', ",")));
+        }
         if let Some(eta) = eta {
             text.push_str(&format!(" · noch {}", duration_label(eta)));
+            if eta >= 60.0 {
+                text.push_str(&format!(", fertig gegen {}", finish_clock(clock, eta)));
+            }
         }
-        Some((text, frac(done, total)))
+        let frac = if total > 0 { done as f32 / total as f32 } else { 0.0 };
+        Some((text, frac))
     }
 
     pub fn open_questions(&self) -> usize {
@@ -545,7 +570,7 @@ pub fn phase_label(name: &str) -> &'static str {
         "ki" => "KI-Erkennung",
         "deid" => "Klinik-Sprachmodell prüft",
         "gegenlesen" => "Sprachmodell liest gegen",
-        "sprachmodell" => "Zweite Meinung des Sprachmodells",
+        "sprachmodell" => "Sprachmodell liest jede Seite",
         "lernen" => "Abgleich über alle Dokumente",
         "funde" => "Funde zusammenführen",
         "schwaerzen" => "Schwärzen und gegenprüfen",
@@ -570,6 +595,12 @@ pub fn thousands(n: usize) -> String {
 pub fn clock(seconds: f64) -> String {
     let s = seconds.max(0.0) as u64;
     format!("{}:{:02}", s / 60, s % 60)
+}
+
+/// Uhrzeit, zu der eine Restzeit endet: clock in Minuten seit Mitternacht -> »14:35«
+pub fn finish_clock(clock: u32, seconds: f64) -> String {
+    let m = (clock as u64 + (seconds / 60.0).round() as u64) % (24 * 60);
+    format!("{:02}:{:02}", m / 60, m % 60)
 }
 
 pub fn duration_label(seconds: f64) -> String {
@@ -713,7 +744,7 @@ mod tests {
         let mut m = Model::default();
         m.apply(Event::Phase { name: "ki".into(), total: 10 }, 0.0);
         m.stopping = true;
-        m.apply(Event::Progress { phase: "ki".into(), done: 3, total: 10, doc: "a.pdf".into() }, 1.0);
+        m.apply(Event::Progress { phase: "ki".into(), done: 3, total: 10, doc: "a.pdf".into(), seiten: 1 }, 1.0);
         assert!(m.stopping && m.running, "bis zur Bestätigung bleibt »Hält an …« stehen");
         m.apply(Event::Stopped, 2.0);
         assert!(!m.stopping && !m.running && m.stopped);
@@ -725,9 +756,9 @@ mod tests {
     fn reading_keeps_its_line_when_the_ki_starts_alongside() {
         let mut m = Model::default();
         m.apply(Event::Phase { name: "lesen".into(), total: 10 }, 0.0);
-        m.apply(Event::Progress { phase: "lesen".into(), done: 3, total: 10, doc: "a".into() }, 1.0);
+        m.apply(Event::Progress { phase: "lesen".into(), done: 3, total: 10, doc: "a".into(), seiten: 1 }, 1.0);
         m.apply(Event::Phase { name: "ki".into(), total: 10 }, 1.0);
-        m.apply(Event::Progress { phase: "lesen".into(), done: 4, total: 10, doc: "b".into() }, 2.0);
+        m.apply(Event::Progress { phase: "lesen".into(), done: 4, total: 10, doc: "b".into(), seiten: 1 }, 2.0);
         let names: Vec<_> = m.lanes.iter().map(|l| (l.name.as_str(), l.done)).collect();
         assert_eq!(names, vec![("lesen", 4), ("ki", 0)]);
     }
@@ -737,14 +768,14 @@ mod tests {
         let mut m = Model::default();
         m.apply(Event::Phase { name: "lesen".into(), total: 10 }, 0.0);
         assert!(m.lanes.is_empty());
-        m.apply(Event::Progress { phase: "lesen".into(), done: 10, total: 10, doc: "z".into() }, 0.5);
+        m.apply(Event::Progress { phase: "lesen".into(), done: 10, total: 10, doc: "z".into(), seiten: 1 }, 0.5);
         m.apply(Event::Phase { name: "sprachmodell".into(), total: 10 }, 1.0);
         m.apply(Event::Phase { name: "ki".into(), total: 10 }, 1.0);
-        m.apply(Event::Progress { phase: "ki".into(), done: 6, total: 10, doc: "a".into() }, 2.0);
-        m.apply(Event::Progress { phase: "sprachmodell".into(), done: 2, total: 10, doc: "b".into() }, 2.0);
+        m.apply(Event::Progress { phase: "ki".into(), done: 6, total: 10, doc: "a".into(), seiten: 1 }, 2.0);
+        m.apply(Event::Progress { phase: "sprachmodell".into(), done: 2, total: 10, doc: "b".into(), seiten: 1 }, 2.0);
         let names: Vec<_> = m.lanes.iter().map(|l| (l.name.as_str(), l.done)).collect();
         assert_eq!(names, vec![("sprachmodell", 2), ("ki", 6)]);
-        m.apply(Event::Progress { phase: "ki".into(), done: 10, total: 10, doc: "a".into() }, 3.0);
+        m.apply(Event::Progress { phase: "ki".into(), done: 10, total: 10, doc: "a".into(), seiten: 1 }, 3.0);
         m.apply(Event::Phase { name: "deid".into(), total: 10 }, 3.0);
         let names: Vec<_> = m.lanes.iter().map(|l| l.name.as_str()).collect();
         assert_eq!(names, vec!["sprachmodell", "deid"], "fertige KI-Zeile macht Platz");
@@ -771,10 +802,25 @@ mod tests {
     }
 
     #[test]
+    fn headline_says_seconds_per_page_and_when_it_will_be_done() {
+        let mut m = Model::default();
+        m.apply(Event::Phase { name: "sprachmodell".into(), total: 100 }, 0.0);
+        for i in 1..=10 {
+            m.apply(Event::Progress { phase: "sprachmodell".into(), done: i, total: 100, doc: "a.pdf".into(),
+                                      seiten: 2 }, i as f64 * 8.0);
+        }
+        assert_eq!(m.seconds_per_page(80.0).map(|s| s.round()), Some(4.0), "80 s für 20 Seiten");
+        let (text, _) = m.headline(80.0, 14 * 60 + 5).unwrap();
+        assert_eq!(text, "Sprachmodell liest jede Seite · 10 von 100 · 4,0 s je Seite · noch etwa 12 Min., \
+                          fertig gegen 14:17");
+        assert_eq!(finish_clock(23 * 60 + 50, 30.0 * 60.0), "00:20", "über Mitternacht");
+    }
+
+    #[test]
     fn progress_and_summary() {
         let mut m = Model::default();
         m.apply(Event::Phase { name: "lesen".into(), total: 6000 }, 0.0);
-        m.apply(Event::Progress { phase: "lesen".into(), done: 600, total: 6000, doc: "a.pdf".into() }, 60.0);
+        m.apply(Event::Progress { phase: "lesen".into(), done: 600, total: 6000, doc: "a.pdf".into(), seiten: 1 }, 60.0);
         assert!(m.running);
         assert_eq!(m.eta_seconds(60.0).map(|s| s.round()), Some(540.0));
         m.apply(Event::Done { summary: Summary { ok: 5, pruefen: 1, fehler: 0, fragen: 2, hinweise: vec![] } }, 70.0);

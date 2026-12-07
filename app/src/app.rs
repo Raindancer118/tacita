@@ -595,7 +595,7 @@ impl TacitaApp {
         ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, p.line));
         // Während eines Laufs füllt sich die Linie unter der Kopfzeile, auf jeder Seite
         let now = ui.input(|i| i.time);
-        let headline = self.model.headline(now);
+        let headline = self.model.headline(now, local_minutes());
         if let Some((_, frac)) = &headline {
             let bar = Rect::from_min_size(pos2(rect.left(), rect.bottom() - 1.0), vec2(rect.width() * frac, 3.0));
             ui.painter().rect_filled(bar, CornerRadius::ZERO, p.live);
@@ -2109,6 +2109,11 @@ impl TacitaApp {
             if self.option_str("sprachmodell.quelle") == "extern" {
                 self.extern_llm(ui, p);
             } else {
+                setting_row(ui, p, "Große Modelle mit Arbeitsspeicher",
+                            "Lagert Teile großer MoE-Modelle in den Arbeitsspeicher aus. So laufen auch auf Karten mit \
+                             8 oder 12 GB deutlich klügere Modelle, dafür langsamer", |ui| {
+                    self.choice(ui, p, "sprachmodell.auslagern", &[("true", "An"), ("false", "Aus")]);
+                });
                 self.llm_ladder(ui, p, &hw);
             }
         }
@@ -2130,7 +2135,7 @@ impl TacitaApp {
         });
     }
 
-    /// Regler über die Modellleiter: nur Stufen, die auf diesen Rechner passen. Ein Klick installiert.
+    /// Ein oder zwei KI-Modelle, als Auswahl mit Erklärung. Fehlt ein Modell, steht der Download darunter.
     fn ki_ladder(&mut self, ui: &mut Ui, p: &Palette, hw: &serde_json::Map<String, serde_json::Value>) {
         let steps: Vec<serde_json::Value> = hw.get("ki_stufen").and_then(|v| v.as_array()).cloned().unwrap_or_default();
         if steps.is_empty() {
@@ -2143,9 +2148,8 @@ impl TacitaApp {
                 && s["options"]["ki_zweitmodell"].as_str().unwrap_or("") == zweit
         };
         let found = steps.iter().position(matches);
-        let mut idx = found.unwrap_or(steps.len() - 1);
+        let idx = found.unwrap_or(steps.len() - 1);
         let step = steps[idx].clone();
-        // Titel ist die Funktion, welches Modell der Regler gerade wählt, steht darunter
         let names = step["modelle"].as_array().into_iter().flatten().filter_map(|m| m.as_str())
             .map(model_name).collect::<Vec<_>>().join(" und ");
         let desc = if found.is_none() {
@@ -2153,12 +2157,20 @@ impl TacitaApp {
         } else {
             format!("{names} · {}", step["beschreibung"].as_str().unwrap_or(""))
         };
+        let labels: Vec<(String, String)> = steps.iter().map(|s| {
+            let n = s["modelle"].as_array().map(|m| m.len()).unwrap_or(1);
+            (s["id"].as_str().unwrap_or("").to_string(), if n > 1 { "Zwei Modelle".into() } else { "Ein Modell".into() })
+        }).collect();
+        let current = if found.is_some() { labels[idx].0.clone() } else { String::new() };
         setting_row(ui, p, "KI-Modelle", &desc, |ui| {
-            ladder_slider(ui, p, &mut idx, steps.len(), "KI: schnell oder gründlich", |idx| {
-                let o = &steps[idx]["options"];
-                self.set_option("ki_modell", o["ki_modell"].clone());
-                self.set_option("ki_zweitmodell", o["ki_zweitmodell"].clone());
-            });
+            let opts: Vec<(&str, &str)> = labels.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+            if let Some(v) = segmented(ui, p, &opts, &current) {
+                if let Some(s) = steps.iter().find(|s| s["id"] == v) {
+                    let o = &s["options"];
+                    self.set_option("ki_modell", o["ki_modell"].clone());
+                    self.set_option("ki_zweitmodell", o["ki_zweitmodell"].clone());
+                }
+            }
         });
         let step = steps[idx].clone();
         if step["installed"] != json!(true) {
@@ -2244,10 +2256,13 @@ impl TacitaApp {
         });
     }
 
+    /// Jedes Sprachmodell, das hier läuft, als eigene Zeile: was es kann, wie schnell es hier ist, ob es geladen
+    /// ist. Ganz oben »Automatisch«: das beste Modell für diese Grafikkarte.
     fn llm_ladder(&mut self, ui: &mut Ui, p: &Palette, hw: &serde_json::Map<String, serde_json::Value>) {
         let current = self.option_str("sprachmodell.stufe");
-        // Das eingestellte Modell steht immer in der Liste, auch wenn es eigentlich nicht passt. Sonst zeigte der
-        // Regler ein anderes Modell, als die Engine benutzt, und der Download lud das falsche.
+        let current = if current.is_empty() || current == "null" { "auto".to_string() } else { current };
+        // Das eingestellte Modell steht immer in der Liste, auch wenn es eigentlich nicht passt. Sonst zeigte die
+        // Liste ein anderes Modell, als die Engine benutzt, und der Download lud das falsche.
         let steps: Vec<serde_json::Value> = hw.get("sprachstufen").and_then(|v| v.as_array()).cloned()
             .unwrap_or_default().into_iter()
             .filter(|s| s["passt"] == json!(true) || s["id"] == current.as_str() || s["installiert"] == json!(true))
@@ -2257,45 +2272,68 @@ impl TacitaApp {
             setting_row(ui, p, "Modell", "Für ein eingebautes Sprachmodell fehlt auf diesem Rechner der Speicher", |_| {});
             return;
         }
-        let mut idx = steps.iter().position(|s| s["id"] == current.as_str()).unwrap_or(0);
-        let step = steps[idx].clone();
-        let id = step["id"].as_str().unwrap_or("").to_string();
-        let tempo = step["tempo"].as_str().unwrap_or("");
-        let speed = if tempo.is_empty() { "zu groß für diesen Rechner".to_string() } else { format!("läuft hier {tempo}") };
-        let mut desc = format!("{} · {} GB · {speed}", step["name"].as_str().unwrap_or(""),
-                               de_num(step["gb"].as_f64().unwrap_or(0.0)));
-        if id == recommended {
-            desc.push_str(" · empfohlen für diesen Rechner");
-        }
-        setting_row(ui, p, "Sprachmodell", &desc, |ui| {
-            ladder_slider(ui, p, &mut idx, steps.len(), "Schnell oder gründlich", |idx| {
-                let new = steps[idx]["id"].as_str().unwrap_or("").to_string();
-                self.set_option("sprachmodell.stufe", json!(new));
-            });
-        });
-        let installed = step["installiert"] == json!(true);
-        let status = self.model.downloads.get(&id).cloned().unwrap_or_default();
-        let short = step["name"].as_str().unwrap_or("").split(" (").next().unwrap_or("").to_string();
-        let info = if installed { "Modell ist heruntergeladen und installiert." }
-                   else { "Modell ist noch nicht heruntergeladen und installiert." };
-        setting_row(ui, p, &short, info, |ui| {
-            if status == "läuft" {
-                let (done, total, what) = self.model.download_progress.get(&id).cloned().unwrap_or((0, 0, String::new()));
-                let frac = if total > 0 { done as f32 / total as f32 } else { 0.0 };
-                ui.add(egui::ProgressBar::new(frac).desired_width(220.0).desired_height(6.0).fill(p.live));
-                ui.label(RichText::new(format!("{what} {:.0} %", frac * 100.0)).font(sans(13.0)).color(p.text2));
-            } else if installed {
-                if link(ui, p, &format!("{short} vom Rechner löschen")).clicked() {
-                    self.send(json!({"cmd": "remove_llm", "model": id}));
-                }
-            } else {
-                let gb = step["gb"].as_f64().unwrap_or(0.0);
-                if primary_icon(ui, p, icon!("download"), &format!("{short} herunterladen ({} GB)", de_num(gb))).clicked() {
-                    self.send(json!({"cmd": "install_llm", "model": id}));
-                    self.model.downloads.insert(id.clone(), "läuft".into());
-                }
+        let best = steps.iter().find(|s| s["id"] == recommended.as_str())
+            .and_then(|s| s["name"].as_str()).map(String::from);
+        let auto_desc = match &best {
+            Some(n) => format!("Nimmt das beste Modell für diese Grafikkarte, hier {n}"),
+            None => "Ohne passende Grafikkarte das kleinste Modell. Auf dem Prozessor dauert jede Seite lange.".into(),
+        };
+        setting_row(ui, p, "Automatisch wählen", &auto_desc, |ui| self.pick_llm(ui, p, "auto", &current));
+        for step in &steps {
+            let id = step["id"].as_str().unwrap_or("").to_string();
+            let name = step["name"].as_str().unwrap_or("").to_string();
+            let mut facts = vec![format!("{} GB", de_num(step["gb"].as_f64().unwrap_or(0.0)))];
+            match (step["tempo"].as_str(), step["sekunden_pro_seite"].as_f64()) {
+                (Some(t), Some(sek)) => facts.push(format!("läuft hier {t}, etwa {} s je Seite", seconds_label(sek))),
+                (Some(t), None) => facts.push(format!("läuft hier {t}")),
+                _ => facts.push("zu groß für diesen Rechner".into()),
             }
-        });
+            if step["ausgelagert"] == json!(true) {
+                facts.push("teils im Arbeitsspeicher".into());
+            }
+            if id == recommended {
+                facts.push("empfohlen für diesen Rechner".into());
+            }
+            let mut desc = facts.join(" · ");
+            if let Some(w) = step["warum"].as_str() {
+                desc = format!("{desc}\n{w}");
+            }
+            setting_row(ui, p, &name, &desc, |ui| {
+                self.pick_llm(ui, p, &id, &current);
+                ui.add_space(12.0);
+                self.llm_download(ui, p, step);
+            });
+        }
+    }
+
+    fn pick_llm(&mut self, ui: &mut Ui, p: &Palette, id: &str, current: &str) {
+        if id == current {
+            ui.label(RichText::new("Ausgewählt").font(strong(14.0)).color(p.text1));
+        } else if secondary(ui, p, "Verwenden").clicked() {
+            self.set_option("sprachmodell.stufe", json!(id));
+        }
+    }
+
+    fn llm_download(&mut self, ui: &mut Ui, p: &Palette, step: &serde_json::Value) {
+        let id = step["id"].as_str().unwrap_or("").to_string();
+        let short = step["name"].as_str().unwrap_or("").split(" (").next().unwrap_or("").to_string();
+        let status = self.model.downloads.get(&id).cloned().unwrap_or_default();
+        if status == "läuft" {
+            let (done, total, what) = self.model.download_progress.get(&id).cloned().unwrap_or((0, 0, String::new()));
+            let frac = if total > 0 { done as f32 / total as f32 } else { 0.0 };
+            ui.label(RichText::new(format!("{what} {:.0} %", frac * 100.0)).font(sans(13.0)).color(p.text2));
+            ui.add(egui::ProgressBar::new(frac).desired_width(140.0).desired_height(6.0).fill(p.live));
+        } else if step["installiert"] == json!(true) {
+            if link(ui, p, &format!("{short} löschen")).clicked() {
+                self.send(json!({"cmd": "remove_llm", "model": id}));
+            }
+        } else {
+            let gb = step["gb"].as_f64().unwrap_or(0.0);
+            if secondary_icon(ui, p, icon!("download"), &format!("{short} herunterladen ({} GB)", de_num(gb))).clicked() {
+                self.send(json!({"cmd": "install_llm", "model": id}));
+                self.model.downloads.insert(id.clone(), "läuft".into());
+            }
+        }
     }
 
     fn extern_llm(&mut self, ui: &mut Ui, p: &Palette) {
@@ -2397,17 +2435,16 @@ fn link(ui: &mut Ui, p: &Palette, text: &str) -> egui::Response {
     ui.add(egui::Button::new(RichText::new(text).font(strong(14.0)).color(p.text1).underline()).frame(false))
 }
 
-/// Regler über Stufen, links schnell, rechts gründlich. setting_row ordnet rechts-nach-links an, deshalb steht
-/// »Gründlich« im Code zuerst.
-fn ladder_slider(ui: &mut Ui, p: &Palette, idx: &mut usize, n: usize, name: &str, mut changed: impl FnMut(usize)) {
-    ui.label(RichText::new("Gründlich").font(sans(13.0)).color(p.text3));
-    ui.spacing_mut().slider_width = 260.0;
-    let r = ui.add(egui::Slider::new(idx, 0..=n.saturating_sub(1)).show_value(false));
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, name));
-    ui.label(RichText::new("Schnell").font(sans(13.0)).color(p.text3));
-    if r.changed() {
-        changed(*idx);
-    }
+/// Ortszeit in Minuten seit Mitternacht, für »fertig gegen 14:35«
+fn local_minutes() -> u32 {
+    use chrono::Timelike;
+    let t = chrono::Local::now();
+    t.hour() * 60 + t.minute()
+}
+
+/// 6.5 -> "6,5", 42.0 -> "42"
+fn seconds_label(sek: f64) -> String {
+    if sek < 10.0 { de_num(sek) } else { format!("{}", sek.round() as i64) }
 }
 
 /// Wörter als Kästchen, zeilenweise umbrochen. Selbst gemessen: verschachtelte Frames in horizontal_wrapped

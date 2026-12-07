@@ -3,6 +3,15 @@
 Diese Datei zeigt die App nach einem Update an, und sie steht auf der Release-Seite. Je Version ein Abschnitt
 `## X.Y.Z`, darunter Punkte mit `- `. Kurz und für Anwender geschrieben, nicht für Entwickler.
 
+## 0.15.0
+
+- Das Sprachmodell liest jetzt jede Seite vollständig mit und nennt alles, was einen Menschen erkennbar macht: Namen, Einrichtungen, Orte, Adressen, Versicherten- und Fallnummern, Telefon, E-Mail, IBAN. Was es nennt, wird zusätzlich zu Regeln und KI geschwärzt. Gibt es eine unbrauchbare Antwort, fragt Tacita bis zu zweimal nach, während die nächsten Seiten schon weiterlaufen. Klappt es dann noch nicht, landet das Dokument in „Zu prüfen“.
+- Mehr und stärkere Sprachmodelle, je eine Zeile mit Größe, Tempo auf diesem Rechner und einer Begründung, was es gut kann. Neu sind unter anderem Qwen3.8 27B (bestes offenes Modell für Deutsch), Mistral Small 3.2 24B, Qwen3.5 9B und 35B sowie Qwen4 35B. Der Regler „Schnell oder gründlich“ ist weg.
+- „Automatisch wählen“ ist der neue Standard: Tacita erkennt Grafikkarte, Grafikspeicher und dessen Tempo und nimmt das beste Modell, das darauf flüssig läuft. Etwa Qwen3.5 9B auf einer RTX 5060, Mistral Small 3.2 auf einer RTX 5080 und Qwen3.8 27B auf einer RTX 4090 oder 5090.
+- Bei den KI-Modellen wählen Sie direkt zwischen einem und zwei Modellen, voreingestellt sind zwei.
+- Während eines Laufs steht oben, wie viele Sekunden eine Seite im Schnitt braucht und gegen wie viel Uhr Tacita fertig ist.
+- Auf Grafikkarten mit genug Speicher rechnet das Sprachmodell zwei Seiten gleichzeitig.
+
 ## 0.14.1
 
 - Stürzt ein Hintergrundprozess von Tacita ab, startet der nächste Lauf trotzdem sauber. Wer in den Einstellungen schnell zwischen KI-Modellen wechselt, lädt nur noch das zuletzt gewählte.
