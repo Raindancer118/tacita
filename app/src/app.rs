@@ -55,6 +55,9 @@ struct Config {
     error_reports: bool,
     #[serde(default = "fraw_standard")]
     fraw_url: String,
+    /// Arbeitsordner im Cloud-Ordner, dessen Hinweis weggeklickt wurde
+    #[serde(default)]
+    sync_ok: Option<PathBuf>,
 }
 
 pub const FRAW_STANDARD: &str = "https://fraw.tstieh.de";
@@ -146,6 +149,7 @@ pub struct TacitaApp {
     /// Eingabe im Feld, wird erst bei gültiger Adresse übernommen
     fraw_input: String,
     fraw_invalid: bool,
+    sync_ok: Option<PathBuf>,
 }
 
 impl TacitaApp {
@@ -171,6 +175,7 @@ impl TacitaApp {
         app.error_reports = cfg.error_reports;
         app.fraw_url = fraw_url(&cfg.fraw_url).unwrap_or_else(fraw_standard);
         app.fraw_input = app.fraw_url.clone();
+        app.sync_ok = cfg.sync_ok;
         app.persist = true;
         crate::theme::apply(ctx, app.dark);
         app.connect(ctx);
@@ -220,6 +225,7 @@ impl TacitaApp {
             fraw_url: fraw_standard(),
             fraw_input: fraw_standard(),
             fraw_invalid: false,
+            sync_ok: None,
             fehler: Default::default(),
             fehler_ids: Default::default(),
             last_fraw_flush: f64::NEG_INFINITY,
@@ -301,7 +307,8 @@ impl TacitaApp {
             let _ = std::fs::create_dir_all(path.parent().unwrap());
             let cfg = Config { workspace: Some(self.workspace.clone()), theme: self.theme, auto_update: self.auto_update,
                                last_update_check: self.last_update_check, seen_version: self.seen_version.clone(),
-                               error_reports: self.error_reports, fraw_url: self.fraw_url.clone() };
+                               error_reports: self.error_reports, fraw_url: self.fraw_url.clone(),
+                               sync_ok: self.sync_ok.clone() };
             let _ = std::fs::write(path, serde_json::to_string_pretty(&cfg).unwrap_or_default());
         }
     }
@@ -714,6 +721,7 @@ impl TacitaApp {
     fn banner(&mut self, ui: &mut Ui, p: &Palette) {
         self.update_banner(ui, p);
         self.news_card(ui, p);
+        self.sync_card(ui, p);
         let msg = self.engine_error.clone().or_else(|| self.model.error.clone());
         let Some(msg) = msg else { return };
         ui.add_space(16.0);
@@ -738,6 +746,46 @@ impl TacitaApp {
                     });
                 });
             });
+    }
+
+    /// Nur ein Hinweis, der Ordner bleibt, wo er ist: Manche Praxen synchronisieren bewusst.
+    fn sync_card(&mut self, ui: &mut Ui, p: &Palette) {
+        let Some(service) = sync_service(&self.workspace) else { return };
+        if self.sync_ok.as_ref() == Some(&self.workspace) {
+            return;
+        }
+        ui.add_space(16.0);
+        Frame::NONE.fill(p.surface).stroke(Stroke::new(1.0, p.line)).corner_radius(6)
+            .inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(3.0, 20.0), Sense::hover());
+                    ui.painter().rect_filled(r, CornerRadius::ZERO, p.warn);
+                    let text_w = (ui.available_width() - 330.0).max(120.0);
+                    ui.vertical(|ui| {
+                        ui.set_max_width(text_w);
+                        ui.add(egui::Label::new(RichText::new(sync_warning(service)).color(p.text1)).wrap());
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if link(ui, p, "Verstanden").clicked() {
+                            self.sync_ok = Some(self.workspace.clone());
+                            self.save_config();
+                        }
+                        if secondary(ui, p, "Anderen Ordner wählen").clicked() {
+                            self.pick_workspace(ui.ctx());
+                        }
+                    });
+                });
+            });
+    }
+
+    fn pick_workspace(&mut self, ctx: &egui::Context) {
+        if let Some(dir) = rfd::FileDialog::new().set_directory(&self.workspace).pick_folder() {
+            self.workspace = dir;
+            self.save_config();
+            let ctx = ctx.clone();
+            self.connect(&ctx);
+        }
     }
 
     // ------------------------------------------------------------------ Live
@@ -1522,14 +1570,11 @@ impl TacitaApp {
         ui.add_space(32.0);
         section(ui, p, "Arbeitsordner");
         let path = self.workspace.display().to_string();
-        setting_row(ui, p, &path, "", |ui| {
-            if secondary(ui, p, "Ordner wechseln").clicked()
-                && let Some(dir) = rfd::FileDialog::new().set_directory(&self.workspace).pick_folder() {
-                    self.workspace = dir;
-                    self.save_config();
-                    let ctx = ui.ctx().clone();
-                    self.connect(&ctx);
-                }
+        let desc = sync_service(&self.workspace).map(sync_warning).unwrap_or_default();
+        setting_row(ui, p, &path, &desc, |ui| {
+            if secondary(ui, p, "Ordner wechseln").clicked() {
+                self.pick_workspace(ui.ctx());
+            }
             if secondary(ui, p, "Im Explorer öffnen").clicked() {
                 let _ = open::that(&self.workspace);
             }
@@ -2385,6 +2430,23 @@ fn config_path() -> Option<PathBuf> {
 fn load_config() -> Config {
     config_path().and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
+/// Cloud-Ordner, in dem der Pfad liegt. Getrennt wird an / und \\, damit Windows-Pfade auch im Test gehen.
+pub fn sync_service(path: &Path) -> Option<&'static str> {
+    let text = path.to_string_lossy().to_lowercase();
+    text.split(['/', '\\']).find_map(|part| match part {
+        p if p == "onedrive" || p.starts_with("onedrive -") || p.starts_with("onedrive-") => Some("OneDrive"),
+        p if p == "dropbox" || p.starts_with("dropbox (") => Some("Dropbox"),
+        "google drive" | "googledrive" | "my drive" | "meine ablage" => Some("Google Drive"),
+        "iclouddrive" | "icloud drive" => Some("iCloud"),
+        _ => None,
+    })
+}
+
+fn sync_warning(service: &str) -> String {
+    format!("Der Arbeitsordner liegt in {service}. Originale und Zwischenstände mit Patientendaten werden so \
+             in die Cloud hochgeladen. Ein Ordner außerhalb von {service} ist sicherer.")
 }
 
 fn default_workspace() -> PathBuf {

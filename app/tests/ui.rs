@@ -858,3 +858,31 @@ fn settings_say_that_metadata_is_always_removed() {
     let h = harness_sized(app(Page::Einstellungen, true), 2800.0);
     assert!(h.query_by_label("Immer entfernt").is_some());
 }
+
+#[test]
+fn synced_folders_are_recognised() {
+    use tacita_app::app::sync_service;
+    use std::path::Path;
+    assert_eq!(sync_service(Path::new(r"C:\Users\Hans\OneDrive\Dokumente\Tacita")), Some("OneDrive"));
+    assert_eq!(sync_service(Path::new(r"C:\Users\Hans\OneDrive - Praxis Müller\Tacita")), Some("OneDrive"));
+    assert_eq!(sync_service(Path::new("/home/hans/Dropbox/Tacita")), Some("Dropbox"));
+    assert_eq!(sync_service(Path::new(r"G:\Meine Ablage\Tacita")), Some("Google Drive"));
+    assert_eq!(sync_service(Path::new(r"C:\Users\Hans\iCloudDrive\Tacita")), Some("iCloud"));
+    assert_eq!(sync_service(Path::new(r"C:\Users\Hans\Documents\Tacita")), None);
+    assert_eq!(sync_service(Path::new("/home/tom/Dokumente/Tacita")), None);
+}
+
+#[test]
+fn a_workspace_in_onedrive_gets_a_warning_until_it_is_acknowledged() {
+    let mut a = TacitaApp::detached(PathBuf::from(r"C:\Users\Hans\OneDrive\Dokumente\Tacita"), false);
+    a.feed(ev(r#"{"event":"ready","version":"0.1.0"}"#), 0.0);
+    let mut h = harness(a);
+    h.get_by_label_contains("liegt in OneDrive");
+    save(&mut h, "onedrive");
+    h.get_by_label("Verstanden").click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("liegt in OneDrive").is_none());
+    h.state_mut().page = Page::Einstellungen;
+    h.run_steps(3);
+    h.get_by_label_contains("liegt in OneDrive");
+}
