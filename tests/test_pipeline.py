@@ -875,3 +875,22 @@ def test_missing_language_model_skips_it_instead_of_failing_the_run(workspace, m
     assert any("Sprachmodell" in h for h in done["summary"]["hinweise"]), done
     assert_clean((workspace / "Ausgang" / f"{result.documents[0].out_relpath}.txt").read_text(encoding="utf-8"),
                  "txt")
+
+
+def test_outputs_carry_no_metadata_at_all(workspace: Path):
+    """Kein Producer, keine XMP-Daten, keine Dokument-ID, kein Farbprofil, kein Bearbeitungszeitpunkt."""
+    import os
+
+    src = make_digital(workspace / "Eingang" / "brief.pdf", ARZTBRIEF)
+    doc = pymupdf.open(src)
+    doc.set_xml_metadata("<x:xmpmeta><dc:creator>Behrendt</dc:creator></x:xmpmeta>")
+    doc.saveIncr()
+    result = run(workspace)
+    base = workspace / "Ausgang" / result.documents[0].out_relpath
+    raw = Path(f"{base}.pdf").read_bytes()
+    for marker in (b"Producer", b"MuPDF", b"/Info", b"/Metadata", b"/ID", b"ICCBased", b"Creator", b"Date"):
+        assert marker not in raw, marker
+    out = pymupdf.open(f"{base}.pdf")
+    assert not any(out.metadata[k] for k in ("producer", "creator", "author", "title", "creationDate", "modDate"))
+    for ext in (".pdf", ".txt"):
+        assert os.stat(f"{base}{ext}").st_mtime == 946684800, "fester Zeitstempel 01.01.2000 statt Bearbeitungszeit"

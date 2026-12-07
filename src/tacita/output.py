@@ -1,6 +1,8 @@
 """Schwärzt Seiten als Bild, erzeugt Text mit Platzhaltern und prüft das Ergebnis per OCR gegen."""
 from __future__ import annotations
 
+import os
+
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -151,12 +153,41 @@ def render_pdf(src: Path, dst: Path, boxes: list[Box], dpi: int, verify: bool, l
             w_pt, h_pt = pix.width / scale, pix.height / scale
             target = out.new_page(width=w_pt, height=h_pt)
             target.insert_image(target.rect, stream=pix.tobytes("jpg", jpg_quality=82))
-    out.set_metadata({})
-    out.del_xml_metadata()
     dst.parent.mkdir(parents=True, exist_ok=True)
-    out.save(dst, garbage=4, deflate=True, no_new_id=True)
+    save_without_metadata(out, dst)
     out.close()
     return result, extra
+
+
+# Dateizeit aller Ausgaben: 01.01.2000, damit sie nicht verrät, wann (und in welcher Reihenfolge) geschwärzt wurde
+FIXED_MTIME = 946684800
+
+
+def save_without_metadata(out: pymupdf.Document, dst: Path) -> None:
+    """Keine Info- und XMP-Daten, keine Dokument-ID, kein Farbprofil, kein Hinweis auf MuPDF, feste Dateizeit."""
+    out.set_metadata({})
+    out.del_xml_metadata()
+    cat = out.pdf_catalog()  # neu aufgebaut, nur das Nötige: MuPDF legt Info mit Producer dort ab
+    out.update_object(cat, f"<</Type/Catalog/Pages {out.xref_get_key(cat, 'Pages')[1]}>>")
+    for xref in range(1, out.xref_length()):  # ICC-Farbprofile durch den passenden Gerätefarbraum ersetzen
+        if out.xref_get_key(xref, "Subtype")[1] != "/Image":
+            continue
+        kind, value = out.xref_get_key(xref, "ColorSpace")
+        if kind == "xref":
+            value = out.xref_object(int(value.split()[0]), compressed=True)
+        icc = re.search(r"/ICCBased\s+(\d+)", value)
+        space = icc and {"1": "/DeviceGray", "3": "/DeviceRGB", "4": "/DeviceCMYK"}.get(
+            out.xref_get_key(int(icc.group(1)), "N")[1])
+        if space:
+            out.xref_set_key(xref, "ColorSpace", space)
+    data = bytearray(out.tobytes(garbage=4, deflate=True, no_new_id=True))
+    # Die Kommentarzeile im Kopf gleich lang mit Leerzeichen überschreiben, die Byte-Offsets bleiben gültig
+    start = data.find(b"% Written by")
+    if 0 <= start < 64:
+        end = data.index(b"\n", start)
+        data[start + 1:end] = b" " * (end - start - 1)
+    dst.write_bytes(bytes(data))
+    os.utime(dst, (FIXED_MTIME, FIXED_MTIME))
 
 
 def _preview(page, mat, shift, pix, page_boxes: list[Box], preview_dir: Path) -> dict:

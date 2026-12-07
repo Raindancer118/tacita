@@ -27,7 +27,7 @@ from .detect import (SOURCE_PRIORITY, Finding, cue_findings, entity_key, harmles
                      stream_text, plausible_model_finding, term_findings, trim_entity)
 from .document import ANALYSE_VERSION, SUPPORTED, PageData, analyse, fehlertext
 from .fehlerbericht import bericht
-from .output import boxes_for, heal_text, render_pdf, render_text
+from .output import FIXED_MTIME, boxes_for, heal_text, render_pdf, render_text
 from .placeholders import Registry
 from .rare import matcher as rare_matcher
 from .surrogate import Surrogates
@@ -371,7 +371,9 @@ def _render_doc(job: dict) -> dict:
             {p.index: p.ocr_rotation for p in pages}, s.intern / "vorschau" / job["sha"][:16], allowed)
         text = render_text(pages, findings, labels, boxes + extra, cuts, partial_labels)
         text, healed_text = heal_text(text, verify_matcher, cats, allowed_words)
-        (s.ausgang / f"{job['out_rel']}.txt").write_text(text, encoding="utf-8")
+        txt = s.ausgang / f"{job['out_rel']}.txt"
+        txt.write_text(text, encoding="utf-8")
+        os.utime(txt, (FIXED_MTIME, FIXED_MTIME))
         res.healed = rendered.healed + healed_text
         res.reasons += rendered.leaks_left
         if healed_text:
