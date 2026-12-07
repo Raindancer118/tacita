@@ -1,6 +1,7 @@
 """Optionale zweite Meinung durch ein lokales Sprachmodell (Ollama, LM Studio, llama.cpp-Server).
 
-Das Modell schlägt nur Textstellen vor. Geschwärzt wird deterministisch über die unscharfe Begriffssuche."""
+Das Modell liest jede Seite ganz und nennt in JSON, was geschwärzt wird. Die Balken setzt Tacita selbst: jede genannte
+Stelle wird über die unscharfe Begriffssuche im Seitentext gefunden, auch mit Lesefehlern."""
 from __future__ import annotations
 
 import json
@@ -11,30 +12,43 @@ from urllib.parse import urlparse
 
 from .netguard import is_local
 
-PROMPT = """Du bekommst einen Ausschnitt aus einem deutschen medizinischen Dokument (Arztbrief, Befund, Rechnung).
-Finde alle NAMEN darin:
-- Personen: Patienten, Angehörige, Ärzte, Personal (auch einzelne Vor- oder Nachnamen)
-- Einrichtungen: Kliniken, Praxen, Labore, Krankenkassen, Firmen
-- Orte: Städte, Stadtteile, Straßennamen
-Telefonnummern, E-Mails, Nummern und Daten erkennt ein anderes Programm, die gehören NICHT in die Antwort.
-Ebenfalls nicht: Diagnosen, Krankheiten (auch Morbus Parkinson), Medikamente, Fachabteilungen, Berufsbezeichnungen.
-Gib jeden Namen genau so zurück, wie er im Text steht, auch mit Tippfehlern, und jeden nur einmal.
-Antworte mit einer Zeile je Name, sonst nichts:
-PERSON: Name
-ORGANISATION: Name
-ORT: Name
-Gibt es keine Namen, antworte mit KEINE.
+PROMPT = """Du schwärzt ein deutsches medizinisches Dokument (Arztbrief, Befund, Rechnung) nach DSGVO. Lies die Seite
+vollständig, Zeile für Zeile, auch Kopf- und Fußzeilen, Adressfelder, Tabellen und Unterschriften.
+Finde jede Angabe, die einen Menschen erkennbar macht:
+- PERSON: Patienten, Angehörige, Ärzte, Personal, auch einzelne Vor- oder Nachnamen und Namenskürzel
+- ORGANISATION: Kliniken, Praxen, Labore, Krankenkassen, Firmen, Schulen, Arbeitgeber
+- ORT: Städte, Stadtteile, Gemeinden
+- ADRESSE: Straße mit Hausnummer, Postleitzahl, Postfach
+- KENNUMMER: Versicherten-, Patienten-, Fall-, Akten-, Rechnungs- und Auftragsnummern, Kennzeichen
+- TELEFON, EMAIL, IBAN, URL
+- GEBURTSDATUM
+Nicht schwärzen: Diagnosen, Krankheiten (auch Eigennamen wie Morbus Parkinson), Medikamente, Laborwerte, Beträge,
+Fachabteilungen und Berufsbezeichnungen ohne Namen, Behandlungsdaten.
+Gib jede Angabe genau so zurück, wie sie im Text steht, auch mit Tipp- und Lesefehlern, und jede nur einmal.
+Im Zweifel schwärzen: eine Angabe zu viel ist besser als eine zu wenig.
+Antworte nur mit JSON in dieser Form, ohne weiteren Text:
+{"schwaerzen": [{"text": "Hans Behrendt", "kategorie": "PERSON"}]}
+Gibt es nichts zu schwärzen: {"schwaerzen": []}
 
-Text:
+Seite:
 """
 
-# llama.cpp-Grammatik: nur Zeilen »KATEGORIE: Name« oder KEINE. Ohne sie fängt Qwen3 an, laut nachzudenken,
-# und verbraucht das ganze Antwortbudget. Fremde Server ignorieren das Feld.
-GRAMMATIK = r"""root ::= "KEINE" | zeile+
-zeile ::= ("PERSON" | "ORGANISATION" | "ORT") ": " [^\n]+ "\n"
-"""
+KORREKTUR = """Deine Antwort war ungültig: {fehler}
+Antworte noch einmal auf dieselbe Seite, nur mit gültigem JSON in der Form
+{{"schwaerzen": [{{"text": "...", "kategorie": "PERSON"}}]}}, jede Angabe nur einmal, ohne weiteren Text."""
 
-KATEGORIEN = {"PERSON", "ORGANISATION", "ADRESSE", "ORT", "TELEFON", "EMAIL", "GEBURTSDATUM", "KENNUMMER"}
+KATEGORIEN = {"PERSON", "ORGANISATION", "ORT", "ADRESSE", "KENNUMMER", "TELEFON", "EMAIL", "IBAN", "URL",
+              "GEBURTSDATUM"}
+
+# llama.cpp macht daraus eine Grammatik: das Modell kann dann nur Text in dieser Form erzeugen. Abgeschnittene
+# Antworten (Wiederholungsschleife bis max_tokens) und fremde Server ohne Schema-Unterstützung fängt pruefen().
+SCHEMA = {"type": "object", "required": ["schwaerzen"], "additionalProperties": False, "properties": {
+    "schwaerzen": {"type": "array", "items": {
+        "type": "object", "required": ["text", "kategorie"], "additionalProperties": False,
+        "properties": {"text": {"type": "string", "minLength": 1, "maxLength": 120},
+                       "kategorie": {"type": "string", "enum": sorted(KATEGORIEN)}}}}}}
+VERSUCHE = 3  # erste Antwort plus zwei Korrekturen, danach muss ein Mensch drüberschauen
+MAX_TOKENS = 1500
 
 
 class LlmError(RuntimeError):
@@ -59,28 +73,37 @@ def reachable(url: str, timeout: float = 5) -> bool:
         return False
 
 
-def ask(url: str, model: str, text: str, timeout: float = 300) -> list[tuple[str, str]]:
+class UngueltigeAntwort(LlmError):
+    def __init__(self, fehler: str, raw: str = ""):
+        super().__init__(f"Antwort des Sprachmodells ungültig: {fehler}")
+        self.fehler, self.raw = fehler, raw
+
+
+def frage(url: str, model: str, messages: list[dict], timeout: float = 300) -> str:
+    """Eine Anfrage, Antwort als Rohtext. JSON-Schema ist gesetzt, damit llama.cpp nur gültige Form erzeugt."""
     check_endpoint(url)
     body = json.dumps({
-        "model": model, "temperature": 0, "stream": True, "max_tokens": 400, "grammar": GRAMMATIK,
-        "messages": [{"role": "user", "content": PROMPT + text}],
+        "model": model, "temperature": 0, "stream": True, "max_tokens": MAX_TOKENS, "messages": messages,
+        "response_format": {"type": "json_schema", "json_schema": {"name": "schwaerzen", "schema": SCHEMA}},
     }).encode()
     req = urllib.request.Request(url.rstrip("/") + "/v1/chat/completions", body,
                                  {"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            content = _read_until_repeat(resp)
+            return _bis_zur_wiederholung(resp)
     except Exception as e:
         raise LlmError(f"Sprachmodell nicht erreichbar: {e}") from e
-    return parse(content)
 
 
-def _read_until_repeat(resp) -> str:
-    """Liest gestreamte Antworten (SSE) Zeile für Zeile und hört bei der ersten wiederholten Zeile auf: dann ist
-    die Liste fertig und das Modell läuft nur noch im Kreis. Server ohne Streaming liefern einfach JSON."""
+_EINTRAG = re.compile(r"\{[^{}]*\}")
+
+
+def _bis_zur_wiederholung(resp) -> str:
+    """Liest gestreamte Antworten (SSE) und hört beim ersten wiederholten Eintrag auf: dann ist die Liste fertig und
+    das Modell läuft nur noch im Kreis. Die Liste bis dahin wird geschlossen und gilt. Ohne Streaming: JSON."""
     if "event-stream" not in (resp.headers.get("Content-Type") or ""):
         return json.loads(resp.read())["choices"][0]["message"]["content"] or ""
-    text, seen, checked = "", set(), 0
+    text, seen, pos = "", set(), 0
     for raw in resp:
         line = raw.decode("utf-8", "replace").strip()
         if not line.startswith("data:"):
@@ -89,18 +112,83 @@ def _read_until_repeat(resp) -> str:
         if data == "[DONE]":
             break
         try:
-            delta = json.loads(data)["choices"][0].get("delta", {}).get("content") or ""
+            text += json.loads(data)["choices"][0].get("delta", {}).get("content") or ""
         except (json.JSONDecodeError, KeyError, IndexError):
             continue
-        text += delta
-        done = text.split("\n")[:-1]  # fertige Zeilen, die letzte ist noch unvollständig
-        for i in range(checked, len(done)):
-            key = done[i].strip()
-            if key and key in seen:
-                return "\n".join(done[:i])  # Wiederholung: Verbindung schließen beendet auch die Erzeugung
+        for m in _EINTRAG.finditer(text, pos):
+            key = re.sub(r"\s+", "", m.group())
+            if key in seen:  # Verbindung schließen beendet auch die Erzeugung
+                return text[:m.start()].rstrip().rstrip(",") + "]}"
             seen.add(key)
-        checked = len(done)
+            pos = m.end()
     return text
+
+
+def pruefen(raw: str) -> list[tuple[str, str]]:
+    """Antwort gegen das Schema prüfen. Wirft UngueltigeAntwort mit einem Satz, den das Modell verstehen kann."""
+    content = re.sub(r"<think>.*?</think>", "", raw, flags=re.S).strip()
+    content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content)
+    try:
+        data = json.loads(content)
+    except json.JSONDecodeError as e:
+        raise UngueltigeAntwort(f"kein gültiges JSON ({e.msg}, Zeichen {e.pos})", raw) from None
+    if not isinstance(data, dict) or not isinstance(data.get("schwaerzen"), list):
+        raise UngueltigeAntwort('es fehlt die Liste "schwaerzen" auf oberster Ebene', raw)
+    out = []
+    for i, item in enumerate(data["schwaerzen"], 1):
+        if not isinstance(item, dict) or not isinstance(item.get("text"), str):
+            raise UngueltigeAntwort(f'Eintrag {i} hat kein Feld "text" mit einer Zeichenkette', raw)
+        cat = str(item.get("kategorie", "")).upper()
+        if cat not in KATEGORIEN:
+            raise UngueltigeAntwort(f'Eintrag {i} hat die unbekannte Kategorie "{item.get("kategorie")}", erlaubt: '
+                                    + ", ".join(sorted(KATEGORIEN)), raw)
+        if item["text"].strip() and (item["text"].strip(), cat) not in out:
+            out.append((item["text"].strip(), cat))
+    return out
+
+
+class Leser:
+    """Schickt Seiten parallel an das Sprachmodell. Eine ungültige Antwort geht mit der Fehlermeldung zurück an das
+    Modell, hinten in die Warteschlange: die übrigen Seiten laufen derweil weiter.
+    `with Leser(url, model) as l: l.lesen(text).result()`"""
+
+    def __init__(self, url: str, model: str, parallel: int = 2):
+        from concurrent.futures import ThreadPoolExecutor
+        self.url, self.model = url, model
+        self.pool = ThreadPoolExecutor(parallel, thread_name_prefix="sprachmodell")
+
+    def lesen(self, text: str):
+        from concurrent.futures import Future
+        fut: Future = Future()
+        self._los(fut, [{"role": "user", "content": PROMPT + text}], 1)
+        return fut
+
+    def _los(self, fut, messages, n):
+        try:
+            self.pool.submit(self._versuch, fut, messages, n)
+        except RuntimeError as e:  # Pool schon geschlossen: Lauf angehalten
+            fut.set_exception(LlmError(str(e)))
+
+    def _versuch(self, fut, messages, n):
+        if fut.cancelled():
+            return
+        try:
+            raw = frage(self.url, self.model, messages)
+            fut.set_result(pruefen(raw))
+        except UngueltigeAntwort as e:
+            if n >= VERSUCHE:
+                fut.set_exception(e)
+            else:
+                self._los(fut, messages[:1] + [{"role": "assistant", "content": raw},
+                                               {"role": "user", "content": KORREKTUR.format(fehler=e.fehler)}], n + 1)
+        except BaseException as e:  # noqa: BLE001 - landet beim Aufrufer
+            fut.set_exception(e)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.pool.shutdown(wait=False, cancel_futures=True)
 
 
 def chunks(text: str, limit: int) -> list[str]:
@@ -130,29 +218,3 @@ def answer(url: str, model: str, prompt: str, timeout: float = 120) -> str:
             return json.loads(resp.read())["choices"][0]["message"]["content"] or ""
     except Exception as e:
         raise LlmError(f"Sprachmodell nicht erreichbar: {e}") from e
-
-
-def parse(content: str) -> list[tuple[str, str]]:
-    """Zeilenform »PERSON: Name« (knapp, schnell zu schreiben) oder das frühere JSON."""
-    content = re.sub(r"<think>.*?</think>", "", content, flags=re.S)
-    m = re.search(r"\{.*\}", content, re.S)
-    if m:
-        try:
-            data = json.loads(m.group(0))
-        except json.JSONDecodeError:
-            data = None
-        if isinstance(data, dict):
-            out = []
-            for item in data.get("funde", []):
-                if isinstance(item, dict) and isinstance(item.get("text"), str) and item["text"].strip():
-                    cat = str(item.get("kategorie", "")).upper()
-                    if cat in KATEGORIEN:  # unbekannte Kategorie: meist eine Halluzination, nicht schwärzen
-                        out.append((item["text"].strip(), cat))
-            return out
-    out = []
-    for line in content.splitlines():
-        m = re.match(r"\s*[-*•]?\s*([A-ZÄÖÜa-zäöü]+)\s*:\s*(.+?)\s*$", line)
-        if m and m.group(1).upper() in KATEGORIEN and m.group(2).strip(" ,;") \
-                and m.group(2).strip(" ,;").upper() != "KEINE":
-            out.append((m.group(2).strip(" ,;"), m.group(1).upper()))
-    return out

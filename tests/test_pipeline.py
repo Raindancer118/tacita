@@ -204,13 +204,6 @@ def test_model_findings_must_look_like_what_they_claim(workspace, text, category
     assert _keep(s, Finding(0, "ocr", (0,), category, "x", source, 0.95, text)) is keep
 
 
-def test_unknown_llm_categories_are_dropped():
-    from tacita.llm import parse
-    out = parse('{"funde": [{"text": "Hoffmann", "kategorie": "PERSON"}, {"text": "Hypertonie", "kategorie": "DIAGNOSE"},'
-                ' {"text": "x", "kategorie": ""}]}')
-    assert out == [("Hoffmann", "PERSON")]
-
-
 def test_text_layer_boxes_hug_the_glyphs():
     """Balken sollen nur den Text abdecken, nicht den Zeilenabstand drumherum."""
     from tacita.document import _layer_words
@@ -769,6 +762,18 @@ def test_tesseract_gets_grayscale_images(workspace, monkeypatch):
     assert seen and set(seen) == {0}, f"PNG-Farbtypen: {set(seen)} (0 = grau, 2 = RGB)"
 
 
+def _lader_leer():
+    """Ein früherer Test kann noch ein echtes Modell im Vorlade-Faden laden. Warten, bis er frei ist."""
+    from concurrent.futures import Future
+
+    from tacita import pipeline
+    pipeline.vergessen()
+    if pipeline._LADER is not None:
+        f = Future()
+        pipeline._LADER.put((f, None, "leer"))
+        f.exception(timeout=300)
+
+
 def test_ki_models_load_while_documents_are_read(workspace, monkeypatch):
     """GLiNER braucht rund 7 s zum Laden. Das passiert parallel zum Lesen statt danach."""
     from tacita import ner, pipeline
@@ -777,6 +782,7 @@ def test_ki_models_load_while_documents_are_read(workspace, monkeypatch):
     set_option(workspace, "ki_erkennung", True)
     set_option(workspace, "ki_zweitmodell", "")
     make_digital(workspace / "Eingang" / "brief.pdf", ARZTBRIEF)
+    _lader_leer()
     order = []
     monkeypatch.setattr(pipeline, "_load_model", lambda s, kind, stack=None: order.append(f"lade {kind}") or object())
     monkeypatch.setattr(ner, "ner_findings", lambda *a, **k: [])
@@ -994,3 +1000,60 @@ def test_files_tacita_cannot_read_are_named_in_the_summary(workspace: Path):
     run(workspace, on_event=events.append)
     hints = [e for e in events if e["event"] == "done"][0]["summary"]["hinweise"]
     assert any("2 Dateien" in h and ".xyz" in h for h in hints), hints
+
+
+def _llm_on(workspace, monkeypatch, answers):
+    """Sprachmodell eingeschaltet, Server und Antworten gefälscht: answers(seitentext, versuch) -> Rohtext."""
+    from tacita import llm, pipeline
+    from tacita.config import set_option
+    set_option(workspace, "sprachmodell.aktiv", True)
+    set_option(workspace, "sprachmodell.quelle", "extern")
+    set_option(workspace, "sprachmodell.adresse", "http://127.0.0.1:9")
+    set_option(workspace, "ki_erkennung", False)
+    monkeypatch.setattr(pipeline, "llm_problem", lambda _s: None)
+    monkeypatch.setattr(pipeline, "_load_model", lambda s, kind, stack=None: "http://127.0.0.1:9")
+    calls = []
+
+    def frage(_url, _model, messages, timeout=300):
+        calls.append(messages)
+        return answers(messages[0]["content"], len(messages) // 2 + 1)
+    monkeypatch.setattr(llm, "frage", frage)
+    return calls
+
+
+def test_the_language_model_reads_every_page_and_redacts_what_it_names(workspace, monkeypatch):
+    """Ein Name, den keine Regel und keine KI kennt, wird geschwärzt, weil das Sprachmodell ihn nennt. Die erste
+    Antwort ist kaputt: sie geht mit dem Fehler zurück, die zweite gilt."""
+    import json
+    text = ARZTBRIEF.replace("Die Ehefrau Ilse Behrendt war", "Nachbar Quirinus Zwackelmann war")
+
+    def answers(page, versuch):
+        if versuch == 1:
+            return '{"schwaerzen": [{"text": "Quirinus'
+        return json.dumps({"schwaerzen": [{"text": "Quirinus Zwackelmann", "kategorie": "PERSON"}]})
+    calls = _llm_on(workspace, monkeypatch, answers)
+    make_digital(workspace / "Eingang" / "brief.pdf", text)
+    result = run(workspace)
+    out = (workspace / "Ausgang" / f"{result.documents[0].out_relpath}.txt").read_text(encoding="utf-8")
+    assert "Zwackelmann" not in out and "Quirinus" not in out
+    assert any(len(m) == 3 and "ungültig" in m[2]["content"] for m in calls), "Korrektur wurde angefragt"
+    assert "Seite:" in calls[0][0]["content"] and "Lindenallee" in calls[0][0]["content"], "ganze Seite gelesen"
+
+
+def test_a_page_the_language_model_cannot_answer_goes_to_review(workspace, monkeypatch):
+    """Bleibt die Antwort ungültig, darf das Dokument nicht als sicher gelten."""
+    _llm_on(workspace, monkeypatch, lambda page, versuch: "Ich kann das nicht.")
+    make_digital(workspace / "Eingang" / "brief.pdf", ARZTBRIEF)
+    result = run(workspace)
+    doc = result.documents[0]
+    assert doc.status != "OK" and any("Sprachmodell" in r for r in doc.reasons), (doc.status, doc.reasons)
+
+
+def test_progress_tells_how_many_pages_each_document_had(workspace):
+    """Die App rechnet daraus »Sekunden je Seite«."""
+    make_digital(workspace / "Eingang" / "brief.pdf", ARZTBRIEF)
+    events = []
+    run(workspace, on_event=events.append)
+    progress = [e for e in events if e["event"] == "progress"]
+    assert progress and all(e.get("seiten") == 1 for e in progress if e["phase"] in ("lesen", "schwaerzen", "ki")), \
+        progress

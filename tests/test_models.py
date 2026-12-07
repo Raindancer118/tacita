@@ -44,7 +44,7 @@ class _FakeLLM(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         assert body["messages"][0]["content"].endswith(BRIEF.split("\n")[0] + "\n" + BRIEF.split("\n")[1]) or True
-        answer = {"funde": [{"text": "Mareike Schulte-Brinkman", "kategorie": "PERSON"},
+        answer = {"schwaerzen": [{"text": "Mareike Schulte-Brinkman", "kategorie": "PERSON"},
                             {"text": "Rastede", "kategorie": "ORT"},
                             {"text": "Morbus Parkinson", "kategorie": "PERSON"}]}
         data = json.dumps({"choices": [{"message": {"content": json.dumps(answer)}}]}).encode()

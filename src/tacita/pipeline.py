@@ -544,8 +544,8 @@ def _model_key(s: Settings, kind: str) -> str:
         name = f"{s.opt('ki_zweitmodell')}-{s.opt('datumsangaben')}-{DEID_MIN}"
     else:
         llm = s.opt("sprachmodell") or {}
-        from .llm_runtime import nutzbar
-        stufe = nutzbar(llm.get("stufe") or "qwen3-4b") or llm.get("stufe")
+        from .llm_runtime import aufgeloest, nutzbar
+        stufe = nutzbar(aufgeloest(llm.get("stufe"), auslagern=bool(llm.get("auslagern")))) or llm.get("stufe")
         name = (f"tacita-{stufe}" if llm.get("quelle", "tacita") == "tacita"
                 else f"{llm.get('modell')}-{llm.get('adresse')}")
     return hashlib.sha256(f"{name}-{ANALYSE_VERSION}".encode()).hexdigest()[:12]
@@ -887,7 +887,8 @@ def _run(ws: Path, progress, emit, cancel) -> RunResult:
             if streams:
                 streams[0].put(r if "error" not in r else {"rel": r["rel"], "skip": True})
             say(f"[{i}/{len(files)}] gelesen: {r['rel']}")
-            emit({"event": "progress", "phase": "lesen", "done": i, "total": len(files), "doc": r["rel"]})
+            emit({"event": "progress", "phase": "lesen", "done": i, "total": len(files), "doc": r["rel"],
+                  "seiten": r.get("pages", 0)})
             if r.get("live"):
                 emit({"event": "focus", "phase": "lesen", "doc": r["rel"], "pages": r["live"]})
             check()
@@ -991,7 +992,8 @@ def _run(ws: Path, progress, emit, cancel) -> RunResult:
                 emit({"event": "preview", "doc": res.relpath, "pages": res.pages, **pv})
             emit({"event": "doc_done", "doc": res.relpath, "status": res.status, "reasons": res.reasons,
                   "hints": res.hints, "out": res.out_relpath, "bericht": res.bericht})
-            emit({"event": "progress", "phase": "schwaerzen", "done": i, "total": len(jobs), "doc": res.relpath})
+            emit({"event": "progress", "phase": "schwaerzen", "done": i, "total": len(jobs), "doc": res.relpath,
+                  "seiten": res.pages})
             check()
     finally:
         _save_json(status_path, status)
@@ -1260,22 +1262,42 @@ def _run_models(s: Settings, analysed: list[dict], base_terms: list[Term], say, 
     return extra
 
 
+LLM_VORAUS = 3  # so viele Dokumente liegen beim Sprachmodell schon in der Warteschlange
+
+
 def _run_kind(s, kind, analysed, extra, llm_cfg, say, emit, check, stack, total: int | None = None):
     model = None
+    leser = None
+    anfragen: dict[int, object] = {}  # Dokument-Nr -> beim Sprachmodell eingereihte Seiten (oder deren Fehler)
     total = len(analysed) if total is None else total
     emit({"event": "phase", "name": kind, "total": total})
+
+    def cache_of(b):
+        return _cache_path(s, kind, f"{b['sha']}-{_model_key(s, kind)}")
+
+    def vorlegen(j):
+        b = analysed[j]
+        if j in anfragen or b.get("skip") or cache_of(b).exists():
+            return
+        try:
+            anfragen[j] = _llm_anfragen(s, leser, b)
+        except Exception as e:  # noqa: BLE001 - zählt erst, wenn das Dokument dran ist
+            anfragen[j] = e
+
     for i, a in enumerate(analysed, 1):
         check()
         if a.get("skip"):  # nicht lesbar, zählt aber für den Fortschritt
-            emit({"event": "progress", "phase": kind, "done": i, "total": total, "doc": a["rel"]})
+            emit({"event": "progress", "phase": kind, "done": i, "total": total, "doc": a["rel"],
+                  "seiten": a.get("pages", 0)})
             continue
-        cache = _cache_path(s, kind, f"{a['sha']}-{_model_key(s, kind)}")
+        cache = cache_of(a)
         cached = read_json(cache)
         if isinstance(cached, list):
             cached = [Finding.from_list(v) for v in cached]
             extra[a["rel"]] += cached
             _emit_focus(s, emit, kind, a, cached)
-            emit({"event": "progress", "phase": kind, "done": i, "total": total, "doc": a["rel"]})
+            emit({"event": "progress", "phase": kind, "done": i, "total": total, "doc": a["rel"],
+                  "seiten": a.get("pages", 0)})
             continue
         if model is None:
             emit({"event": "detail", "text": {"ki": "KI-Modell wird geladen", "deid": "Klinik-Sprachmodell wird geladen",
@@ -1284,19 +1306,29 @@ def _run_kind(s, kind, analysed, extra, llm_cfg, say, emit, check, stack, total:
             model = _interruptible(lambda: vorab.result() if vorab else _load_model(s, kind, stack), check)
             emit({"event": "detail", "text": ""})
         try:
-            found = _read_with_model(s, kind, model, a, llm_cfg, emit, check)
+            if kind == "sprachmodell":
+                if leser is None:
+                    from .llm import Leser
+                    leser = stack.enter_context(Leser(model, llm_cfg.get("modell") or "lokal"))
+                for j in range(i - 1, min(len(analysed), i - 1 + LLM_VORAUS)):
+                    vorlegen(j)
+                found = _llm_funde(s, a, anfragen.pop(i - 1, None), emit, check)
+            else:
+                found = _read_with_model(s, kind, model, a, llm_cfg, emit, check)
         except Exception as e:  # noqa: BLE001 - ein Dokument darf den Lauf nicht beenden
             # Ohne Cache: beim nächsten Lauf wird es noch einmal versucht. Bis dahin muss ein Mensch drüberschauen.
             reader = {"ki": "KI", "deid": "Klinik-Sprachmodell"}.get(kind, "Sprachmodell")
             a.setdefault("modell_fehler", []).append(f"{reader} konnte das Dokument nicht lesen ({fehlertext(e)})")
             say(f"[{i}/{total}] {reader} fehlgeschlagen: {a['rel']}: {fehlertext(e)}")
-            emit({"event": "progress", "phase": kind, "done": i, "total": total, "doc": a["rel"]})
+            emit({"event": "progress", "phase": kind, "done": i, "total": total, "doc": a["rel"],
+                  "seiten": a.get("pages", 0)})
             continue
         write_json(cache, [f.to_list() for f in found])
         extra[a["rel"]] += found
         _emit_focus(s, emit, kind, a, found)
         say(f"[{i}/{total}] {'KI' if kind == 'ki' else 'Sprachmodell'}: {a['rel']}")
-        emit({"event": "progress", "phase": kind, "done": i, "total": total, "doc": a["rel"]})
+        emit({"event": "progress", "phase": kind, "done": i, "total": total, "doc": a["rel"],
+                  "seiten": a.get("pages", 0)})
     if getattr(model, "device", "cpu") != "cpu":
         del model  # Grafikspeicher für das nächste Modell und das Gegenlesen freigeben
         import torch
@@ -1323,23 +1355,43 @@ def _read_with_model(s: Settings, kind: str, model, a: dict, llm_cfg: dict, emit
             from .ner import ner_findings
             found += ner_findings(model, p.index, st, text, offsets, KI_MIN,
                                   s.exceptions)
-        else:
-            from .llm import ask
-            emit({"event": "detail", "text": f"Sprachmodell liest {a['rel']}"
-                  + (f", Seite {p.index + 1}" if a.get("pages", 1) > 1 else "")})
-            from .llm import chunks
-            from .llm_runtime import MAX_ZEICHEN
-            hits = []
-            for part in chunks(text, MAX_ZEICHEN):
-                hits += _interruptible(lambda: ask(model, llm_cfg.get("modell") or "lokal", part), check)
-            emit({"event": "detail", "text": ""})
-            hits = [(trim_entity(t, c), c) for t, c in hits]
-            terms = [Term(t, c, "sprachmodell") for t, c in hits
-                     if len(plain(t)) >= 2 and not is_exception(t, s.exceptions)]
-            for stn, ws_ in p.streams.items():
-                found += [Finding(f.page, f.stream, f.words, f.category, entity_key(f.category, f.text),
-                                  "sprachmodell", 0.8, f.text)
-                          for f in term_findings(p.index, stn, ws_, TermMatcher(terms))]
+    return found
+
+
+def _llm_anfragen(s: Settings, leser, a: dict) -> list:
+    """Alle Seiten eines Dokuments beim Sprachmodell einreihen. Es liest jede Seite ganz, lange Seiten in Stücken."""
+    from .llm import chunks
+    from .llm_runtime import MAX_ZEICHEN
+    out = []
+    for p in load_pages(s, a["sha"]):
+        words = p.streams.get(p.text_stream(), [])
+        if words:
+            text, _ = stream_text(words)
+            out.append((p, [leser.lesen(part) for part in chunks(text, MAX_ZEICHEN)]))
+    return out
+
+
+def _llm_funde(s: Settings, a: dict, anfragen, emit, check) -> list[Finding]:
+    """Antworten einsammeln und jede genannte Stelle auf ihrer Seite schwärzen, über die unscharfe Begriffssuche
+    in allen Textebenen der Seite (OCR und Textschicht)."""
+    if isinstance(anfragen, Exception):
+        raise anfragen
+    found = []
+    for p, futures in anfragen or []:
+        taetigkeit.melde(f"Sprachmodell liest Seite {p.index + 1} von {a.get('pages', 1)} · {a['rel']}")
+        emit({"event": "detail", "text": f"Sprachmodell liest {a['rel']}"
+              + (f", Seite {p.index + 1}" if a.get("pages", 1) > 1 else "")})
+        hits = []
+        for fut in futures:
+            hits += _interruptible(fut.result, check)
+        hits = [(trim_entity(t, c), c) for t, c in hits]
+        terms = [Term(t, c, "sprachmodell") for t, c in hits
+                 if len(plain(t)) >= 2 and not is_exception(t, s.exceptions)]
+        for stn, ws_ in p.streams.items():
+            found += [Finding(f.page, f.stream, f.words, f.category, entity_key(f.category, f.text),
+                              "sprachmodell", 0.8, f.text)
+                      for f in term_findings(p.index, stn, ws_, TermMatcher(terms))]
+    emit({"event": "detail", "text": ""})
     return found
 
 
@@ -1372,10 +1424,10 @@ def _load_model(s: Settings, kind: str, stack: contextlib.ExitStack | None = Non
     if cfg.get("quelle", "tacita") == "tacita":
         from . import llm_runtime
         from .ner import NerUnavailable
-        stufe = llm_runtime.nutzbar(cfg.get("stufe") or "qwen3-4b")
+        stufe = llm_runtime.nutzbar(llm_runtime.aufgeloest(cfg.get("stufe"), auslagern=bool(cfg.get("auslagern"))))
         if stufe is None:
             raise NerUnavailable("Kein Sprachmodell heruntergeladen (Einstellungen, Sprachmodell)")
-        server = llm_runtime.Server(stufe)
+        server = llm_runtime.Server(stufe, auslagern=bool(cfg.get("auslagern")))
         if stack is None:
             return server.__enter__()
         stack.callback(server.__exit__, None, None, None)  # schon vor dem Start, damit Anhalten ihn sicher beendet
@@ -1399,7 +1451,7 @@ def llm_problem(s: Settings) -> str | None:
     cfg = s.opt("sprachmodell") or {}
     if cfg.get("quelle", "tacita") == "tacita":
         from . import llm_runtime
-        stufe = cfg.get("stufe") or "qwen3-4b"
+        stufe = llm_runtime.aufgeloest(cfg.get("stufe"), auslagern=bool(cfg.get("auslagern")))
         if llm_runtime.nutzbar(stufe):
             return None
         name = next((m["name"] for m in llm_runtime.MODELLE if m["id"] == stufe), stufe)
