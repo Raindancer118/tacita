@@ -419,3 +419,10 @@ def test_a_finished_part_file_is_taken_instead_of_asking_again(tmp_path, monkeyp
     monkeypatch.setattr(rt.urllib.request, "urlopen", antwort_416)
     rt.download("https://x/b", tmp_path / "b", sha, len(data) + 1, lambda d, t: None)
     assert (tmp_path / "b").read_bytes() == data
+
+
+def test_draft_flags_match_llama_cpp_b13046():
+    """b13046 hat --draft-max entfernt (Server bricht ab), gültig sind --spec-draft-n-max/-n-min."""
+    args = rt.server_args(Path("m.gguf"), 1, None, True, 1, entwurf=Path("d.gguf"))
+    assert "--draft-max" not in args and "--draft-min" not in args
+    assert args[args.index("-md") + 1] == "d.gguf" and "--spec-draft-n-max" in args and "-ngld" in args

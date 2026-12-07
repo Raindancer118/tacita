@@ -572,7 +572,7 @@ def server_args(model: Path, port: int, threads: int | None, full_gpu: bool = Tr
     if mmproj:
         args += ["--mmproj", str(mmproj)]
     if entwurf:
-        args += ["-md", str(entwurf), "-ngld", "99", "--draft-max", "16", "--draft-min", "1"]
+        args += ["-md", str(entwurf), "-ngld", "99", "--spec-draft-n-max", "16", "--spec-draft-n-min", "1"]
     args += ["-np", str(slots), "-ctk", "q8_0", "-ctv", "q8_0", "-fa", "on", "--reasoning-budget", "0", "--offline"]
     if threads:
         args += ["--threads", str(threads)]
