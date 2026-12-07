@@ -9,10 +9,11 @@ Diese Datei zeigt die App nach einem Update an, und sie steht auf der Release-Se
 - Der Knopf „Eingang öffnen“ oben auf jeder Seite öffnet den Eingangsordner.
 - iPhone-Fotos (HEIC) und Word-Dateien (DOCX) werden jetzt gelesen und geschwärzt.
 - QR-Codes und Strichcodes werden geschwärzt, samt der lesbaren Nummer darunter. Sie tragen auf Etiketten, Medikationsplänen und Überweisungen oft Name und Versichertennummer. Abschaltbar unter Einstellungen, „Was geschwärzt wird“, und im Editor einzeln freizugeben.
+- Namen von Ärztinnen und Ärzten lassen sich stehen lassen: Einstellungen, „Was geschwärzt wird“, „Ärztinnen und Ärzte“. Erkannt werden sie an Titel oder Rolle, etwa „Dr. Hoffmann“ oder „Oberärztin Weber“. Patienten und Angehörige bleiben immer geschwärzt, auch mit Doktortitel.
+- Wichtig: Schief eingelegte Scans und Handyfotos werden jetzt vor dem Lesen gerade gestellt. Bisher konnte eine etwa 8° schiefe Seite falsch gedreht werden. Dann blieben Namen sichtbar, obwohl das Dokument als „OK“ galt. Tacita liest deshalb beim ersten Lauf nach dem Update alle Scans neu, das dauert länger als sonst.
 - Dateien, die Tacita nicht lesen kann, stehen am Ende in der Zusammenfassung.
 - Knöpfe und Seitenleiste haben Symbole, damit man schneller sieht, was ein Klick tut.
 - Wer den Schalter „Unterschriften“ umlegt, bekommt bereits geschwärzte Dokumente jetzt neu. Vorher blieben sie wie sie waren.
-- Beim ersten Lauf nach dem Update schwärzt Tacita alle Dokumente einmal neu, ohne sie neu zu lesen.
 
 ## 0.11.1
 
