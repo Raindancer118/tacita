@@ -958,3 +958,28 @@ def test_a_better_redaction_logic_redoes_old_results(workspace: Path, monkeypatc
     assert run(workspace).rendered == 0
     monkeypatch.setattr(pipeline, "RENDER_VERSION", pipeline.RENDER_VERSION + 1)
     assert run(workspace).rendered == 1
+
+
+def test_a_model_error_on_one_document_does_not_stop_the_run(workspace, monkeypatch):
+    """Ein Dokument bringt die KI zum Absturz: die anderen werden trotzdem fertig, das eine landet in der Prüfliste."""
+    from tacita import ner, pipeline
+    from tacita.config import set_option
+
+    set_option(workspace, "ki_erkennung", True)
+    set_option(workspace, "ki_zweitmodell", "")
+    make_digital(workspace / "Eingang" / "gut.pdf", ARZTBRIEF)
+    make_digital(workspace / "Eingang" / "schlecht.pdf", RECHNUNG)
+    monkeypatch.setattr(pipeline, "_load_model", lambda s, kind, stack=None: object())
+
+    def ner_findings(model, page, stream, text, *a, **k):
+        if "Rechnung" in text or "RECHNUNG" in text:
+            raise RuntimeError("CUDA out of memory")
+        return []
+    monkeypatch.setattr(ner, "ner_findings", ner_findings)
+    docs = {d.relpath: d for d in run(workspace).documents}
+    assert docs["gut.pdf"].status == "OK"
+    assert docs["schlecht.pdf"].status == "PRÜFEN"
+    assert any("KI" in r for r in docs["schlecht.pdf"].reasons), docs["schlecht.pdf"].reasons
+    monkeypatch.setattr(ner, "ner_findings", lambda *a, **k: [])
+    docs = {d.relpath: d for d in run(workspace).documents}
+    assert docs["schlecht.pdf"].status == "OK", "beim nächsten Lauf wird es noch einmal versucht"

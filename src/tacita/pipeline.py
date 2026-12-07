@@ -385,6 +385,7 @@ def _render_doc(job: dict) -> dict:
             raise
         res.healed = rendered.healed + healed_text
         res.reasons += rendered.leaks_left
+        res.reasons += job.get("modell_fehler", [])
         if healed_text:
             res.reasons.append(f"Textausgabe: {healed_text} Reste nachträglich ersetzt")
         if job.get("geprueft"):
@@ -738,6 +739,8 @@ def _run(ws: Path, progress, emit, cancel) -> RunResult:
         sha = by_rel[rel]["sha"]
         save_funde(s, sha, flist, {fkey(f): lab for f, lab in zip(flist, labels)})
         job = _doc_job(s, rel, sha, out_rel, findings[rel], labels, sorted({f.text for f, _ in freed.get(rel, [])}))
+        if by_rel[rel].get("modell_fehler"):
+            job["modell_fehler"] = by_rel[rel]["modell_fehler"]
         fp = _fingerprint(s, job)
         prev = status.get(rel)
         outputs_exist = all((s.ausgang / f"{out_rel}{ext}").exists() for ext in (".pdf", ".txt"))
@@ -1058,42 +1061,15 @@ def _run_kind(s, kind, analysed, extra, llm_cfg, say, emit, check, stack, total:
             vorab = _VORAB.pop(kind, None)
             model = _interruptible(lambda: vorab.result() if vorab else _load_model(s, kind, stack), check)
             emit({"event": "detail", "text": ""})
-        found = []
-        pages = load_pages(s, a["sha"])
-        reader = {"ki": "KI", "deid": "Klinik-Sprachmodell"}.get(kind, "Sprachmodell")
-        for p in pages:
-            check()
-            taetigkeit.melde(f"{reader} liest Seite {p.index + 1} von {len(pages)} · {a['rel']}")
-            st = p.text_stream()
-            words = p.streams.get(st, [])
-            if not words:
-                continue
-            text, offsets = stream_text(words)
-            if kind == "deid":
-                from .deid_model import deid_findings
-                found += deid_findings(model, p.index, st, text, offsets, s.exceptions,
-                                       keep_dates=s.opt("datumsangaben") != "schwaerzen")
-            elif kind == "ki":
-                from .ner import ner_findings
-                found += ner_findings(model, p.index, st, text, offsets, KI_MIN,
-                                      s.exceptions)
-            else:
-                from .llm import ask
-                emit({"event": "detail", "text": f"Sprachmodell liest {a['rel']}"
-                      + (f", Seite {p.index + 1}" if a.get("pages", 1) > 1 else "")})
-                from .llm import chunks
-                from .llm_runtime import MAX_ZEICHEN
-                hits = []
-                for part in chunks(text, MAX_ZEICHEN):
-                    hits += _interruptible(lambda: ask(model, llm_cfg.get("modell") or "lokal", part), check)
-                emit({"event": "detail", "text": ""})
-                hits = [(trim_entity(t, c), c) for t, c in hits]
-                terms = [Term(t, c, "sprachmodell") for t, c in hits
-                         if len(plain(t)) >= 2 and not is_exception(t, s.exceptions)]
-                for stn, ws_ in p.streams.items():
-                    found += [Finding(f.page, f.stream, f.words, f.category, entity_key(f.category, f.text),
-                                      "sprachmodell", 0.8, f.text)
-                              for f in term_findings(p.index, stn, ws_, TermMatcher(terms))]
+        try:
+            found = _read_with_model(s, kind, model, a, llm_cfg, emit, check)
+        except Exception as e:  # noqa: BLE001 - ein Dokument darf den Lauf nicht beenden
+            # Ohne Cache: beim nächsten Lauf wird es noch einmal versucht. Bis dahin muss ein Mensch drüberschauen.
+            reader = {"ki": "KI", "deid": "Klinik-Sprachmodell"}.get(kind, "Sprachmodell")
+            a.setdefault("modell_fehler", []).append(f"{reader} konnte das Dokument nicht lesen ({fehlertext(e)})")
+            say(f"[{i}/{total}] {reader} fehlgeschlagen: {a['rel']}: {fehlertext(e)}")
+            emit({"event": "progress", "phase": kind, "done": i, "total": total, "doc": a["rel"]})
+            continue
         write_json(cache, [f.to_list() for f in found])
         extra[a["rel"]] += found
         _emit_focus(s, emit, kind, a, found)
@@ -1103,6 +1079,46 @@ def _run_kind(s, kind, analysed, extra, llm_cfg, say, emit, check, stack, total:
         del model  # Grafikspeicher für das nächste Modell und das Gegenlesen freigeben
         import torch
         torch.cuda.empty_cache()
+
+
+def _read_with_model(s: Settings, kind: str, model, a: dict, llm_cfg: dict, emit, check) -> list[Finding]:
+    found = []
+    pages = load_pages(s, a["sha"])
+    reader = {"ki": "KI", "deid": "Klinik-Sprachmodell"}.get(kind, "Sprachmodell")
+    for p in pages:
+        check()
+        taetigkeit.melde(f"{reader} liest Seite {p.index + 1} von {len(pages)} · {a['rel']}")
+        st = p.text_stream()
+        words = p.streams.get(st, [])
+        if not words:
+            continue
+        text, offsets = stream_text(words)
+        if kind == "deid":
+            from .deid_model import deid_findings
+            found += deid_findings(model, p.index, st, text, offsets, s.exceptions,
+                                   keep_dates=s.opt("datumsangaben") != "schwaerzen")
+        elif kind == "ki":
+            from .ner import ner_findings
+            found += ner_findings(model, p.index, st, text, offsets, KI_MIN,
+                                  s.exceptions)
+        else:
+            from .llm import ask
+            emit({"event": "detail", "text": f"Sprachmodell liest {a['rel']}"
+                  + (f", Seite {p.index + 1}" if a.get("pages", 1) > 1 else "")})
+            from .llm import chunks
+            from .llm_runtime import MAX_ZEICHEN
+            hits = []
+            for part in chunks(text, MAX_ZEICHEN):
+                hits += _interruptible(lambda: ask(model, llm_cfg.get("modell") or "lokal", part), check)
+            emit({"event": "detail", "text": ""})
+            hits = [(trim_entity(t, c), c) for t, c in hits]
+            terms = [Term(t, c, "sprachmodell") for t, c in hits
+                     if len(plain(t)) >= 2 and not is_exception(t, s.exceptions)]
+            for stn, ws_ in p.streams.items():
+                found += [Finding(f.page, f.stream, f.words, f.category, entity_key(f.category, f.text),
+                                  "sprachmodell", 0.8, f.text)
+                          for f in term_findings(p.index, stn, ws_, TermMatcher(terms))]
+    return found
 
 
 def _emit_focus(s: Settings, emit, kind: str, a: dict, found: list[Finding]):
