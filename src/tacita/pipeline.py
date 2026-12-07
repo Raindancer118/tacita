@@ -22,13 +22,13 @@ from pathlib import Path
 from typing import Callable
 
 from . import netguard, taetigkeit
-from .config import Settings, load_settings, profile_terms
+from .config import AUSGANG, Settings, load_settings, profile_terms
 from .detect import (SOURCE_PRIORITY, Finding, cue_findings, entity_key, harmless_model_text, pattern_findings,
                      stream_text, plausible_model_finding, term_findings, trim_entity)
 from .dateien import read_json, write_json
 from .document import ANALYSE_VERSION, SUPPORTED, PageData, UnreadablePage, analyse, fehlertext
 from .fehlerbericht import bericht
-from .output import FIXED_MTIME, boxes_for, heal_text, render_pdf, render_text
+from .output import boxes_for, fix_folder_times, fix_times, heal_text, render_pdf, render_text
 from .placeholders import Registry
 from .rare import matcher as rare_matcher
 from .surrogate import Surrogates
@@ -422,7 +422,7 @@ def _render_doc(job: dict) -> dict:
         text, healed_text = heal_text(text, verify_matcher, cats, allowed_words)
         txt = s.ausgang / f"{job['out_rel']}.txt"
         txt.write_text(text, encoding="utf-8")
-        os.utime(txt, (FIXED_MTIME, FIXED_MTIME))
+        fix_times(txt)
         try:
             _same_file(s, job)
         except UnreadablePage:
@@ -666,6 +666,7 @@ def run(ws: Path, progress: Callable[[str], None] | None = None,
     try:
         result = _run(ws, progress, emit, cancel)
     finally:
+        fix_folder_times(Path(ws) / AUSGANG)
         if _POOL is not None:
             _POOL.close()
         _POOL = None
@@ -919,6 +920,7 @@ def apply_manual(ws: Path, rel: str, emit: Callable[[dict], None]) -> DocResult 
     skipped = sorted(p.relative_to(s.eingang).as_posix() for p in s.eingang.rglob("*")
                      if p.is_file() and p.suffix.lower() not in SUPPORTED and not p.name.startswith("."))
     write_report(s, docs, skipped)
+    fix_folder_times(s.ausgang)
     emit({"event": "doc_done", "doc": rel, "status": res.status, "reasons": res.reasons, "hints": res.hints,
           "out": res.out_relpath, "bericht": res.bericht})
     return res

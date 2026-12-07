@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import sys
 
 import re
 from dataclasses import dataclass, field
@@ -187,7 +188,45 @@ def save_without_metadata(out: pymupdf.Document, dst: Path) -> None:
         end = data.index(b"\n", start)
         data[start + 1:end] = b" " * (end - start - 1)
     dst.write_bytes(bytes(data))
-    os.utime(dst, (FIXED_MTIME, FIXED_MTIME))
+    fix_times(dst)
+
+
+def fix_times(path: Path) -> None:
+    """Feste Zeit statt Bearbeitungszeitpunkt. Windows führt zusätzlich ein Erstellungsdatum, das os.utime nicht
+    berührt."""
+    os.utime(path, (FIXED_MTIME, FIXED_MTIME))
+    if sys.platform == "win32":
+        _windows_creation_time(path)
+
+
+def _windows_creation_time(path: Path) -> None:
+    import ctypes
+    from ctypes import wintypes
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateFileW.restype = wintypes.HANDLE
+    k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
+                                wintypes.DWORD, wintypes.HANDLE]
+    k32.SetFileTime.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 3
+    # FILE_WRITE_ATTRIBUTES, alle Freigaben, OPEN_EXISTING; BACKUP_SEMANTICS öffnet auch Ordner
+    handle = k32.CreateFileW(str(path), 0x100, 0x7, None, 3, 0x02000000, None)
+    if handle in (None, wintypes.HANDLE(-1).value):
+        return
+    try:
+        ticks = (FIXED_MTIME + 11644473600) * 10_000_000  # 100-ns-Schritte seit 1601
+        ft = wintypes.FILETIME(ticks & 0xFFFFFFFF, ticks >> 32)
+        k32.SetFileTime(handle, ctypes.byref(ft), ctypes.byref(ft), ctypes.byref(ft))
+    finally:
+        k32.CloseHandle(handle)
+
+
+def fix_folder_times(root: Path) -> None:
+    """Jede neue oder gelöschte Datei setzt die Zeit ihres Ordners auf jetzt. Nach dem Schreiben zurücksetzen,
+    sonst verraten die Ordner im Ausgang, wann geschwärzt wurde."""
+    if not root.is_dir():
+        return
+    for dirpath, _dirs, _files in os.walk(root, topdown=False):
+        fix_times(Path(dirpath))
 
 
 def _preview(page, mat, shift, pix, page_boxes: list[Box], preview_dir: Path) -> dict:
