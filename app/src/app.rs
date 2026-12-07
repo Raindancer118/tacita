@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::engine::Engine;
-use crate::model::{Event, Mode, Model, PagePreview, duration_label, phase_label, thousands, wipe_schedule};
+use crate::model::{Event, Mode, Model, PagePreview, duration_label, phase_label, thousands};
 use crate::theme::{Palette, palette, sans, strong};
 
 mod editor_ui;
@@ -864,7 +864,7 @@ impl TacitaApp {
                     self.model.auto_page(now)
                 };
                 let idx = idx.min(shown.len() - 1);
-                self.page_view(ui, p, &shown[idx], now, start);
+                self.page_view(ui, p, &shown[idx], now, start, idx + 1 == shown.len());
                 if shown.len() > 1 {
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
@@ -1075,7 +1075,7 @@ impl TacitaApp {
     }
 
     /// Der Moment: die Seite des aktuellen Dokuments, die Balken werden in Lesereihenfolge gezogen.
-    fn page_view(&mut self, ui: &mut Ui, p: &Palette, pv: &PagePreview, now: f64, start: f64) {
+    fn page_view(&mut self, ui: &mut Ui, p: &Palette, pv: &PagePreview, now: f64, start: f64, last: bool) {
         let Some(tex) = self.texture(ui.ctx(), &pv.image) else {
             ui.label(RichText::new("Vorschau nicht verfügbar").color(p.text3));
             return;
@@ -1099,15 +1099,7 @@ impl TacitaApp {
                 // Scanlinie von oben nach unten, darüber ein leichter Schleier: hier wurde schon gelesen
                 let k = ((t % 1.6) / 1.6) as f32;
                 let y = rect.top() + rect.height() * (1.0 - (1.0 - k).powi(2));
-                let band = 48.0;
-                let steps = 12;
-                for i in 0..steps {
-                    let y0 = y - band * (i + 1) as f32 / steps as f32;
-                    let a = (0.16 * (1.0 - i as f32 / steps as f32) * 255.0) as u8;
-                    painter.rect_filled(Rect::from_min_max(pos2(rect.left(), y0), pos2(rect.right(), y0 + band / steps as f32)),
-                                        CornerRadius::ZERO, Color32::from_rgba_unmultiplied(p.live.r(), p.live.g(), p.live.b(), a));
-                }
-                painter.hline(rect.x_range(), y, Stroke::new(2.0, p.live));
+                crate::werkstatt::scan_line(&painter, rect, y, p.live);
                 // Regel-Funde tauchen auf, sobald die Linie sie beim ersten Durchlauf erreicht hat
                 let first_pass = t < 1.6;
                 for b in &pv.rules {
@@ -1133,21 +1125,23 @@ impl TacitaApp {
                 }
             }
             Mode::Final => {
-                // Textmarker: ein Strich nach dem anderen, links nach rechts, genau so groß wie im fertigen PDF
-                for (b, (start, dur)) in pv.boxes.iter().zip(wipe_schedule(&pv.boxes)) {
-                    let k = ((t - start) / dur).clamp(0.0, 1.0) as f32;
-                    if k <= 0.0 {
-                        continue;
-                    }
-                    let eased = if k < 0.5 { 2.0 * k * k } else { 1.0 - (-2.0 * k + 2.0).powi(2) / 2.0 };
-                    let full = px(b);
-                    let x1 = full.left() + full.width() * eased;
-                    painter.rect_filled(Rect::from_min_max(full.min, pos2(x1, full.bottom())), CornerRadius::same(1), p.redact);
-                    if k < 1.0 {
-                        // die Spitze des Stifts: ein schmaler, etwas hellerer Rand an der Vorderkante
-                        let tip = Rect::from_min_max(pos2((x1 - 3.0).max(full.left()), full.top()), pos2(x1, full.bottom()));
-                        painter.rect_filled(tip, CornerRadius::ZERO, Color32::from_gray(48));
-                    }
+                // Werkstatt: Scanlinie brennt die Balken ein, auf der letzten Seite läuft das Metadaten-Etikett
+                // durch den Schredder, dann der Haken
+                use crate::werkstatt as w;
+                let f = w::frame(t, Some(0.0), last, w::reduced_motion(ui.ctx()));
+                let bars: Vec<Rect> = pv.boxes.iter().map(px).collect();
+                let visible = rect.intersect(ui.clip_rect());
+                w::burn(&painter, visible, &bars, &f, p);
+                let slot = w::card_slot(visible);
+                if let Some(k) = f.shred {
+                    w::shredder(&ui.painter().with_clip_rect(visible), slot, k, p, f.alpha);
+                }
+                if last && let Some(k) = f.check {
+                    let ok = self.model.recent.iter().find(|r| r.doc == pv.doc).is_none_or(|r| r.status == "OK");
+                    w::check(&ui.painter().with_clip_rect(visible), slot.center(), k, ok, p, f.alpha);
+                }
+                if !f.done {
+                    ui.ctx().request_repaint();
                 }
             }
         }

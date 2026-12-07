@@ -233,33 +233,10 @@ pub struct Recent {
 /// Die Live-Ansicht zeigt jedes Dokument mindestens so lange, bis seine Balken gezogen sind. Bei tausenden
 /// Dokumenten wird nur das jeweils neueste nachgezogen, der Rest fließt in Fortschritt und Liste.
 pub const HOLD_SECONDS: f64 = 1.6;
-/// Längste Textmarker-Animation je Seite, egal wie viele Balken
-pub const WIPE_MAX_SECONDS: f64 = 4.0;
-/// Pause nach dem letzten Strich einer Seite, bevor die nächste Seite oder das nächste Dokument kommt
+/// Pause nach der Szene einer Seite, bevor die nächste Seite oder das nächste Dokument kommt
 pub const PAGE_PAUSE: f64 = 1.4;
 /// So lange bleibt eine Seite mit markierten KI-Funden stehen
 pub const FOUND_HOLD: f64 = 2.0;
-
-/// Start und Dauer je Balken (in Lesereihenfolge): ein Strich nach dem anderen, breite Balken dauern länger,
-/// der nächste setzt kurz vor dem Ende des vorigen an. Viele Balken werden gemeinsam schneller.
-pub fn wipe_schedule(boxes: &[(f32, f32, f32, f32, String)]) -> Vec<(f64, f64)> {
-    let mut out = Vec::with_capacity(boxes.len());
-    let mut t = 0.0;
-    for b in boxes {
-        let d = 0.22 + 0.7 * (b.2 - b.0).clamp(0.0, 1.0) as f64;
-        out.push((t, d));
-        t += d * 0.85;
-    }
-    let total = out.last().map_or(0.0, |(s, d)| s + d);
-    if total > WIPE_MAX_SECONDS {
-        let k = WIPE_MAX_SECONDS / total;
-        out.iter_mut().for_each(|(s, d)| {
-            *s *= k;
-            *d *= k;
-        });
-    }
-    out
-}
 
 /// Balken in Lesereihenfolge: Zeile für Zeile, in der Zeile von links nach rechts.
 pub fn reading_order(boxes: &mut [(f32, f32, f32, f32, String)]) {
@@ -468,10 +445,13 @@ impl Model {
 
     /// Wie lange jede gezeigte Seite stehen bleibt, bevor automatisch weitergeblättert wird.
     pub fn page_durations(&self) -> Vec<f64> {
+        let last = self.shown.len().saturating_sub(1);
         self.shown
             .iter()
-            .map(|pv| match pv.mode {
-                Mode::Final => wipe_schedule(&pv.boxes).last().map_or(0.0, |(s, d)| s + d) + PAGE_PAUSE,
+            .enumerate()
+            .map(|(i, pv)| match pv.mode {
+                // auf der letzten Seite hält der Haken schon, da braucht es keine Pause mehr
+                Mode::Final => crate::werkstatt::final_duration(i == last) + if i == last { 0.0 } else { PAGE_PAUSE },
                 Mode::Found => FOUND_HOLD,
                 Mode::Scan => HOLD_SECONDS,
             })
@@ -607,33 +587,22 @@ mod tests {
     }
 
     #[test]
-    fn highlighter_strokes_run_one_after_another_from_left_to_right() {
+    fn boxes_are_sorted_in_reading_order() {
         let mut boxes = vec![bx(0.5, 0.30, 0.9), bx(0.1, 0.10, 0.3), bx(0.1, 0.30, 0.4), bx(0.6, 0.10, 0.8)];
         reading_order(&mut boxes);
         let xs: Vec<f32> = boxes.iter().map(|b| b.0).collect();
         assert_eq!(xs, vec![0.1, 0.6, 0.1, 0.5], "Zeile für Zeile, links nach rechts");
-        let plan = wipe_schedule(&boxes);
-        for w in plan.windows(2) {
-            assert!(w[1].0 > w[0].0, "nacheinander");
-            assert!(w[1].0 < w[0].0 + w[0].1, "der nächste setzt kurz vor dem Ende an");
-        }
-        let wide = wipe_schedule(&[bx(0.0, 0.1, 0.9)])[0].1;
-        let narrow = wipe_schedule(&[bx(0.0, 0.1, 0.1)])[0].1;
-        assert!(wide > narrow * 2.0, "breite Balken brauchen länger");
-        let many: Vec<_> = (0..200).map(|i| bx(0.1, i as f32 * 0.004, 0.5)).collect();
-        let end = wipe_schedule(&many).last().map(|(s, d)| s + d).unwrap();
-        assert!(end <= WIPE_MAX_SECONDS + 1e-9);
     }
 
     #[test]
-    fn final_pages_stay_until_the_last_stroke_is_done() {
+    fn final_pages_stay_until_the_scene_is_over() {
         let mut m = Model::default();
         let boxes: Vec<_> = (0..30).map(|i| bx(0.1, i as f32 * 0.02, 0.8)).collect();
         m.apply(Event::Preview { doc: "a.pdf".into(), page: 0, pages: 1, image: "x".into(), boxes }, 0.0);
         m.apply(preview("b.pdf", 0, 1), 0.1);
         m.promote(HOLD_SECONDS + 0.1);
-        assert_eq!(m.shown[0].doc, "a.pdf", "die Balken sind noch nicht alle gezogen");
-        m.promote(WIPE_MAX_SECONDS + PAGE_PAUSE + 0.1);
+        assert_eq!(m.shown[0].doc, "a.pdf", "die Szene läuft noch");
+        m.promote(crate::werkstatt::final_duration(true) + 0.1);
         assert_eq!(m.shown[0].doc, "b.pdf");
     }
 
@@ -759,9 +728,10 @@ mod tests {
         m.apply(preview("b.pdf", 0, 1), 0.5);
         m.apply(preview("c.pdf", 0, 2), 0.6);
         assert_eq!(m.shown[0].doc, "a.pdf", "a bleibt, bis seine Balken gezogen sind");
-        m.promote(2.0);
+        let held = crate::werkstatt::final_duration(true);
+        m.promote(held + 0.1);
         assert_eq!(m.shown[0].doc, "a.pdf", "c ist noch unvollständig (Seite 2 fehlt)");
-        m.apply(preview("c.pdf", 1, 2), 2.1);
+        m.apply(preview("c.pdf", 1, 2), held + 0.2);
         assert_eq!(m.shown.len(), 2);
         assert_eq!(m.shown[0].doc, "c.pdf", "b wurde übersprungen");
     }

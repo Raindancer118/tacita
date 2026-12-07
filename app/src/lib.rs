@@ -7,3 +7,4 @@ pub mod neu;
 pub mod start;
 pub mod theme;
 pub mod updater;
+pub mod werkstatt;

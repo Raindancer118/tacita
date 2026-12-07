@@ -52,6 +52,16 @@ pub struct View {
     /// Dokument, das gerade im Hintergrund gespeichert wird
     saving: Option<(String, f64)>,
     saved: Option<Saved>,
+    /// Werkstatt-Szene beim Speichern: läuft nur, solange man auf diesem Dokument bleibt
+    werk: Option<Werk>,
+}
+
+struct Werk {
+    doc: String,
+    start: f64,
+    /// Ergebnis da, Sekunden nach dem Start
+    ready: Option<f64>,
+    ok: bool,
 }
 
 #[derive(Clone)]
@@ -66,7 +76,8 @@ impl View {
     fn reset(&mut self, doc: &str) {
         // Speichern läuft im Hintergrund weiter, sein Ergebnis gilt auch nach erneutem Öffnen
         let (saving, saved) = (self.saving.take(), self.saved.take());
-        *self = View { doc: doc.to_string(), zoom: 1.0, zoom_target: 1.0, saving, saved, ..Default::default() };
+        let werk = self.werk.take().filter(|w| w.doc == doc);
+        *self = View { doc: doc.to_string(), zoom: 1.0, zoom_target: 1.0, saving, saved, werk, ..Default::default() };
     }
 
     fn notify(&mut self, text: impl Into<String>, now: f64) {
@@ -241,6 +252,7 @@ impl TacitaApp {
             }
             e.mark_saved();
             self.editor_view.saving = Some((e.doc.clone(), now));
+            self.editor_view.werk = Some(Werk { doc: e.doc.clone(), start: now, ready: None, ok: true });
             self.editor_view.saved = None;
             self.send(cmd);
         }
@@ -275,16 +287,25 @@ impl TacitaApp {
                 }
                 self.editor_view.saved = Some(Saved { doc: doc.clone(), status: status.clone(), reasons: reasons.clone(),
                                                       out: out.clone() });
+                let now = self.repaint.as_ref().map_or(0.0, |c| c.input(|i| i.time));
+                if let Some(w) = self.editor_view.werk.as_mut().filter(|w| &w.doc == doc && w.ready.is_none()) {
+                    w.ready = Some((now - w.start).max(0.0));
+                    w.ok = status == "OK";
+                }
             }
             Event::Phase { .. } => {
                 // Original geändert: die Engine schwärzt im vollen Lauf neu. Zur Live-Seite nur, wenn man noch
                 // auf genau diesem Dokument ist, sonst würde sie einen mitten aus dem nächsten reißen.
+                self.editor_view.werk = None;
                 if let Some((d, _)) = self.editor_view.saving.take()
                     && self.page == Page::Bearbeiten && self.model.editor.as_ref().is_some_and(|e| e.doc == d) {
                     self.page = Page::Live;
                 }
             }
-            Event::Error { .. } => self.editor_view.saving = None,
+            Event::Error { .. } => {
+                self.editor_view.saving = None;
+                self.editor_view.werk = None;
+            }
             _ => {}
         }
     }
@@ -521,6 +542,33 @@ impl TacitaApp {
 
     // ------------------------------------------------------------------ Zeichenfläche
 
+    /// Speichern als kurze Szene über der Seite: Balken brennen ein, Metadaten gehen durch den Schredder, Haken.
+    #[allow(clippy::too_many_arguments)]
+    fn werkstatt(&mut self, ui: &Ui, p: &Palette, e: &crate::editor::Editor, painter: &egui::Painter, page_rect: Rect,
+                 canvas: Rect, now: f64, to_screen: &dyn Fn(&[f32; 4]) -> Rect) {
+        use crate::werkstatt as w;
+        let Some(werk) = self.editor_view.werk.as_ref().filter(|w| w.doc == e.doc) else { return };
+        let f = w::frame(now - werk.start, werk.ready, true, w::reduced_motion(ui.ctx()));
+        if f.done {
+            self.editor_view.werk = None;
+            return;
+        }
+        let pg = &e.pages[e.current()];
+        let mut bars: Vec<Rect> = pg.boxes.iter().filter(|b| !e.frei.contains(&b.key))
+            .map(|b| to_screen(&b.rect).expand(1.0)).collect();
+        bars.extend(e.hinzu.iter().filter(|(q, _)| *q == pg.page).map(|(_, h)| to_screen(h)));
+        let visible = page_rect.intersect(canvas);
+        w::burn(painter, visible, &bars, &f, p); // nur was man sieht, sonst ist die Linie meist unterhalb
+        let slot = w::card_slot(visible);
+        if let Some(k) = f.shred {
+            w::shredder(&painter.with_clip_rect(visible), slot, k, p, f.alpha);
+        }
+        if let Some(k) = f.check {
+            w::check(&painter.with_clip_rect(visible), slot.center(), k, werk.ok, p, f.alpha);
+        }
+        ui.ctx().request_repaint();
+    }
+
     fn canvas(&mut self, ui: &mut Ui, p: &Palette, canvas: Rect, now: f64) {
         let e = self.model.editor.clone().expect("Editor offen");
         let pg = e.pages[e.current()].clone();
@@ -743,6 +791,7 @@ impl TacitaApp {
                 }
             }
         }
+        self.werkstatt(ui, p, &e, &painter, page_rect, canvas, now, &to_screen);
         if !e.ergebnis {
             for (pi, a, b) in e.hits() {
                 if pi != e.current() {
