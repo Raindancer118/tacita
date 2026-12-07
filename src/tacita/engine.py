@@ -41,6 +41,26 @@ def after_llm_install(ws: Path, stufe: str) -> None:
     set_option(ws, "sprachmodell.aktiv", True)
 
 
+def zusatz(settings, hw) -> dict:
+    """Was die experimentellen Funktionen für das gewählte Sprachmodell nachladen müssten."""
+    wahl = llm_wahl(settings)
+    modell = llm_runtime.aufgeloest((settings.opt("sprachmodell") or {}).get("stufe"), hw, **wahl)
+
+    def datei(key):
+        if not key:
+            return None
+        if key in llm_runtime.ZUSATZ:
+            return {"key": key, "gb": round(llm_runtime.ZUSATZ[key]["size"] / 1e9, 1),
+                    "da": llm_runtime.zusatz_da(key)}
+        return {"key": key, "gb": round(llm_runtime._BY_ID[key]["size"] / 1e9, 1), "da": llm_runtime.installiert(key)}
+    zweites = llm_runtime.zweites_modell(hw, modell, **wahl)
+    m2 = llm_runtime._BY_ID.get(zweites)
+    return {"modell": modell, "sehen": datei(llm_runtime.SEHEN_FUER.get(modell)),
+            "entwurf": datei(llm_runtime.ENTWURF_FUER.get(modell)),
+            "zweites": m2 and {"id": m2["id"], "name": m2["name"], "gb": round(m2["size"] / 1e9, 1),
+                               "installiert": llm_runtime.installiert(m2["id"])}}
+
+
 def _size_mb(model_id: str) -> int:
     return next((m["size_mb"] for m in KI_MODELLE + [ZWEITMODELL] if m["id"] == model_id), 0)
 
@@ -164,6 +184,9 @@ class Engine:
             threading.Thread(target=self._download, args=(model,), daemon=True).start()
         elif name == "install_llm":
             stufe = str(cmd.get("model", ""))
+            if stufe in llm_runtime.ZUSATZ:  # Zusatzdatei (Bild-Projektor, Entwurfsmodell): Wahl bleibt
+                return threading.Thread(target=self._install_llm, args=(stufe,), kwargs={"waehlen": False},
+                                        daemon=True).start()
             if stufe not in {m["id"] for m in llm_runtime.MODELLE}:
                 return self.emit({"event": "error", "message": f"Unbekanntes Sprachmodell: {stufe}"})
             threading.Thread(target=self._install_llm, args=(stufe,), daemon=True).start()
@@ -243,6 +266,7 @@ class Engine:
                    "ki_stufen": ki_stufen(installed),
                    "sprachstufen": llm_runtime.stufen(hw, **wahl),
                    "sprach_empfehlung": llm_runtime.empfehlung(hw, **wahl),
+                   "zusatz": zusatz(settings, hw),
                    "ki_gpu": self._ki_gpu(hw)})
 
     def _ki_gpu(self, hw) -> dict:

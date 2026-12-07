@@ -417,6 +417,10 @@ def _render_doc(job: dict) -> dict:
             frei_marks = set(job.get("frei_marks") or [])
             codes = codes_for(s, job["sha"], s.eingang / job["rel"], pages)
             boxes += [b for k, b in code_boxes(pages, codes) if k not in frei_marks]
+        if job.get("bild"):
+            from .seitenbild import bild_boxes
+            frei_marks = set(job.get("frei_marks") or [])
+            boxes += [b for k, b in bild_boxes(job["bild"]) if k not in frei_marks]
         released = [Finding.from_list(v) for v in job.get("frei_funde") or []]
         allowed = boxes_for(pages, released, {i: "" for i in range(len(released))}) + kept_areas(pages, findings, cuts)
         allowed_words = {t for f in released for t in f.text.split()}
@@ -554,7 +558,7 @@ def _model_key(s: Settings, kind: str) -> str:
         name = (f"tacita-{stufe}" if llm.get("quelle", "tacita") == "tacita"
                 else f"{llm.get('modell')}-{llm.get('adresse')}")
         from .config import experiment
-        name += "".join(f"-{x}" for x in ("unsicherheit", "seitenbild") if experiment(s, x))
+        name += "-unsicherheit" * experiment(s, "unsicherheit") + "-seitenbild" * sieht(s)
     return hashlib.sha256(f"{name}-{ANALYSE_VERSION}".encode()).hexdigest()[:12]
 
 
@@ -1037,10 +1041,12 @@ def _doc_job(s: Settings, rel: str, sha: str, out_rel: str, raw: list[list], lab
     keep = [i for i, f in enumerate(flist) if fkey(f) not in frei]
     job = {"rel": rel, "sha": sha, "out_rel": out_rel, "findings": [raw[i] for i in keep],
            "labels": [labels[i] for i in keep], "freed": freed, "manuell": manual["hinzu"],
-           "frei_marks": sorted(k for k in frei if k.startswith(("sig:", "code:"))),
+           "frei_marks": sorted(k for k in frei if k.startswith(("sig:", "code:", "bild:"))),
            "frei_funde": [raw[i] for i, f in enumerate(flist) if fkey(f) in frei]}
     if manual["geprueft"]:  # nur wenn gesetzt, sonst ändert sich der Fingerabdruck alter Ergebnisse
         job["geprueft"] = True
+    if bild := seitenbild_for(s, sha):
+        job["bild"] = bild
     return job
 
 
@@ -1369,14 +1375,22 @@ def _read_with_model(s: Settings, kind: str, model, a: dict, llm_cfg: dict, emit
 
 def _llm_anfragen(s: Settings, leser, a: dict) -> list:
     """Alle Seiten eines Dokuments beim Sprachmodell einreihen. Es liest jede Seite ganz, lange Seiten in Stücken."""
+    from .document import open_document
     from .llm import chunks
     from .llm_runtime import MAX_ZEICHEN
     out = []
-    for p in load_pages(s, a["sha"]):
-        words = p.streams.get(p.text_stream(), [])
-        if words:
-            text, _ = stream_text(words)
-            out.append((p, [leser.lesen(part) for part in chunks(text, MAX_ZEICHEN)]))
+    sehen = sieht(s)
+    with (open_document(s.eingang / a["rel"]) if sehen else contextlib.nullcontext()) as doc:
+        for p in load_pages(s, a["sha"]):
+            words = p.streams.get(p.text_stream(), [])
+            text = stream_text(words)[0] if words else ""
+            bild = None
+            if sehen:  # auch Seiten ohne Text: ein Foto oder ein handschriftlicher Zettel
+                from .seitenbild import seite_als_bild
+                png, w, h, inv = seite_als_bild(doc[p.index], p.ocr_rotation)
+                bild = (leser.sehen(text[:MAX_ZEICHEN], png), w, h, inv)
+            if text or bild:
+                out.append((p, [leser.lesen(part) for part in chunks(text, MAX_ZEICHEN)] if text else [], bild))
     return out
 
 
@@ -1386,16 +1400,52 @@ def _llm_funde(s: Settings, a: dict, anfragen, emit, check) -> list[Finding]:
     if isinstance(anfragen, Exception):
         raise anfragen
     found = []
-    for p, futures in anfragen or []:
+    kaesten: dict[int, list] = {}
+    for p, futures, bild in anfragen or []:
         taetigkeit.melde(f"Sprachmodell liest Seite {p.index + 1} von {a.get('pages', 1)} · {a['rel']}")
         emit({"event": "detail", "text": f"Sprachmodell liest {a['rel']}"
               + (f", Seite {p.index + 1}" if a.get("pages", 1) > 1 else "")})
         hits = []
         for fut in futures:
             hits += _interruptible(fut.result, check)
+        if bild:
+            from .seitenbild import in_seite
+            fut, w, h, inv = bild
+            for t, c, box in _interruptible(fut.result, check):
+                hits.append((t, c))
+                if box:
+                    kaesten.setdefault(p.index, []).append(in_seite(box, w, h, inv))
         found += _llm_stellen(s, p, hits)
+    if any(b for _p, _f, b in anfragen or []):
+        write_json(_seitenbild_pfad(s, a["sha"]), kaesten)  # vor dem Cache der Funde: der gilt als »fertig«
     emit({"event": "detail", "text": ""})
     return found
+
+
+def sieht(s: Settings) -> bool:
+    """Seitenbild an und möglich: eigenes Modell mit geladenem Bild-Projektor, oder ein fremder Server (der muss
+    Bilder dann selbst können)."""
+    from .config import experiment
+    if not experiment(s, "seitenbild"):
+        return False
+    cfg = s.opt("sprachmodell") or {}
+    if cfg.get("quelle", "tacita") != "tacita":
+        return True
+    from . import llm_runtime
+    stufe = llm_runtime.nutzbar(llm_runtime.aufgeloest(cfg.get("stufe"), **llm_wahl(s)))
+    return bool(stufe and llm_runtime.sehen_pfad(stufe))
+
+
+def _seitenbild_pfad(s: Settings, sha: str) -> Path:
+    return _cache_path(s, "seitenbild", f"{sha}-{_model_key(s, 'sprachmodell')}")
+
+
+def seitenbild_for(s: Settings, sha: str) -> dict:
+    """Kästen, die das Sprachmodell auf dem Seitenbild gemeldet hat (experimentell), sonst leer."""
+    if not (sieht(s) and (s.opt("sprachmodell") or {}).get("aktiv")):
+        return {}
+    got = read_json(_seitenbild_pfad(s, sha))
+    return got if isinstance(got, dict) else {}
 
 
 def _llm_stellen(s: Settings, p: PageData, hits: list[tuple]) -> list[Finding]:
@@ -1449,7 +1499,8 @@ def _load_model(s: Settings, kind: str, stack: contextlib.ExitStack | None = Non
         stufe = llm_runtime.nutzbar(llm_runtime.aufgeloest(cfg.get("stufe"), **llm_wahl(s)))
         if stufe is None:
             raise NerUnavailable("Kein Sprachmodell heruntergeladen (Einstellungen, Sprachmodell)")
-        server = llm_runtime.Server(stufe, **llm_wahl(s))
+        from .config import experiment
+        server = llm_runtime.Server(stufe, **llm_wahl(s), sehen=sieht(s), entwurf=experiment(s, "entwurf"))
         if stack is None:
             return server.__enter__()
         stack.callback(server.__exit__, None, None, None)  # schon vor dem Start, damit Anhalten ihn sicher beendet

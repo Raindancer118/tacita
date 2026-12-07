@@ -145,6 +145,12 @@ def detail(s: Settings, rel: str) -> dict:
             by_page.setdefault(b.page, []).append({"key": k, "rect": to_view(pages[b.page], b.rect), "label": CODE,
                                                    "category": "CODE", "text": "QR- oder Strichcode",
                                                    "frei": k in frei, "unsicher": False})
+    from .pipeline import seitenbild_for
+    from .seitenbild import LABEL as BILD, bild_boxes
+    for k, b in bild_boxes(seitenbild_for(s, sha)):
+        by_page.setdefault(b.page, []).append({"key": k, "rect": to_view(pages[b.page], b.rect), "label": BILD,
+                                               "category": "BILD", "text": "vom Sprachmodell auf dem Seitenbild",
+                                               "frei": k in frei, "unsicher": False})
     folder = s.intern / "bearbeiten" / f"{sha[:16]}-{DPI}"
     folder.mkdir(parents=True, exist_ok=True)
     out = []

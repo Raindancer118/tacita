@@ -1014,7 +1014,7 @@ def _llm_on(workspace, monkeypatch, answers):
     monkeypatch.setattr(pipeline, "_load_model", lambda s, kind, stack=None: "http://127.0.0.1:9")
     calls = []
 
-    def frage(_url, _model, messages, timeout=300, wahrscheinlich=False):
+    def frage(_url, _model, messages, timeout=300, wahrscheinlich=False, schema=None):
         calls.append(messages)
         raw = answers(messages[0]["content"], len(messages) // 2 + 1)
         if not wahrscheinlich:

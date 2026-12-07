@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -118,6 +119,52 @@ EUROEVAL = {"qwen3.8-27b": 1.76, "qwen3.8-27b-q8": 1.76, "gemma4-31b": 1.84, "qw
 _GESAMT = {"gemma4-e4b": 8, "gemma4-26b": 26, "qwen3.5-35b-a3b": 35, "qwen4-35b-a3b": 35, "mistral-small-4": 119,
            "qwen3.5-122b": 122}
 _BY_ID = {m["id"]: m for m in MODELLE}
+
+
+def _z(repo, revision, file, size, sha256, ziel):
+    return {"repo": repo, "revision": revision, "file": file, "size": size, "sha256": sha256, "ziel": ziel}
+
+
+# Zusatzdateien für experimentelle Funktionen. sehen: Bild-Projektor (mmproj), damit das Modell das Seitenbild
+# sieht. entwurf: kleines Modell gleicher Familie für Speculative Decoding.
+ZUSATZ = {
+    "sehen:gemma4-e4b": _z("google/gemma-4-E4B-it-qat-q4_0-gguf", "4b4a2c1d584be7264f87aac328a1bc739ce81b6c",
+                           "gemma-4-E4B-it-mmproj.gguf", 991552256,
+                           "7498a37cb619e55f2fcf87eb931f56e99389ed6d432e4c5c66110694c0d65578", "gemma4-e4b.mmproj.gguf"),
+    "sehen:gemma4-12b": _z("google/gemma-4-12B-it-qat-q4_0-gguf", "29d097773436b69ff9feafd636ab4cf873786537",
+                           "mmproj-gemma-4-12b-it-qat-q4_0.gguf", 175115616,
+                           "cb018338a7538a9814d994bfe54644c71eb7ed54e31eae2f721e45fd3c260da7", "gemma4-12b.mmproj.gguf"),
+    "sehen:gemma4-26b": _z("google/gemma-4-26B-A4B-it-qat-q4_0-gguf", "d1c082be9cf3c8a514acf63b8761f4b41935842e",
+                           "gemma-4-26B-it-mmproj.gguf", 1194828160,
+                           "a359953a076b877db30c31dbbb4c6d93b4a6e017ee5db5784247e4d4c0dd4f3b", "gemma4-26b.mmproj.gguf"),
+    "sehen:gemma4-31b": _z("google/gemma-4-31B-it-qat-q4_0-gguf", "59dde24573e7e61570dba08b18a2e1fe246955ed",
+                           "gemma-4-31B-it-mmproj.gguf", 1200726368,
+                           "6bd60bdb958548b4093196d38744b0f2290c12503a3fddd7486bffa9c5eb07a4", "gemma4-31b.mmproj.gguf"),
+    "sehen:qwen3.8": _z("ggml-org/Qwen3.8-27B-GGUF", "04022f64f79dd60cc01a1916a0021683f6bf5a06",
+                        "mmproj-Qwen3.8-27B-Q8_0.gguf", 629247008,
+                        "2e968a6af97ce35d8971890b257b9b7edabf20ad91450501fa53162a19ee33eb", "qwen3.8.mmproj.gguf"),
+    "sehen:qwen3.5-9b": _z("unsloth/Qwen3.5-9B-GGUF", "3885219b6810b007914f3a7950a8d1b469d598a5",
+                           "mmproj-F16.gguf", 918166080,
+                           "f70dc3509053962b0d0d3ee8a7eacebf5d60aa560cad78254ae8698516ae029f", "qwen3.5-9b.mmproj.gguf"),
+    "sehen:qwen3.5-35b-a3b": _z("unsloth/Qwen3.5-35B-A3B-GGUF", "bc014a17be43adabd7066b7a86075ff935c6a4e2",
+                                "mmproj-F16.gguf", 899283648,
+                                "a516ab92e8240da4734d68352bdfba84c16e830ee40010b8fac80d69c77272ff",
+                                "qwen3.5-35b-a3b.mmproj.gguf"),
+    "sehen:mistral-small-3.2": _z("unsloth/Mistral-Small-3.2-24B-Instruct-2506-GGUF",
+                                  "b750ec2299225e492f1bd27cab88a0a595fa848f", "mmproj-F16.gguf", 878053568,
+                                  "d6af684ae9136398eaa0b59ea9e0b0b850bb6ac5084f1e8c5cb8f85251825eaf",
+                                  "mistral-small-3.2.mmproj.gguf"),
+    "entwurf:qwen3.5": _z("unsloth/Qwen3.5-0.8B-GGUF", "6ab461498e2023f6e3c1baea90a8f0fe38ab64d0",
+                          "Qwen3.5-0.8B-Q8_0.gguf", 811843840,
+                          "0ad885ffd4bb022fc4f0d33a3308fa108ef8613159d3b3a67e23abca056b7a6c", "qwen3.5-0.8b.entwurf.gguf"),
+}
+SEHEN_FUER = {"gemma4-e4b": "sehen:gemma4-e4b", "gemma4-12b": "sehen:gemma4-12b", "gemma4-26b": "sehen:gemma4-26b",
+              "gemma4-31b": "sehen:gemma4-31b", "qwen3.8-27b": "sehen:qwen3.8", "qwen3.8-27b-q8": "sehen:qwen3.8",
+              "qwen3.5-9b": "sehen:qwen3.5-9b", "qwen3.5-35b-a3b": "sehen:qwen3.5-35b-a3b",
+              "mistral-small-3.2": "sehen:mistral-small-3.2"}
+# Nur dichte Modelle: MoE rechnet je Token ohnehin wenig, ein Entwurf bringt dort kaum etwas
+ENTWURF_FUER = {"qwen3.5-9b": "entwurf:qwen3.5", "qwen3.8-27b": "entwurf:qwen3.5", "qwen3.8-27b-q8": "entwurf:qwen3.5",
+                "gemma4-31b": "gemma4-e4b"}
 RESERVE_GB = 4.5  # Betriebssystem, Tacita-Engine, Erkennungsmodelle
 KONTEXT_GB = 1.5
 GPU_RESERVE_GB = 1.0  # Treiber und Bildschirm belegen einen Teil des Grafikspeichers
@@ -255,14 +302,11 @@ def stufen(hw, auslagern: bool = False, fein: bool = False) -> list[dict]:
     return out
 
 
-def empfehlung(hw, auslagern: bool = False, fein: bool = False) -> str | None:
-    """Das im Deutschen beste Modell, das ganz auf die Grafikkarte passt und eine Seite in höchstens MAX_SEKUNDEN
-    schafft. Mit auslagern auch MoE-Modelle, die geteilt in MAX_SEKUNDEN_AUSGELAGERT bleiben. Auf dem Prozessor
-    allein ist ein Sprachmodell für große Bestände zu langsam, dann keine Empfehlung."""
+def _tauglich(hw, auslagern: bool = False, fein: bool = False) -> list[dict]:
     from .grafikkarten import bandbreite
     name, vram = _karte(hw)
     if not vram:
-        return None
+        return []
     gbs = bandbreite(name, vram)
     ok = []
     for m in MODELLE:
@@ -274,7 +318,29 @@ def empfehlung(hw, auslagern: bool = False, fein: bool = False) -> str | None:
         elif auslagern and passt_ausgelagert(m, vram, hw.ram_gb) \
                 and sekunden_ausgelagert(m, gbs, _cpu_anteil(m, vram) if fein else 1.0) <= MAX_SEKUNDEN_AUSGELAGERT:
             ok.append(m)
+    return ok
+
+
+def _bestes(ok: list[dict]) -> str | None:
     return min(ok, key=lambda m: (EUROEVAL[m["id"]], -m["size"]))["id"] if ok else None
+
+
+def empfehlung(hw, auslagern: bool = False, fein: bool = False) -> str | None:
+    """Das im Deutschen beste Modell, das ganz auf die Grafikkarte passt und eine Seite in höchstens MAX_SEKUNDEN
+    schafft. Mit auslagern auch MoE-Modelle, die geteilt in MAX_SEKUNDEN_AUSGELAGERT bleiben. Auf dem Prozessor
+    allein ist ein Sprachmodell für große Bestände zu langsam, dann keine Empfehlung."""
+    return _bestes(_tauglich(hw, auslagern, fein))
+
+
+def familie(model_id: str) -> str:
+    return re.match(r"[a-z]+", model_id).group()
+
+
+def zweites_modell(hw, erstes: str, auslagern: bool = False, fein: bool = False) -> str | None:
+    """Konsens (experimentell): das beste taugliche Modell einer anderen Familie. Andere Trainingsdaten übersehen
+    andere Namen, deshalb bringt ein zweites Modell derselben Familie wenig."""
+    return _bestes([m for m in _tauglich(hw, auslagern, fein) if familie(m["id"]) != familie(erstes)])
+
 
 
 def aufgeloest(stufe: str | None, hw=None, auslagern: bool = False, fein: bool = False) -> str:
@@ -328,6 +394,26 @@ def _datei_ok(p: Path, sha256: str) -> bool:
 
 def _modell_da(model_id: str) -> bool:
     return all(_datei_ok(p, f["sha256"]) for p, f in zip(dateien(model_id), _BY_ID[model_id]["files"]))
+
+
+def zusatz_pfad(key: str) -> Path:
+    return datenordner() / "modelle" / ZUSATZ[key]["ziel"]
+
+
+def zusatz_da(key: str) -> bool:
+    return _datei_ok(zusatz_pfad(key), ZUSATZ[key]["sha256"])
+
+
+def sehen_pfad(model_id: str) -> Path | None:
+    key = SEHEN_FUER.get(model_id)
+    return zusatz_pfad(key) if key and zusatz_da(key) else None
+
+
+def entwurf_pfad(model_id: str) -> Path | None:
+    key = ENTWURF_FUER.get(model_id)
+    if key in _BY_ID:
+        return _model_path(key) if _modell_da(key) else None
+    return zusatz_pfad(key) if key and zusatz_da(key) else None
 
 
 def installiert(model_id: str) -> bool:
@@ -410,6 +496,14 @@ def laufzeit_nachholen(gpu: bool, progress) -> None:
 
 def install(model_id: str, gpu: bool, progress) -> None:
     """Laufzeit (falls nötig) und Modell laden. progress(text, erledigt, gesamt)."""
+    if model_id in ZUSATZ:
+        laufzeit_nachholen(gpu, progress)
+        z, path = ZUSATZ[model_id], zusatz_pfad(model_id)
+        if not _datei_ok(path, z["sha256"]):
+            url = f"https://huggingface.co/{z['repo']}/resolve/{z['revision']}/{z['file']}"
+            download(url, path, z["sha256"], z["size"], lambda d, t: progress("Zusatz", d, t))
+            path.with_name(path.name + ".ok").write_text(z["sha256"])
+        return
     if model_id not in _BY_ID:
         raise LlmInstallError(f"Unbekanntes Modell: {model_id}")
     laufzeit_nachholen(gpu, progress)
@@ -449,7 +543,8 @@ def plaetze(model_id: str, hw=None) -> int:
 
 
 def server_args(model: Path, port: int, threads: int | None, full_gpu: bool = True, slots: int = 1,
-                experten_ram: bool = False, n_cpu_moe: int | None = None) -> list[str]:
+                experten_ram: bool = False, n_cpu_moe: int | None = None, mmproj: Path | None = None,
+                entwurf: Path | None = None) -> list[str]:
     """Erster Versuch: alle Schichten auf die GPU, 4096 Token (eine Seite plus Anweisung passt locker). Auf einer
     Quadro T1000 mit 4 GB dauert eine Seite so 16 s statt 2 Minuten. Passt das nicht, teilt --fit selbst auf.
     Kontextspeicher in 8 Bit und ein einziger Anfrage-Platz sparen in beiden Fällen Grafikspeicher."""
@@ -462,6 +557,10 @@ def server_args(model: Path, port: int, threads: int | None, full_gpu: bool = Tr
         args += ["-ngl", "99", "-c", str(KONTEXT_GPU * slots)]
     else:
         args += ["--fit", "on", "-c", str(8192 * slots)]
+    if mmproj:
+        args += ["--mmproj", str(mmproj)]
+    if entwurf:
+        args += ["-md", str(entwurf), "-ngld", "99", "--draft-max", "16", "--draft-min", "1"]
     args += ["-np", str(slots), "-ctk", "q8_0", "-ctv", "q8_0", "-fa", "on", "--reasoning-budget", "0", "--offline"]
     if threads:
         args += ["--threads", str(threads)]
@@ -490,17 +589,32 @@ def stop_all():
 class Server:
     """Startet llama-server für die Dauer eines Laufs: `with Server("gemma4-12b") as url: ...`"""
 
-    def __init__(self, model_id: str, threads: int | None = None, auslagern: bool = False, fein: bool = False):
+    def __init__(self, model_id: str, threads: int | None = None, auslagern: bool = False, fein: bool = False,
+                 sehen: bool = False, entwurf: bool = False):
         if not installiert(model_id):
             raise LlmInstallError(f"Sprachmodell {model_id} ist nicht installiert")
         self.model_id = model_id
         self.threads = threads
         self.auslagern = auslagern
         self.fein = fein
+        self.mmproj = sehen_pfad(model_id) if sehen else None
+        self.entwurf = entwurf_pfad(model_id) if entwurf else None
         self.proc: subprocess.Popen | None = None
         self.closed = False  # Anhalten während des Starts: der Server darf danach nicht weiterlaufen
 
     def __enter__(self) -> str:
+        if self.entwurf:
+            try:
+                return self._platziert()
+            except LlmInstallError:
+                if self.closed:
+                    raise
+                self.__exit__(None, None, None)
+                self.closed = False
+                self.entwurf = None  # Entwurfsmodell passt nicht zur Laufzeit oder in den Speicher: ohne weiter
+        return self._platziert()
+
+    def _platziert(self) -> str:
         try:
             if self.auslagern and self.model_id in _MOE and plaetze(self.model_id) == 1 and not self._passt():
                 return self._start(full_gpu=False, experten_ram=True)
@@ -526,7 +640,7 @@ class Server:
         port = _free_port()
         args = [str(exe)] + server_args(_model_path(self.model_id), port, self.threads, full_gpu,
                                         plaetze(self.model_id) if full_gpu else 1, experten_ram,
-                                        self._n_cpu_moe() if experten_ram else None)
+                                        self._n_cpu_moe() if experten_ram else None, self.mmproj, self.entwurf)
         env = dict(os.environ)
         if os.name != "nt":
             env["LD_LIBRARY_PATH"] = f"{exe.parent}:{env.get('LD_LIBRARY_PATH', '')}"

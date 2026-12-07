@@ -46,7 +46,7 @@ class FakeServer:
         self.hold = hold
         self.released = threading.Event()
 
-    def __call__(self, _url, _model, messages, timeout=300):
+    def __call__(self, _url, _model, messages, timeout=300, schema=None):
         page = next(k for k in self.answers if k in messages[0]["content"])
         with self.lock:
             self.calls.append((page, messages))
@@ -141,3 +141,25 @@ def test_the_reader_reports_how_sure_the_model_was(monkeypatch):
     with llm.Leser("http://127.0.0.1:1", "m", sicherheit=True) as leser:
         [(text, cat, p)] = leser.lesen("Seite A").result(5)
     assert (text, cat) == ("Opfing", "ORT") and abs(p - 0.4) < 0.01
+
+
+def test_the_page_image_goes_along_and_boxes_are_checked(monkeypatch):
+    """Experimentell: das Modell sieht die Seite. Kästen in Tausendsteln, ein falscher Kasten geht zurück."""
+    calls = []
+
+    def frage(_u, _m, messages, timeout=300, wahrscheinlich=False, schema=llm.SCHEMA):
+        calls.append((messages, schema))
+        if len(calls) == 1:
+            return json.dumps({"schwaerzen": [{"text": "Foto", "kategorie": "PERSON", "box": [500, 10, 400, 90]}]})
+        return json.dumps({"schwaerzen": [{"text": "Dr. Quast", "kategorie": "PERSON", "box": [100, 200, 300, 250]},
+                                          {"text": "Behrendt", "kategorie": "PERSON"}]})
+    monkeypatch.setattr(llm, "frage", frage)
+    with llm.Leser("http://127.0.0.1:1", "m") as leser:
+        hits = leser.sehen("Seite A", b"\x89PNG").result(5)
+    assert hits == [("Dr. Quast", "PERSON", [100, 200, 300, 250]), ("Behrendt", "PERSON", None)]
+    first, schema = calls[0]
+    parts = first[0]["content"]
+    assert parts[0]["type"] == "text" and "Seite A" in parts[0]["text"] and "Handschrift" in parts[0]["text"]
+    assert parts[1]["image_url"]["url"].startswith("data:image/png;base64,")
+    assert "box" in schema["properties"]["schwaerzen"]["items"]["properties"]
+    assert "box" in calls[1][0][2]["content"]

@@ -38,6 +38,19 @@ KORREKTUR = """Deine Antwort war ungültig: {fehler}
 Antworte noch einmal auf dieselbe Seite, nur mit gültigem JSON in der Form
 {{"schwaerzen": [{{"text": "...", "kategorie": "PERSON"}}]}}, jede Angabe nur einmal, ohne weiteren Text."""
 
+PROMPT_BILD = PROMPT.replace("Seite:\n", "") + """
+Du siehst die Seite zusätzlich als Bild. Achte besonders auf das, was die Texterkennung unten nicht oder falsch
+gelesen hat: Handschrift, Stempel, Unterschriften mit lesbarem Namen, Etiketten, Fotos von Menschen.
+Gib für solche Stellen zusätzlich "box" an: [x0, y0, x1, y1] in Tausendsteln der Bildbreite und -höhe, links oben
+ist [0, 0]. Ein Foto eines Menschen bekommt den Text "Foto" und die Kategorie PERSON.
+Beispiel: {"schwaerzen": [{"text": "Dr. Quast", "kategorie": "PERSON", "box": [120, 840, 380, 880]}]}
+
+Text der Seite laut Texterkennung:
+"""
+
+KORREKTUR_BOX = """ Ein "box" ist eine Liste aus vier ganzen Zahlen [x0, y0, x1, y1] zwischen 0 und 1000 mit x0 < x1
+und y0 < y1."""
+
 KATEGORIEN = {"PERSON", "ORGANISATION", "ORT", "ADRESSE", "KENNUMMER", "TELEFON", "EMAIL", "IBAN", "URL",
               "GEBURTSDATUM"}
 
@@ -48,6 +61,9 @@ SCHEMA = {"type": "object", "required": ["schwaerzen"], "additionalProperties": 
         "type": "object", "required": ["text", "kategorie"], "additionalProperties": False,
         "properties": {"text": {"type": "string", "minLength": 1, "maxLength": 120},
                        "kategorie": {"type": "string", "enum": sorted(KATEGORIEN)}}}}}}
+SCHEMA_BILD = json.loads(json.dumps(SCHEMA))
+SCHEMA_BILD["properties"]["schwaerzen"]["items"]["properties"]["box"] = {
+    "type": "array", "minItems": 4, "maxItems": 4, "items": {"type": "integer", "minimum": 0, "maximum": 1000}}
 VERSUCHE = 3  # erste Antwort plus zwei Korrekturen, danach muss ein Mensch drüberschauen
 MAX_TOKENS = 1500
 
@@ -80,13 +96,14 @@ class UngueltigeAntwort(LlmError):
         self.fehler, self.raw = fehler, raw
 
 
-def frage(url: str, model: str, messages: list[dict], timeout: float = 300, wahrscheinlich: bool = False):
+def frage(url: str, model: str, messages: list[dict], timeout: float = 300, wahrscheinlich: bool = False,
+          schema: dict = SCHEMA):
     """Eine Anfrage, Antwort als Rohtext. JSON-Schema ist gesetzt, damit llama.cpp nur gültige Form erzeugt.
     wahrscheinlich: zusätzlich die Stücke der Antwort mit ihrer Log-Wahrscheinlichkeit, (text, [(stück, lp)])."""
     check_endpoint(url)
     body = json.dumps({
         "model": model, "temperature": 0, "stream": True, "max_tokens": MAX_TOKENS, "messages": messages,
-        "response_format": {"type": "json_schema", "json_schema": {"name": "schwaerzen", "schema": SCHEMA}},
+        "response_format": {"type": "json_schema", "json_schema": {"name": "schwaerzen", "schema": schema}},
         **({"logprobs": True} if wahrscheinlich else {}),
     }).encode()
     req = urllib.request.Request(url.rstrip("/") + "/v1/chat/completions", body,
@@ -156,7 +173,7 @@ def sicherheit(raw: str, pieces: list[tuple[str, float]], hits: list[tuple[str, 
     return out
 
 
-def pruefen(raw: str) -> list[tuple[str, str]]:
+def pruefen(raw: str, bild: bool = False) -> list[tuple]:
     """Antwort gegen das Schema prüfen. Wirft UngueltigeAntwort mit einem Satz, den das Modell verstehen kann."""
     content = re.sub(r"<think>.*?</think>", "", raw, flags=re.S).strip()
     content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content)
@@ -174,8 +191,16 @@ def pruefen(raw: str) -> list[tuple[str, str]]:
         if cat not in KATEGORIEN:
             raise UngueltigeAntwort(f'Eintrag {i} hat die unbekannte Kategorie "{item.get("kategorie")}", erlaubt: '
                                     + ", ".join(sorted(KATEGORIEN)), raw)
-        if item["text"].strip() and (item["text"].strip(), cat) not in out:
-            out.append((item["text"].strip(), cat))
+        hit = (item["text"].strip(), cat)
+        if bild:
+            box = item.get("box")
+            if box is not None and not (isinstance(box, list) and len(box) == 4
+                                        and all(isinstance(v, int) and 0 <= v <= 1000 for v in box)
+                                        and box[0] < box[2] and box[1] < box[3]):
+                raise UngueltigeAntwort(f'Eintrag {i} hat einen ungültigen "box" {box}.' + KORREKTUR_BOX, raw)
+            hit += (box,)
+        if hit[0] and hit not in out:
+            out.append(hit)
     return out
 
 
@@ -195,17 +220,30 @@ class Leser:
         self._los(fut, [{"role": "user", "content": PROMPT + text}], 1)
         return fut
 
-    def _los(self, fut, messages, n):
+    def sehen(self, text: str, png: bytes):
+        """Experimentell: die Seite zusätzlich als Bild. Ergebnis (text, kategorie, box oder None)."""
+        import base64
+        from concurrent.futures import Future
+        fut: Future = Future()
+        url = "data:image/png;base64," + base64.b64encode(png).decode()
+        self._los(fut, [{"role": "user", "content": [{"type": "text", "text": PROMPT_BILD + text},
+                                                      {"type": "image_url", "image_url": {"url": url}}]}], 1, True)
+        return fut
+
+    def _los(self, fut, messages, n, bild=False):
         try:
-            self.pool.submit(self._versuch, fut, messages, n)
+            self.pool.submit(self._versuch, fut, messages, n, bild)
         except RuntimeError as e:  # Pool schon geschlossen: Lauf angehalten
             fut.set_exception(LlmError(str(e)))
 
-    def _versuch(self, fut, messages, n):
+    def _versuch(self, fut, messages, n, bild=False):
         if fut.cancelled():
             return
         try:
-            if self.sicherheit:
+            if bild:
+                raw = frage(self.url, self.model, messages, schema=SCHEMA_BILD)
+                fut.set_result(pruefen(raw, bild=True))
+            elif self.sicherheit:
                 raw, pieces = frage(self.url, self.model, messages, wahrscheinlich=True)
                 hits = pruefen(raw)
                 fut.set_result([(t, c, p) for (t, c), p in zip(hits, sicherheit(raw, pieces, hits))])
@@ -217,7 +255,8 @@ class Leser:
                 fut.set_exception(e)
             else:
                 self._los(fut, messages[:1] + [{"role": "assistant", "content": raw},
-                                               {"role": "user", "content": KORREKTUR.format(fehler=e.fehler)}], n + 1)
+                                               {"role": "user", "content": KORREKTUR.format(fehler=e.fehler)}], n + 1,
+                          bild)
         except BaseException as e:  # noqa: BLE001 - landet beim Aufrufer
             fut.set_exception(e)
 

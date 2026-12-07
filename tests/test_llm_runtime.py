@@ -321,3 +321,76 @@ def test_an_installed_model_is_used_when_the_chosen_one_is_missing(monkeypatch):
     assert rt.nutzbar("qwen3-4b") == "gemma4-26b", "sonst das einzige vorhandene"
     have.clear()
     assert rt.nutzbar("qwen3-4b") is None
+
+
+def _fake_runtime(tmp_path, monkeypatch, prelude=""):
+    monkeypatch.setattr(rt, "datenordner", lambda: tmp_path)
+    runtime = tmp_path / "laufzeit" / rt.BUILD
+    runtime.mkdir(parents=True)
+    script = runtime / "fake.py"
+    script.write_text("import sys\n" + prelude + "\n" + FAKE_SERVER)
+    exe = runtime / ("llama-server.cmd" if sys.platform == "win32" else "llama-server")
+    if sys.platform == "win32":
+        exe.write_text(f'@"{sys.executable}" "{script}" %*\n')
+    else:
+        exe.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
+        exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
+    log = tmp_path / "args.txt"
+    script.write_text(script.read_text().replace("import sys\n", f"import sys\nopen({str(log)!r}, 'a').write(' '.join(sys.argv) + '\\n')\n", 1))
+    return log
+
+
+def _install_fake(model_id):
+    for p, f in zip(rt.dateien(model_id), next(m for m in rt.MODELLE if m["id"] == model_id)["files"]):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"gguf")
+        (p.parent / (p.name + ".ok")).write_text(f["sha256"])
+
+
+def _install_extra(key):
+    z = rt.ZUSATZ[key]
+    p = rt.zusatz_pfad(key)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(b"gguf")
+    (p.parent / (p.name + ".ok")).write_text(z["sha256"])
+
+
+def test_extras_are_pinned_and_belong_to_models():
+    for key, z in rt.ZUSATZ.items():
+        assert key.split(":")[0] in ("sehen", "entwurf")
+        assert len(z["sha256"]) == 64 and z["size"] > 1e8 and len(z["revision"]) == 40
+    ids = {m["id"] for m in rt.MODELLE}
+    assert set(rt.SEHEN_FUER) <= ids and set(rt.SEHEN_FUER.values()) <= set(rt.ZUSATZ)
+    assert {"gemma4-12b", "qwen3.8-27b", "qwen3.5-9b", "mistral-small-3.2"} <= set(rt.SEHEN_FUER)
+    for model, draft in rt.ENTWURF_FUER.items():
+        assert model in ids and (draft in rt.ZUSATZ or draft in ids)
+
+
+def test_an_extra_is_installed_and_found(tmp_path, monkeypatch):
+    monkeypatch.setattr(rt, "datenordner", lambda: tmp_path)
+    assert rt.sehen_pfad("qwen3.8-27b-q8") is None
+    _install_extra("sehen:qwen3.8")
+    assert rt.sehen_pfad("qwen3.8-27b-q8") == rt.sehen_pfad("qwen3.8-27b") == rt.zusatz_pfad("sehen:qwen3.8")
+
+
+def test_server_starts_with_eyes_and_draft_when_asked(tmp_path, monkeypatch):
+    log = _fake_runtime(tmp_path, monkeypatch)
+    _install_fake("qwen3.5-9b")
+    _install_extra("sehen:qwen3.5-9b")
+    _install_extra("entwurf:qwen3.5")
+    with rt.Server("qwen3.5-9b", sehen=True, entwurf=True):
+        pass
+    args = log.read_text()
+    assert "--mmproj" in args and str(rt.zusatz_pfad("sehen:qwen3.5-9b")) in args
+    assert "-md" in args and str(rt.zusatz_pfad("entwurf:qwen3.5")) in args
+
+
+def test_a_draft_the_server_rejects_is_dropped(tmp_path, monkeypatch):
+    """Passt das Vokabular nicht, startet llama.cpp nicht. Dann ohne Entwurf, statt ohne Sprachmodell."""
+    log = _fake_runtime(tmp_path, monkeypatch, "if '-md' in sys.argv: sys.exit(1)")
+    _install_fake("qwen3.5-9b")
+    _install_extra("entwurf:qwen3.5")
+    with rt.Server("qwen3.5-9b", entwurf=True) as url:
+        assert url.startswith("http://127.0.0.1:")
+    lines = log.read_text().splitlines()
+    assert "-md" in lines[0] and "-md" not in lines[-1]
