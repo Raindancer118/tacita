@@ -3,6 +3,17 @@
 Diese Datei zeigt die App nach einem Update an, und sie steht auf der Release-Seite. Je Version ein Abschnitt
 `## X.Y.Z`, darunter Punkte mit `- `. Kurz und für Anwender geschrieben, nicht für Entwickler.
 
+## 0.11.0
+
+- Beim Speichern und Schwärzen sehen Sie, was passiert: Eine Linie fährt über die Seite und brennt die Balken ein, ein Etikett mit den Metadaten läuft durch den Schredder, am Ende kommt ein Haken.
+- Liegt der Tacita-Ordner in OneDrive, Dropbox, Google Drive oder iCloud, weist Tacita darauf hin. Originale und Zwischenstände würden sonst unbemerkt in die Cloud hochgeladen.
+- Seiten mit nur einer kurzen Zeile, etwa einem Namen oder einer Unterschrift, wurden als leer übersprungen. Sie werden jetzt gelesen und geschwärzt. Beim ersten Lauf nach dem Update liest Tacita deshalb alle Dokumente einmal neu.
+- Geschwärzte Ergebnisse bleiben erhalten, wenn Sie die Originale aus dem Eingang wegräumen.
+- Wird eine Datei während eines Laufs überschrieben, meldet Tacita das, statt die Balken der alten Fassung zu setzen.
+- Kann die KI ein einzelnes Dokument nicht lesen, läuft der Rest weiter. Das Dokument landet in „Zu prüfen“ und wird beim nächsten Lauf erneut versucht.
+- Nach einem Absturz oder Stromausfall startet der nächste Lauf wieder, statt an halb geschriebenen Zwischendateien zu scheitern.
+- Fehlerberichte enthalten keine Teile von Ordnernamen mit Leerzeichen mehr, etwa den Nachnamen im Windows-Benutzerordner.
+
 ## 0.10.0
 
 - Dokumente auf einen Blick: Die neue Seite „Dokumente“ zeigt alle Ergebnisse als Vorschaubilder, die unsicheren zuerst. Ein Klick öffnet jedes Dokument zum Nachbearbeiten, auch die, bei denen Tacita sicher war. Die Suche findet Dateien nach Namen, auch bei Tausenden Dokumenten bleibt alles flüssig.
