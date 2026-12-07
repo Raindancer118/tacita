@@ -909,7 +909,7 @@ def test_downloaded_model_is_used_even_if_another_one_is_chosen(workspace, monke
     set_option(workspace, "sprachmodell.stufe", "gemma4-e4b")
     monkeypatch.setattr(llm_runtime, "installiert", lambda m: m == "qwen3-4b")
     started = []
-    monkeypatch.setattr(llm_runtime, "Server", lambda stufe: started.append(stufe) or (_ for _ in ()).throw(
+    monkeypatch.setattr(llm_runtime, "Server", lambda stufe, **kw: started.append(stufe) or (_ for _ in ()).throw(
         RuntimeError("nur Auswahl prüfen")))
     s = load_settings(workspace)
     assert pipeline.llm_problem(s) is None

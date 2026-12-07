@@ -51,6 +51,24 @@ Text der Seite laut Texterkennung:
 KORREKTUR_BOX = """ Ein "box" ist eine Liste aus vier ganzen Zahlen [x0, y0, x1, y1] zwischen 0 und 1000 mit x0 < x1
 und y0 < y1."""
 
+PROMPT_ANGRIFF = """Du prüfst einen geschwärzten deutschen medizinischen Text auf Datenschutz. Geschwärztes steht dort
+als Platzhalter wie [PATIENT], [PERSON_1] oder [ADRESSE_2]. Versuche, die Menschen im Text trotzdem wiederzuerkennen,
+so wie es ein Nachbar, Kollege oder Journalist mit diesem Text könnte.
+Melde jede Stelle im Klartext, die allein oder zusammen mit anderen verrät, um wen es geht: übersehene Namen,
+Spitznamen, Adressen, Kennnummern, seltene Berufe oder Ämter mit Ort, Arbeitgeber, Vereine, auffällige Ereignisse,
+genaue Daten mit Bezug zur Person.
+Nicht melden: Platzhalter in eckigen Klammern, Diagnosen, Medikamente, Laborwerte, Fachabteilungen.
+Gib jede Stelle wörtlich zurück, wie sie im Text steht, mit einem kurzen Grund.
+Antworte nur mit JSON: {"hinweise": [{"text": "einziger Hufschmied in Wiesbrock", "grund": "seltener Beruf mit Ort"}]}
+Findest du nichts: {"hinweise": []}
+
+Text:
+"""
+
+KORREKTUR_ANGRIFF = """Deine Antwort war ungültig: {fehler}
+Antworte noch einmal auf denselben Text, nur mit gültigem JSON in der Form
+{{"hinweise": [{{"text": "...", "grund": "..."}}]}}, ohne weiteren Text."""
+
 KATEGORIEN = {"PERSON", "ORGANISATION", "ORT", "ADRESSE", "KENNUMMER", "TELEFON", "EMAIL", "IBAN", "URL",
               "GEBURTSDATUM"}
 
@@ -64,6 +82,11 @@ SCHEMA = {"type": "object", "required": ["schwaerzen"], "additionalProperties": 
 SCHEMA_BILD = json.loads(json.dumps(SCHEMA))
 SCHEMA_BILD["properties"]["schwaerzen"]["items"]["properties"]["box"] = {
     "type": "array", "minItems": 4, "maxItems": 4, "items": {"type": "integer", "minimum": 0, "maximum": 1000}}
+SCHEMA_ANGRIFF = {"type": "object", "required": ["hinweise"], "additionalProperties": False, "properties": {
+    "hinweise": {"type": "array", "items": {
+        "type": "object", "required": ["text", "grund"], "additionalProperties": False,
+        "properties": {"text": {"type": "string", "minLength": 1, "maxLength": 160},
+                       "grund": {"type": "string", "maxLength": 160}}}}}}
 VERSUCHE = 3  # erste Antwort plus zwei Korrekturen, danach muss ein Mensch drüberschauen
 MAX_TOKENS = 1500
 
@@ -175,12 +198,7 @@ def sicherheit(raw: str, pieces: list[tuple[str, float]], hits: list[tuple[str, 
 
 def pruefen(raw: str, bild: bool = False) -> list[tuple]:
     """Antwort gegen das Schema prüfen. Wirft UngueltigeAntwort mit einem Satz, den das Modell verstehen kann."""
-    content = re.sub(r"<think>.*?</think>", "", raw, flags=re.S).strip()
-    content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content)
-    try:
-        data = json.loads(content)
-    except json.JSONDecodeError as e:
-        raise UngueltigeAntwort(f"kein gültiges JSON ({e.msg}, Zeichen {e.pos})", raw) from None
+    data = _json(raw)
     if not isinstance(data, dict) or not isinstance(data.get("schwaerzen"), list):
         raise UngueltigeAntwort('es fehlt die Liste "schwaerzen" auf oberster Ebene', raw)
     out = []
@@ -202,6 +220,34 @@ def pruefen(raw: str, bild: bool = False) -> list[tuple]:
         if hit[0] and hit not in out:
             out.append(hit)
     return out
+
+
+def _json(raw: str):
+    content = re.sub(r"<think>.*?</think>", "", raw, flags=re.S).strip()
+    content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content)
+    try:
+        return json.loads(content)
+    except json.JSONDecodeError as e:
+        raise UngueltigeAntwort(f"kein gültiges JSON ({e.msg}, Zeichen {e.pos})", raw) from None
+
+
+def pruefen_angriff(raw: str) -> list[tuple[str, str]]:
+    data = _json(raw)
+    if not isinstance(data, dict) or not isinstance(data.get("hinweise"), list):
+        raise UngueltigeAntwort('es fehlt die Liste "hinweise" auf oberster Ebene', raw)
+    out = []
+    for i, item in enumerate(data["hinweise"], 1):
+        if not isinstance(item, dict) or not isinstance(item.get("text"), str):
+            raise UngueltigeAntwort(f'Eintrag {i} hat kein Feld "text" mit einer Zeichenkette', raw)
+        hit = (item["text"].strip(), str(item.get("grund") or "").strip())
+        if hit[0] and hit not in out:
+            out.append(hit)
+    return out
+
+
+# Art der Anfrage: Schema, Prüfung der Antwort, Korrekturtext
+_ARTEN = {"bild": (SCHEMA_BILD, lambda raw: pruefen(raw, bild=True), KORREKTUR),
+          "angriff": (SCHEMA_ANGRIFF, pruefen_angriff, KORREKTUR_ANGRIFF)}
 
 
 class Leser:
@@ -227,22 +273,31 @@ class Leser:
         fut: Future = Future()
         url = "data:image/png;base64," + base64.b64encode(png).decode()
         self._los(fut, [{"role": "user", "content": [{"type": "text", "text": PROMPT_BILD + text},
-                                                      {"type": "image_url", "image_url": {"url": url}}]}], 1, True)
+                                                      {"type": "image_url", "image_url": {"url": url}}]}], 1, "bild")
         return fut
 
-    def _los(self, fut, messages, n, bild=False):
+    def angreifen(self, text: str):
+        """Experimentell: im geschwärzten Text nach Stellen suchen, die die Person verraten. [(text, grund)]"""
+        from concurrent.futures import Future
+        fut: Future = Future()
+        self._los(fut, [{"role": "user", "content": PROMPT_ANGRIFF + text}], 1, "angriff")
+        return fut
+
+    def _los(self, fut, messages, n, art=None):
         try:
-            self.pool.submit(self._versuch, fut, messages, n, bild)
+            self.pool.submit(self._versuch, fut, messages, n, art)
         except RuntimeError as e:  # Pool schon geschlossen: Lauf angehalten
             fut.set_exception(LlmError(str(e)))
 
-    def _versuch(self, fut, messages, n, bild=False):
+    def _versuch(self, fut, messages, n, art=None):
         if fut.cancelled():
             return
+        korrektur = KORREKTUR
         try:
-            if bild:
-                raw = frage(self.url, self.model, messages, schema=SCHEMA_BILD)
-                fut.set_result(pruefen(raw, bild=True))
+            if art:
+                schema, pruefe, korrektur = _ARTEN[art]
+                raw = frage(self.url, self.model, messages, schema=schema)
+                fut.set_result(pruefe(raw))
             elif self.sicherheit:
                 raw, pieces = frage(self.url, self.model, messages, wahrscheinlich=True)
                 hits = pruefen(raw)
@@ -255,8 +310,8 @@ class Leser:
                 fut.set_exception(e)
             else:
                 self._los(fut, messages[:1] + [{"role": "assistant", "content": raw},
-                                               {"role": "user", "content": KORREKTUR.format(fehler=e.fehler)}], n + 1,
-                          bild)
+                                               {"role": "user", "content": korrektur.format(fehler=e.fehler)}], n + 1,
+                          art)
         except BaseException as e:  # noqa: BLE001 - landet beim Aufrufer
             fut.set_exception(e)
 

@@ -114,3 +114,80 @@ def test_the_server_gets_eyes_and_a_draft_only_when_switched_on_and_present(work
     monkeypatch.setattr(rt, "sehen_pfad", lambda m: "/x/mmproj.gguf")
     pipeline._load_model(load_settings(workspace), "sprachmodell")
     assert seen[-1]["sehen"] is True and pipeline.sieht(load_settings(workspace))
+
+
+def test_two_models_read_one_after_the_other_and_disagreement_turns_yellow(workspace, monkeypatch):
+    """Konsens: ein zweites Modell anderer Familie liest jede Seite auch. Geschwärzt wird, was eines nennt. Was nur
+    eines nennt, zeigt der Editor gelb zum Nachsehen."""
+    import json
+
+    from conftest import ARZTBRIEF, make_digital
+    from tacita import llm, pipeline
+    from tacita.bearbeiten import detail
+    from test_pipeline import _llm_on
+    _llm_on(workspace, monkeypatch, lambda page, versuch: "")
+    set_option(workspace, "experimentell.aktiv", True)
+    set_option(workspace, "experimentell.konsens", True)
+    monkeypatch.setattr(pipeline, "_zweites", lambda s: "gemma4-e4b")
+    offen = []
+
+    class Srv:
+        def __init__(self, url):
+            self.url = url
+
+        def __exit__(self, *a):
+            offen.remove(self.url)
+
+    def load(s, kind, stack=None):
+        url = {"sprachmodell": "http://127.0.0.1:9", "sprachmodell2": "http://127.0.0.1:8"}[kind]
+        assert not offen, "das erste Modell muss den Grafikspeicher erst freigeben"
+        offen.append(url)
+        stack.push(Srv(url))
+        return url
+    monkeypatch.setattr(pipeline, "_load_model", load)
+    namen = {"http://127.0.0.1:9": ["Zwackelmann"], "http://127.0.0.1:8": ["Zwackelmann", "Quirinus"]}
+    monkeypatch.setattr(llm, "frage", lambda url, _m, messages, timeout=300, wahrscheinlich=False, schema=None:
+                        json.dumps({"schwaerzen": [{"text": n, "kategorie": "PERSON"} for n in namen[url]]}))
+    phasen = []
+    make_digital(workspace / "Eingang" / "brief.pdf",
+                 ARZTBRIEF.replace("Die Ehefrau Ilse Behrendt war", "Nachbar Quirinus Zwackelmann war"))
+    pipeline.run(workspace, on_event=lambda e: e["event"] == "phase" and phasen.append(e["name"]))
+    assert phasen.index("sprachmodell") < phasen.index("sprachmodell2")
+    out = (workspace / "Ausgang" / "brief.txt").read_text(encoding="utf-8")
+    assert "Zwackelmann" not in out and "Quirinus" not in out
+    boxes = detail(load_settings(workspace), "brief.pdf")["pages"][0]["boxes"]
+    assert any("Quirinus" in b["text"] and b["unsicher"] for b in boxes)
+    assert all(not b["unsicher"] for b in boxes if "Zwackelmann" in b["text"])
+
+
+def test_the_attack_reads_the_output_and_flags_what_still_identifies(workspace, monkeypatch):
+    """Angriff: das Sprachmodell versucht, die Person im fertigen Text wiederzuerkennen. Was es findet, macht das
+    Dokument zu PRÜFEN. Unveränderte Ausgaben werden nicht noch einmal gefragt, ausgeschaltet verschwindet der Hinweis."""
+    import json
+
+    from conftest import ARZTBRIEF, make_digital
+    from tacita import pipeline
+    from test_pipeline import _llm_on
+
+    def answers(content, versuch):
+        if "wiederzuerkennen" in content:
+            return json.dumps({"hinweise": [{"text": "einziger Hufschmied im Ort", "grund": "seltener Beruf"}]})
+        return json.dumps({"schwaerzen": []})
+    calls = _llm_on(workspace, monkeypatch, answers)
+    set_option(workspace, "experimentell.aktiv", True)
+    set_option(workspace, "experimentell.angriff", True)
+    make_digital(workspace / "Eingang" / "brief.pdf",
+                 ARZTBRIEF.replace("Die Ehefrau Ilse Behrendt war", "Der einziger Hufschmied im Ort war"))
+    phasen = []
+    r = pipeline.run(workspace, on_event=lambda e: e["event"] == "phase" and phasen.append(e["name"]))
+    assert phasen[-1] == "angriff"
+    doc = r.documents[0]
+    assert doc.status == "PRÜFEN" and any("Hufschmied" in x and x.startswith("Angriff") for x in doc.reasons)
+    angriffe = sum("wiederzuerkennen" in m[0]["content"] for m in calls)
+    assert angriffe >= 1 and "[PATIENT]" in next(m[0]["content"] for m in calls if "wiederzuerkennen" in m[0]["content"])
+    r = pipeline.run(workspace)
+    assert sum("wiederzuerkennen" in m[0]["content"] for m in calls) == angriffe, "unveränderte Ausgabe: aus dem Cache"
+    assert sum(x.startswith("Angriff") for x in r.documents[0].reasons) == 1
+    set_option(workspace, "experimentell.angriff", False)
+    r = pipeline.run(workspace)
+    assert not any(x.startswith("Angriff") for x in r.documents[0].reasons)

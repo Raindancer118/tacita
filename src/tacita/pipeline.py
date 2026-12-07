@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import netguard, taetigkeit
-from .config import AUSGANG, Settings, llm_wahl, load_settings, profile_terms
+from .config import AUSGANG, Settings, experiment, llm_wahl, load_settings, profile_terms
 from .detect import (SOURCE_PRIORITY, Finding, cue_findings, entity_key, harmless_model_text, pattern_findings,
                      stream_text, plausible_model_finding, term_findings, trim_entity)
 from .dateien import read_json, write_json
@@ -282,7 +282,49 @@ def _kept_doctors(s: Settings, analysed: list[dict], terms: list[Term]) -> set[s
     return doctors - patients - _profile_tokens(terms)
 
 
-def _doc_findings(sha: str, doctors: set[str] = frozenset()) -> list[Finding]:
+KONSENS_UNSICHER = 0.6
+
+
+def _konsens(s: Settings, sha: str, found: list[Finding], key: str) -> list[Finding]:
+    """Funde des zweiten Modells dazu. Was nur eines der beiden Modelle nennt, wird trotzdem geschwärzt, gilt aber
+    als unsicher und steht im Editor gelb oben."""
+    cache = read_json(_cache_path(s, "sprachmodell2", f"{sha}-{key}"))
+    if not isinstance(cache, list):
+        return found
+    zweite = [Finding.from_list(v) for v in cache]
+    words = lambda fl: {(f.page, f.stream, w) for f in fl for w in f.words}  # noqa: E731
+    eins, zwei = words(f for f in found if f.source == "sprachmodell"), words(zweite)
+
+    def abgleich(f: Finding, andere: set) -> Finding:
+        if all((f.page, f.stream, w) in andere for w in f.words):
+            return f
+        return replace(f, confidence=min(f.confidence, KONSENS_UNSICHER))
+    return ([abgleich(f, zwei) if f.source == "sprachmodell" else f for f in found]
+            + [abgleich(f, eins) for f in zweite])
+
+
+def _zweites(s: Settings) -> str | None:
+    """Konsens (experimentell): das zweite Sprachmodell, wenn eingeschaltet und heruntergeladen."""
+    cfg = s.opt("sprachmodell") or {}
+    if not (experiment(s, "konsens") and cfg.get("aktiv") and cfg.get("quelle", "tacita") == "tacita"):
+        return None
+    from . import llm_runtime
+    erstes = llm_runtime.aufgeloest(cfg.get("stufe"), **llm_wahl(s))
+    zweites = llm_runtime.zweites_modell(llm_runtime._hardware(), erstes, **llm_wahl(s))
+    return zweites if zweites and llm_runtime.nutzbar(zweites) else None
+
+
+def _zweites_fehlt(s: Settings) -> str | None:
+    cfg = s.opt("sprachmodell") or {}
+    if not (experiment(s, "konsens") and cfg.get("aktiv")) or _zweites(s):
+        return None
+    if cfg.get("quelle", "tacita") != "tacita":
+        return "Konsens geht nur mit Tacitas eigenen Sprachmodellen"
+    return "Konsens übersprungen: das zweite Sprachmodell ist nicht heruntergeladen (Einstellungen, Experimentell)"
+
+
+def _doc_findings(sha: str, doctors: set[str] = frozenset(), konsens: str | None = None) -> list[Finding]:
+    """konsens: Cache-Schlüssel des zweiten Sprachmodells, im Hauptprozess bestimmt (dort ist die Hardware bekannt)."""
     s: Settings = _W["settings"]
     matcher: TermMatcher = _W["matcher"]
     pages = load_pages(s, sha)
@@ -290,6 +332,8 @@ def _doc_findings(sha: str, doctors: set[str] = frozenset()) -> list[Finding]:
     for kind in ("ki", "sprachmodell"):
         cache = _cache_path(s, kind, f"{sha}-{_model_key(s, kind)}")
         found += [Finding.from_list(v) for v in read_json(cache) or []]
+    if konsens:
+        found = _konsens(s, sha, found, konsens)
     # Unsichere KI-Funde (zwischen Vorschlags- und Auto-Schwelle) werden vorsorglich geschwärzt und als Frage
     # gestellt. Wer "nicht schwärzen" antwortet, landet in ausnahmen.txt.
     kept = [f for f in found if _keep(s, f) and not _doctor(f, doctors)]
@@ -360,12 +404,12 @@ def _propagate_in_document(pages: list[PageData], found: list[Finding], exceptio
     return out
 
 
-def _findings_job(item: tuple[str, str, list[str]]) -> tuple[str, list[list]]:
-    rel, sha, doctors = item
+def _findings_job(item: tuple[str, str, list[str], str | None]) -> tuple[str, list[list]]:
+    rel, sha, doctors, konsens = item
     try:
         with _an(rel):
             taetigkeit.melde("Sucht Namen, Adressen und Nummern")
-            return rel, [f.to_list() for f in _doc_findings(sha, set(doctors))]
+            return rel, [f.to_list() for f in _doc_findings(sha, set(doctors), konsens)]
     except Exception as e:
         return rel, [["ERROR", fehlertext(e), bericht(e, "funde")]]
 
@@ -551,13 +595,14 @@ def _model_key(s: Settings, kind: str) -> str:
         name = f"{s.opt('ki_modell')}-{CHUNK}-{OVERLAP}-{KI_MIN}"
     elif kind == "deid":
         name = f"{s.opt('ki_zweitmodell')}-{s.opt('datumsangaben')}-{DEID_MIN}"
+    elif kind == "sprachmodell2":
+        name = f"tacita-{_zweites(s)}-konsens" + "-unsicherheit" * experiment(s, "unsicherheit")
     else:
         llm = s.opt("sprachmodell") or {}
         from .llm_runtime import aufgeloest, nutzbar
         stufe = nutzbar(aufgeloest(llm.get("stufe"), **llm_wahl(s))) or llm.get("stufe")
         name = (f"tacita-{stufe}" if llm.get("quelle", "tacita") == "tacita"
                 else f"{llm.get('modell')}-{llm.get('adresse')}")
-        from .config import experiment
         name += "-unsicherheit" * experiment(s, "unsicherheit") + "-seitenbild" * sieht(s)
     return hashlib.sha256(f"{name}-{ANALYSE_VERSION}".encode()).hexdigest()[:12]
 
@@ -915,6 +960,14 @@ def _run(ws: Path, progress, emit, cancel) -> RunResult:
     notes: list[str] = []
     for rel, found in _run_models(s, analysed, base_terms, say, emit, check, skip=done_kinds, notes=notes).items():
         extra[rel] += found
+    konsens = _model_key(s, "sprachmodell2") if _zweites(s) else None
+    if konsens:  # schon fürs Lernen: was nur ein Modell nennt, wird nicht ungefragt im ganzen Bestand gesucht
+        eins_key = _model_key(s, "sprachmodell")
+        for a in analysed:
+            eins = [Finding.from_list(v) for v in read_json(_cache_path(s, "sprachmodell", f"{a['sha']}-{eins_key}"))
+                    or []]
+            rest = [f for f in extra.get(a["rel"], []) if f.source != "sprachmodell"]
+            extra[a["rel"]] = _konsens(s, a["sha"], rest + eins, konsens)
 
     # 3. Lernen
     check()
@@ -929,8 +982,8 @@ def _run(ws: Path, progress, emit, cancel) -> RunResult:
     by_rel = {a["rel"]: a for a in analysed}
     findings: dict[str, list[list]] = {}
     emit({"event": "phase", "name": "funde", "total": len(analysed)})
-    for rel, flist in _pool(s, workers).map(_findings_job, [(a["rel"], a["sha"], sorted(doctors)) for a in analysed],
-                                           all_terms):
+    auftraege = [(a["rel"], a["sha"], sorted(doctors), konsens) for a in analysed]
+    for rel, flist in _pool(s, workers).map(_findings_job, auftraege, all_terms):
         if flist and flist[0][0] == "ERROR":
             errors[rel] = flist[0][1]
             berichte[rel] = flist[0][2] if len(flist[0]) > 2 else None
@@ -1012,6 +1065,7 @@ def _run(ws: Path, progress, emit, cancel) -> RunResult:
         results[rel] = DocResult(rel, status="FEHLER", reasons=[err], bericht=berichte.get(rel))
         emit({"event": "doc_done", "doc": rel, "status": "FEHLER", "reasons": [err], "hints": [], "out": "",
               "bericht": berichte.get(rel)})
+    _angriff(s, results, status, by_rel, emit, check, say)
     status = {k: v for k, v in status.items() if k in results}
     _save_json(status_path, status)
 
@@ -1029,6 +1083,65 @@ def _run(ws: Path, progress, emit, cancel) -> RunResult:
         f"Bericht: {ws / 'bericht.html'}")
     emit({"event": "done", "summary": summary})
     return RunResult(docs, suggestions, hits, len(jobs))
+
+
+ANGRIFF = "Angriff: "
+
+
+def _angriff(s: Settings, results: dict[str, DocResult], status: dict, by_rel: dict, emit, check, say):
+    """Experimentell: das Sprachmodell greift jede fertige Textausgabe an und sucht, was die Person noch verrät.
+    Treffer machen das Dokument zu PRÜFEN (von Hand geprüft: Hinweis). Antworten liegen je Ausgabetext im Cache."""
+    on = experiment(s, "angriff") and (s.opt("sprachmodell") or {}).get("aktiv") and llm_available(s)
+    ziele = [r for r in results.values() if r.status != "FEHLER" and r.relpath in by_rel]
+    if on:
+        emit({"event": "phase", "name": "angriff", "total": len(ziele)})
+    key = _model_key(s, "sprachmodell")
+    with contextlib.ExitStack() as stack:
+        leser = None
+        for i, res in enumerate(ziele, 1):
+            check()
+            alt = (len(res.reasons), len(res.hints))
+            res.reasons = [r for r in res.reasons if not r.startswith(ANGRIFF)]
+            res.hints = [h for h in res.hints if ANGRIFF not in h]
+            hits = []
+            if on:
+                txt = s.ausgang / f"{res.out_relpath}.txt"
+                text = txt.read_text(encoding="utf-8") if txt.exists() else ""
+                cache = _cache_path(s, "angriff", hashlib.sha256(f"{text}-{key}".encode()).hexdigest()[:24])
+                hits = read_json(cache)
+                if not isinstance(hits, list):
+                    if leser is None:
+                        from .llm import Leser
+                        url = _interruptible(lambda: _load_model(s, "sprachmodell", stack), check)
+                        leser = stack.enter_context(Leser(url, (s.opt("sprachmodell") or {}).get("modell") or "lokal"))
+                    from .llm import chunks
+                    from .llm_runtime import MAX_ZEICHEN
+                    taetigkeit.melde(f"Sprachmodell greift die Schwärzung an · {res.relpath}")
+                    try:
+                        futures = [leser.angreifen(part) for part in chunks(text, MAX_ZEICHEN)]
+                        hits = [list(h) for fut in futures for h in _interruptible(fut.result, check)]
+                    except Exception as e:  # noqa: BLE001 - ein Angriff ist eine Zugabe, kein Grund zum Abbruch
+                        say(f"Angriff fehlgeschlagen: {res.relpath}: {fehlertext(e)}")
+                        hits = None
+                    if hits is not None:
+                        write_json(cache, hits)
+                hits = hits or []
+            neu = [f"{ANGRIFF}»{t}« verrät womöglich die Person" + (f" ({g})" if g else "") for t, g in hits]
+            from .bearbeiten import load as load_manual
+            if neu and load_manual(s, by_rel[res.relpath]["sha"])["geprueft"]:
+                res.hints += [f"Von Hand geprüft: {x}" for x in neu]
+            else:
+                res.reasons += neu
+            if res.status != "FEHLER":
+                res.status = "PRÜFEN" if res.reasons else "OK"
+            if res.relpath in status:
+                status[res.relpath]["result"] = asdict(res)
+            if neu or alt != (len(res.reasons), len(res.hints)):
+                emit({"event": "doc_done", "doc": res.relpath, "status": res.status, "reasons": res.reasons,
+                      "hints": res.hints, "out": res.out_relpath, "bericht": res.bericht})
+            if on:
+                emit({"event": "progress", "phase": "angriff", "done": i, "total": len(ziele), "doc": res.relpath,
+                      "seiten": res.pages})
 
 
 def _doc_job(s: Settings, rel: str, sha: str, out_rel: str, raw: list[list], labels: list[str], freed: list[str]) -> dict:
@@ -1234,11 +1347,17 @@ def _run_models(s: Settings, analysed: list[dict], base_terms: list[Term], say, 
         say(problem)
         if notes is not None:
             notes.append(problem)
+    if "sprachmodell" in kinds and analysed:
+        if _zweites(s):
+            kinds.append("sprachmodell2")
+        elif (hinweis := _zweites_fehlt(s)) and notes is not None:
+            notes.append(hinweis)
     # Das Sprachmodell rechnet auf der GPU, KI- und Klinik-Modell auf der CPU: beide gleichzeitig, dann zählt die
     # langsamere Seite statt der Summe. Jeder Faden schreibt in eigene Ergebnisse, gemischt wird am Ende.
     side = None
-    if "sprachmodell" in kinds and len(kinds) > 1:
-        kinds.remove("sprachmodell")
+    sprach = [k for k in kinds if k.startswith("sprachmodell")]
+    if sprach and len(kinds) > len(sprach):
+        kinds = [k for k in kinds if k not in sprach]
         side = {"extra": defaultdict(list), "error": None}
         stop = threading.Event()
 
@@ -1249,8 +1368,9 @@ def _run_models(s: Settings, analysed: list[dict], base_terms: list[Term], say, 
 
         def lane():
             try:
-                with contextlib.ExitStack() as own:
-                    _run_kind(s, "sprachmodell", analysed, side["extra"], llm_cfg, say, emit, side_check, own)
+                for kind in sprach:  # nacheinander: jedes Modell gibt den Grafikspeicher frei, bevor das nächste lädt
+                    with contextlib.ExitStack() as own:
+                        _run_kind(s, kind, analysed, side["extra"], llm_cfg, say, emit, side_check, own)
             except BaseException as e:  # noqa: BLE001 - wird im Hauptfaden erneut geworfen
                 side["error"] = e
         worker = threading.Thread(target=lane, daemon=True)
@@ -1258,7 +1378,11 @@ def _run_models(s: Settings, analysed: list[dict], base_terms: list[Term], say, 
     try:
         with contextlib.ExitStack() as stack:  # beendet einen gestarteten Sprachmodell-Server sicher
             for kind in kinds:
-                _run_kind(s, kind, analysed, extra, llm_cfg, say, emit, check, stack)
+                if kind.startswith("sprachmodell"):
+                    with contextlib.ExitStack() as own:
+                        _run_kind(s, kind, analysed, extra, llm_cfg, say, emit, check, own)
+                else:
+                    _run_kind(s, kind, analysed, extra, llm_cfg, say, emit, check, stack)
         if side is not None:
             while worker.is_alive():  # warten, aber Anhalten weiter beachten
                 worker.join(0.2)
@@ -1293,7 +1417,7 @@ def _run_kind(s, kind, analysed, extra, llm_cfg, say, emit, check, stack, total:
         if j in anfragen or b.get("skip") or cache_of(b).exists():
             return
         try:
-            anfragen[j] = _llm_anfragen(s, leser, b)
+            anfragen[j] = _llm_anfragen(s, leser, b, sehen=kind == "sprachmodell" and sieht(s))
         except Exception as e:  # noqa: BLE001 - zählt erst, wenn das Dokument dran ist
             anfragen[j] = e
 
@@ -1314,15 +1438,15 @@ def _run_kind(s, kind, analysed, extra, llm_cfg, say, emit, check, stack, total:
             continue
         if model is None:
             emit({"event": "detail", "text": {"ki": "KI-Modell wird geladen", "deid": "Klinik-Sprachmodell wird geladen",
-                                              "sprachmodell": "Sprachmodell wird geladen"}.get(kind, "")})
+                                              "sprachmodell": "Sprachmodell wird geladen",
+                                              "sprachmodell2": "Zweites Sprachmodell wird geladen"}.get(kind, "")})
             vorab = _vorab_nehmen(s, kind)
             model = _interruptible(lambda: vorab.result() if vorab else _load_model(s, kind, stack), check)
             emit({"event": "detail", "text": ""})
         try:
-            if kind == "sprachmodell":
+            if kind.startswith("sprachmodell"):
                 if leser is None:
                     from .llm import Leser
-                    from .config import experiment
                     leser = stack.enter_context(Leser(model, llm_cfg.get("modell") or "lokal",
                                                       sicherheit=experiment(s, "unsicherheit")))
                 for j in range(i - 1, min(len(analysed), i - 1 + LLM_VORAUS)):
@@ -1332,7 +1456,8 @@ def _run_kind(s, kind, analysed, extra, llm_cfg, say, emit, check, stack, total:
                 found = _read_with_model(s, kind, model, a, llm_cfg, emit, check)
         except Exception as e:  # noqa: BLE001 - ein Dokument darf den Lauf nicht beenden
             # Ohne Cache: beim nächsten Lauf wird es noch einmal versucht. Bis dahin muss ein Mensch drüberschauen.
-            reader = {"ki": "KI", "deid": "Klinik-Sprachmodell"}.get(kind, "Sprachmodell")
+            reader = {"ki": "KI", "deid": "Klinik-Sprachmodell", "sprachmodell2": "Zweites Sprachmodell"}.get(
+                kind, "Sprachmodell")
             a.setdefault("modell_fehler", []).append(f"{reader} konnte das Dokument nicht lesen ({fehlertext(e)})")
             say(f"[{i}/{total}] {reader} fehlgeschlagen: {a['rel']}: {fehlertext(e)}")
             emit({"event": "progress", "phase": kind, "done": i, "total": total, "doc": a["rel"],
@@ -1373,13 +1498,12 @@ def _read_with_model(s: Settings, kind: str, model, a: dict, llm_cfg: dict, emit
     return found
 
 
-def _llm_anfragen(s: Settings, leser, a: dict) -> list:
+def _llm_anfragen(s: Settings, leser, a: dict, sehen: bool = False) -> list:
     """Alle Seiten eines Dokuments beim Sprachmodell einreihen. Es liest jede Seite ganz, lange Seiten in Stücken."""
     from .document import open_document
     from .llm import chunks
     from .llm_runtime import MAX_ZEICHEN
     out = []
-    sehen = sieht(s)
     with (open_document(s.eingang / a["rel"]) if sehen else contextlib.nullcontext()) as doc:
         for p in load_pages(s, a["sha"]):
             words = p.streams.get(p.text_stream(), [])
@@ -1425,7 +1549,6 @@ def _llm_funde(s: Settings, a: dict, anfragen, emit, check) -> list[Finding]:
 def sieht(s: Settings) -> bool:
     """Seitenbild an und möglich: eigenes Modell mit geladenem Bild-Projektor, oder ein fremder Server (der muss
     Bilder dann selbst können)."""
-    from .config import experiment
     if not experiment(s, "seitenbild"):
         return False
     cfg = s.opt("sprachmodell") or {}
@@ -1492,6 +1615,11 @@ def _load_model(s: Settings, kind: str, stack: contextlib.ExitStack | None = Non
             return DeidModel(str(s.opt("ki_zweitmodell")), threshold=DEID_MIN, device=ki_device(s))
         except DeidUnavailable as e:
             raise NerUnavailable(str(e)) from e
+    if kind == "sprachmodell2":
+        from . import llm_runtime
+        server = llm_runtime.Server(_zweites(s), **llm_wahl(s))
+        stack.callback(server.__exit__, None, None, None)
+        return server.__enter__()
     cfg = s.opt("sprachmodell") or {}
     if cfg.get("quelle", "tacita") == "tacita":
         from . import llm_runtime
@@ -1499,7 +1627,6 @@ def _load_model(s: Settings, kind: str, stack: contextlib.ExitStack | None = Non
         stufe = llm_runtime.nutzbar(llm_runtime.aufgeloest(cfg.get("stufe"), **llm_wahl(s)))
         if stufe is None:
             raise NerUnavailable("Kein Sprachmodell heruntergeladen (Einstellungen, Sprachmodell)")
-        from .config import experiment
         server = llm_runtime.Server(stufe, **llm_wahl(s), sehen=sieht(s), entwurf=experiment(s, "entwurf"))
         if stack is None:
             return server.__enter__()
