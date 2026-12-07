@@ -46,6 +46,11 @@ def _rows() -> tuple[tuple[str, str], ...]:
 
 @lru_cache(maxsize=1)
 def _common() -> frozenset[str]:
+    from .tabellen import laden
+    return laden("diagnosen", _build_common)
+
+
+def _build_common() -> frozenset[str]:
     rare = {fold(t, False) for code, t in _rows() if code}
     return frozenset(k for code, t in _rows() if not code and (k := fold(t, False)) not in rare)
 
@@ -75,6 +80,11 @@ _ORTSNAMEN = frozenset({"essen", "marburg", "rocky", "colorado", "koeln", "berli
 def vocabulary() -> frozenset[str]:
     """Alle Wörter (ab 4 Zeichen) aus den Diagnosetexten, an Leerzeichen geteilt: Körperteile, Befunde,
     Lagebezeichnungen. Bindestrich-Wörter bleiben ganz, sonst kämen Ortsnamen aus Eponymen hinein."""
+    from .tabellen import laden
+    return laden("vokabular", _build_vocabulary)
+
+
+def _build_vocabulary() -> frozenset[str]:
     out = set()
     for _code, text in _rows():
         for t in text.split():

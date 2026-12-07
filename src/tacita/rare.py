@@ -147,4 +147,6 @@ def matcher(level: str) -> RareMatcher | None:
     if level not in STUFEN:
         return None
     from .config import builtin_exceptions
-    return RareMatcher(STUFEN[level], frozenset(fold(x, False) for x in builtin_exceptions()))
+    from .tabellen import laden
+    return laden(f"seltene-{level}",
+                 lambda: RareMatcher(STUFEN[level], frozenset(fold(x, False) for x in builtin_exceptions())))

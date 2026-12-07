@@ -1,6 +1,7 @@
 """Synthetische Testdokumente. Alle Namen und Nummern sind erfunden."""
 from __future__ import annotations
 
+import os
 import textwrap
 from pathlib import Path
 
@@ -114,6 +115,12 @@ def make_scan(path: Path, text: str, partial_ocr_lines: int | None = None, rotat
 def make_photo(path: Path, text: str) -> Path:
     _scan_pixmap(text).save(path, jpg_quality=80)
     return path
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _tabellen(tmp_path_factory):
+    """Berechnete Tabellen der Tests nicht in den echten Benutzerordner schreiben, aber über alle Tests teilen."""
+    os.environ["TACITA_TABELLEN"] = str(tmp_path_factory.mktemp("tabellen"))
 
 
 @pytest.fixture
