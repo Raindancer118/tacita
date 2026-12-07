@@ -15,6 +15,13 @@ use crate::engine::Engine;
 use crate::model::{Event, Mode, Model, PagePreview, duration_label, phase_label, thousands, wipe_schedule};
 use crate::theme::{Palette, palette, sans, strong};
 
+/// Lucide-Icon aus assets/icons, weiß gezeichnet und beim Malen eingefärbt
+macro_rules! icon {
+    ($name:literal) => {
+        egui::include_image!(concat!("../assets/icons/", $name, ".svg"))
+    };
+}
+
 mod editor_ui;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -511,13 +518,13 @@ impl TacitaApp {
         let fragen = self.model.open_questions();
         let pruef = self.model.review_docs().len();
         let items = [
-            (Page::Live, "Live", None),
-            (Page::Fragen, "Rückfragen", Some(fragen)),
-            (Page::Begriffe, "Begriffe", None),
-            (Page::Pruefliste, "Dokumente", Some(pruef)),
+            (Page::Live, icon!("activity"), "Live", None),
+            (Page::Fragen, icon!("message-circle-question-mark"), "Rückfragen", Some(fragen)),
+            (Page::Begriffe, icon!("tags"), "Begriffe", None),
+            (Page::Pruefliste, icon!("files"), "Dokumente", Some(pruef)),
         ];
-        for (page, label, count) in items {
-            self.nav_item(ui, p, page, label, count);
+        for (page, icon, label, count) in items {
+            self.nav_item(ui, p, page, icon, label, count);
         }
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| self.settings_button(ui, p));
     }
@@ -538,7 +545,8 @@ impl TacitaApp {
         }
     }
 
-    fn nav_item(&mut self, ui: &mut Ui, p: &Palette, page: Page, label: &str, count: Option<usize>) {
+    fn nav_item(&mut self, ui: &mut Ui, p: &Palette, page: Page, icon: egui::ImageSource<'static>, label: &str,
+                count: Option<usize>) {
         let active = self.page == page;
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
         if resp.hovered() && !active {
@@ -550,7 +558,9 @@ impl TacitaApp {
         }
         let color = if active { p.text1 } else { p.text2 };
         let font = if active { strong(15.0) } else { sans(15.0) };
-        ui.painter().text(rect.left_center() + vec2(8.0, 0.0), egui::Align2::LEFT_CENTER, label, font, color);
+        egui::Image::new(icon).tint(if active { p.text1 } else { p.text3 })
+            .paint_at(ui, Rect::from_center_size(rect.left_center() + vec2(17.0, 0.0), vec2(17.0, 17.0)));
+        ui.painter().text(rect.left_center() + vec2(36.0, 0.0), egui::Align2::LEFT_CENTER, label, font, color);
         if let Some(n) = count.filter(|n| *n > 0) {
             ui.painter().text(rect.right_center() - vec2(8.0, 0.0), egui::Align2::RIGHT_CENTER, thousands(n),
                               sans(13.0), p.text3);
@@ -584,7 +594,7 @@ impl TacitaApp {
             child.add_space(12.0);
             child.add(egui::Spinner::new().size(14.0).color(p.text2));
         } else if self.model.running {
-            if secondary(&mut child, p, "Anhalten").clicked() {
+            if secondary_icon(&mut child, p, icon!("pause"), "Anhalten").clicked() {
                 self.model.stopping = true;
                 self.send(json!({"cmd": "stop"}));
             }
@@ -593,7 +603,7 @@ impl TacitaApp {
         } else {
             let label = if self.answers_since_run > 0 { "Antworten anwenden" } else { "Schwärzen starten" };
             let ready = self.model.state.ki_ready;
-            let resp = child.add_enabled_ui(ready, |ui| primary(ui, p, label)).inner;
+            let resp = child.add_enabled_ui(ready, |ui| primary_icon(ui, p, icon!("play"), label)).inner;
             if resp.on_disabled_hover_text("Zuerst die KI-Modelle laden (Live-Seite)").clicked() {
                 self.send(json!({"cmd": "start"}));
                 self.page = Page::Live;
@@ -623,7 +633,8 @@ impl TacitaApp {
         // An: gleiche Form wie die anderen Knöpfe, aber kräftiger Rand und heller Grund, damit er sich vom
         // Startknopf abhebt und trotzdem ruhig bleibt
         let text = RichText::new(if on { "Turbo an" } else { "Turbo" }).font(strong(14.0)).color(p.text1);
-        let btn = egui::Button::new(text).fill(if on { p.surface2 } else { p.surface })
+        let img = egui::Image::new(icon!("zap")).tint(if on { p.text1 } else { p.text2 }).fit_to_exact_size(vec2(16.0, 16.0));
+        let btn = egui::Button::image_and_text(img, text).fill(if on { p.surface2 } else { p.surface })
             .stroke(Stroke::new(if on { 2.0 } else { 1.0 }, if on { p.text1 } else { p.field_border }))
             .corner_radius(6).min_size(vec2(0.0, 40.0));
         let r = ui.add(btn).on_hover_text(
@@ -768,7 +779,7 @@ impl TacitaApp {
                         let Some(label) = action else { return };
                         let busy = self.model.running;
                         let resp = ui.add_enabled_ui(!busy || label != "Update installieren und neu starten",
-                                                     |ui| primary(ui, p, label)).inner;
+                                                     |ui| primary_icon(ui, p, icon!("download"), label)).inner;
                         if resp.on_disabled_hover_text("Nach dem laufenden Durchgang").clicked() {
                             match &status {
                                 crate::updater::Status::Ready { path, .. } => self.install_update_now(&path.clone()),
@@ -849,7 +860,7 @@ impl TacitaApp {
                         self.error_code_line(ui, p, "engine");
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if secondary(ui, p, "Engine neu starten").clicked() {
+                        if secondary_icon(ui, p, icon!("rotate-ccw"), "Engine neu starten").clicked() {
                             let ctx = ui.ctx().clone();
                             self.connect(&ctx);
                         }
@@ -881,7 +892,7 @@ impl TacitaApp {
                             self.sync_ok = Some(self.workspace.clone());
                             self.save_config();
                         }
-                        if secondary(ui, p, "Anderen Ordner wählen").clicked() {
+                        if secondary_icon(ui, p, icon!("folder-input"), "Anderen Ordner wählen").clicked() {
                             self.pick_workspace(ui.ctx());
                         }
                     });
@@ -1175,10 +1186,10 @@ impl TacitaApp {
         }
         ui.add_space(16.0);
         ui.horizontal(|ui| {
-            if fragen > 0 && primary(ui, p, "Rückfragen beantworten").clicked() {
+            if fragen > 0 && primary_icon(ui, p, icon!("message-circle-question-mark"), "Rückfragen beantworten").clicked() {
                 self.page = Page::Fragen;
             }
-            if s.pruefen + s.fehler > 0 && secondary(ui, p, "Zu prüfende Dokumente").clicked() {
+            if s.pruefen + s.fehler > 0 && secondary_icon(ui, p, icon!("list-checks"), "Zu prüfende Dokumente").clicked() {
                 self.page = Page::Pruefliste;
             }
         });
@@ -1353,10 +1364,10 @@ impl TacitaApp {
                     }
                 });
                 ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                    if secondary(ui, p, "Nicht schwärzen").clicked() {
+                    if secondary_icon(ui, p, icon!("eye"), "Nicht schwärzen").clicked() {
                         self.answer(&q.text, &q.category, "behalten");
                     }
-                    if primary(ui, p, "Schwärzen").clicked() {
+                    if primary_icon(ui, p, icon!("eye-off"), "Schwärzen").clicked() {
                         self.answer(&q.text, &q.category, "schwaerzen");
                     }
                 });
@@ -1389,7 +1400,7 @@ impl TacitaApp {
             });
             combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Kategorie"));
             let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if (primary(ui, p, "Begriff hinzufügen").clicked() || enter) && !self.new_term.trim().is_empty() {
+            if (primary_icon(ui, p, icon!("plus"), "Begriff hinzufügen").clicked() || enter) && !self.new_term.trim().is_empty() {
                 let text = self.new_term.trim().to_string();
                 self.send(json!({"cmd": "add_term", "text": text, "category": self.new_category}));
                 self.model.state.terms.push(crate::model::TermEntry {
@@ -1404,7 +1415,7 @@ impl TacitaApp {
             row(ui, p, |ui, p| {
                 ui.label(RichText::new(&t.text).font(sans(15.0)).color(p.text1));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if link(ui, p, "Entfernen").clicked() {
+                    if editor_ui::icon_button(ui, p, icon!("trash-2"), "Entfernen", false, true).clicked() {
                         self.send(json!({"cmd": "remove_term", "text": t.text}));
                         self.model.state.terms.retain(|x| x.text != t.text);
                     }
@@ -1424,7 +1435,7 @@ impl TacitaApp {
             let edit = ui.add_sized(vec2(360.0, 40.0), egui::TextEdit::singleline(&mut self.new_exception)
                 .hint_text("z. B. Infektiologie").margin(Margin::symmetric(12, 10)));
             let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if (secondary(ui, p, "Nie schwärzen hinzufügen").clicked() || enter) && !self.new_exception.trim().is_empty() {
+            if (secondary_icon(ui, p, icon!("plus"), "Nie schwärzen hinzufügen").clicked() || enter) && !self.new_exception.trim().is_empty() {
                 let text = self.new_exception.trim().to_string();
                 self.send(json!({"cmd": "add_exception", "text": text}));
                 self.model.state.exceptions.push(text);
@@ -1436,7 +1447,7 @@ impl TacitaApp {
             row(ui, p, |ui, p| {
                 ui.label(RichText::new(&e).font(sans(15.0)).color(p.text1));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if link(ui, p, "Entfernen").clicked() {
+                    if editor_ui::icon_button(ui, p, icon!("trash-2"), "Entfernen", false, true).clicked() {
                         self.send(json!({"cmd": "remove_exception", "text": e}));
                         self.model.state.exceptions.retain(|x| x != &e);
                     }
@@ -1682,10 +1693,10 @@ impl TacitaApp {
         let path = self.workspace.display().to_string();
         let desc = sync_service(&self.workspace).map(sync_warning).unwrap_or_default();
         setting_row(ui, p, &path, &desc, |ui| {
-            if secondary(ui, p, "Ordner wechseln").clicked() {
+            if secondary_icon(ui, p, icon!("folder-input"), "Ordner wechseln").clicked() {
                 self.pick_workspace(ui.ctx());
             }
-            if secondary(ui, p, "Im Explorer öffnen").clicked() {
+            if secondary_icon(ui, p, icon!("folder-open"), "Im Explorer öffnen").clicked() {
                 let _ = open::that(&self.workspace);
             }
         });
@@ -1738,7 +1749,7 @@ impl TacitaApp {
         });
         ui.add_space(8.0);
         let busy = self.update_busy();
-        if ui.add_enabled_ui(!busy, |ui| secondary(ui, p, "Nach Updates suchen")).inner.clicked() && !busy {
+        if ui.add_enabled_ui(!busy, |ui| secondary_icon(ui, p, icon!("refresh-cw"), "Nach Updates suchen")).inner.clicked() && !busy {
             self.update_requested = true;
         }
         ui.add_space(12.0);
@@ -1993,9 +2004,9 @@ impl TacitaApp {
                         ui.label(RichText::new("Aktiv").font(sans(14.0)).color(p.text2));
                     } else {
                         let clicked = if name == recommended {
-                            primary(ui, p, "Profil übernehmen").clicked()
+                            primary_icon(ui, p, icon!("check"), "Profil übernehmen").clicked()
                         } else {
-                            secondary(ui, p, "Profil übernehmen").clicked()
+                            secondary_icon(ui, p, icon!("check"), "Profil übernehmen").clicked()
                         };
                         if clicked {
                             self.send(json!({"cmd": "apply_profile", "name": name}));
@@ -2012,7 +2023,7 @@ impl TacitaApp {
         if self.option_str("turbo") == "true" {
             setting_row(ui, p, "Turbo ist an",
                         "Überschreibt Kerne, Klinik-Sprachmodell und Vollprüfung durch das Sprachmodell", |ui| {
-                if secondary(ui, p, "Turbo ausschalten").clicked() {
+                if secondary_icon(ui, p, icon!("zap-off"), "Turbo ausschalten").clicked() {
                     self.set_option("turbo", json!(false));
                 }
             });
@@ -2109,7 +2120,7 @@ impl TacitaApp {
                     ui.label(RichText::new("Wird heruntergeladen").font(sans(14.0)).color(p.text2));
                 } else {
                     let mb = step["fehlt_mb"].as_f64().or_else(|| step["size_mb"].as_f64()).unwrap_or(0.0);
-                    if secondary(ui, p, &format!("{what} herunterladen ({})", size_label(mb))).clicked() {
+                    if secondary_icon(ui, p, icon!("download"), &format!("{what} herunterladen ({})", size_label(mb))).clicked() {
                         for m in missing {
                             self.send(json!({"cmd": "download_model", "model": m}));
                             self.model.downloads.insert(m, "läuft".into());
@@ -2146,7 +2157,7 @@ impl TacitaApp {
         }
         if g["paket"] != json!(true) {
             setting_row(ui, p, "KI auf der NVIDIA-Grafikkarte", "Noch nicht heruntergeladen und installiert.", |ui| {
-                if secondary(ui, p, "NVIDIA-Unterstützung herunterladen (≈ 2 GB)").clicked() {
+                if secondary_icon(ui, p, icon!("download"), "NVIDIA-Unterstützung herunterladen (≈ 2 GB)").clicked() {
                     self.swap_torch(json!({"cmd": "install_ki_gpu"}));
                 }
             });
@@ -2214,7 +2225,7 @@ impl TacitaApp {
                 }
             } else {
                 let gb = step["gb"].as_f64().unwrap_or(0.0);
-                if primary(ui, p, &format!("{short} herunterladen ({} GB)", de_num(gb))).clicked() {
+                if primary_icon(ui, p, icon!("download"), &format!("{short} herunterladen ({} GB)", de_num(gb))).clicked() {
                     self.send(json!({"cmd": "install_llm", "model": id}));
                     self.model.downloads.insert(id.clone(), "läuft".into());
                 }
@@ -2292,6 +2303,18 @@ fn primary(ui: &mut Ui, p: &Palette, text: &str) -> egui::Response {
 
 fn secondary(ui: &mut Ui, p: &Palette, text: &str) -> egui::Response {
     centered(ui, egui::Button::new(RichText::new(text).font(strong(14.0)).color(p.text1)).fill(p.surface)
+        .stroke(Stroke::new(1.0, p.field_border)).corner_radius(6).min_size(vec2(0.0, 40.0)))
+}
+
+fn primary_icon(ui: &mut Ui, p: &Palette, icon: egui::ImageSource<'static>, text: &str) -> egui::Response {
+    let img = egui::Image::new(icon).tint(p.on_ink).fit_to_exact_size(vec2(16.0, 16.0));
+    centered(ui, egui::Button::image_and_text(img, RichText::new(text).font(strong(14.0)).color(p.on_ink)).fill(p.ink)
+        .stroke(Stroke::NONE).corner_radius(6).min_size(vec2(0.0, 40.0)))
+}
+
+fn secondary_icon(ui: &mut Ui, p: &Palette, icon: egui::ImageSource<'static>, text: &str) -> egui::Response {
+    let img = egui::Image::new(icon).tint(p.text2).fit_to_exact_size(vec2(16.0, 16.0));
+    centered(ui, egui::Button::image_and_text(img, RichText::new(text).font(strong(14.0)).color(p.text1)).fill(p.surface)
         .stroke(Stroke::new(1.0, p.field_border)).corner_radius(6).min_size(vec2(0.0, 40.0)))
 }
 

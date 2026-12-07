@@ -952,7 +952,7 @@ fn panel_title(ui: &mut Ui, p: &Palette, text: &str) -> egui::Response {
 }
 
 /// Quadratischer Icon-Knopf, 36 pt Trefferfläche. Gewählt: Tintenfläche wie die übrigen Umschalter der App.
-fn icon_button(ui: &mut Ui, p: &Palette, icon: egui::ImageSource<'static>, tip: &str, selected: bool, enabled: bool)
+pub(super) fn icon_button(ui: &mut Ui, p: &Palette, icon: egui::ImageSource<'static>, tip: &str, selected: bool, enabled: bool)
                -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(36.0, 36.0), if enabled { Sense::click() } else { Sense::hover() });
     let hot = enabled && resp.hovered();
