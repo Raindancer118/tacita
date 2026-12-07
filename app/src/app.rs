@@ -1658,6 +1658,9 @@ impl TacitaApp {
         if self.option_str("organisationen") == "behalten" {
             kept.push("Kliniken".into());
         }
+        if self.option_str("unterschriften") == "behalten" {
+            kept.push("Unterschriften".into());
+        }
         if self.option_str("datumsangaben") != "schwaerzen" {
             kept.push("Datumsangaben".into());
         }
@@ -1712,6 +1715,9 @@ impl TacitaApp {
         });
         setting_row(ui, p, "Kliniken und Praxen", "Namen von Krankenhäusern, Praxen und Laboren", |ui| {
             self.choice(ui, p, "organisationen", &[("schwaerzen", "Schwärzen"), ("behalten", "Behalten")]);
+        });
+        setting_row(ui, p, "Unterschriften", "Handschrift und Stempel unter dem Gruß oder neben einem Namen", |ui| {
+            self.choice(ui, p, "unterschriften", &[("schwaerzen", "Schwärzen"), ("behalten", "Behalten")]);
         });
         setting_row(ui, p, "Seltene Erkrankungen",
                     "Diagnosen, die so selten sind, dass sie allein auf einen Menschen schließen lassen (Orphanet)", |ui| {

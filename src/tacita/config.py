@@ -50,6 +50,7 @@ optionen:
     modell: qwen3:8b
   datumsangaben: behalten      # behalten | schwaerzen (Geburtsdaten werden immer geschwärzt)
   organisationen: schwaerzen   # Kliniken, Praxen, Labore: schwaerzen | behalten
+  unterschriften: schwaerzen   # handschriftliche Unterschriften und Stempel im Grußblock: schwaerzen | behalten
   ersetzen: platzhalter         # platzhalter ([PERSON_4]) | ersatznamen (erfundene Namen, verstecken übersehene echte)
   seltene_erkrankungen: sehr_selten  # sehr_selten (<= 9 pro Million, Einzelfälle) | selten (<= 9 pro 100.000) | aus
   pruefung: voll               # voll: Ergebnis wird per OCR gegengeprüft und nachgeschwärzt | aus
@@ -131,7 +132,7 @@ DEFAULTS = {
     "ki_vorschlag_schwelle": 0.3,
     "sprachmodell": {"aktiv": False, "quelle": "tacita", "stufe": "qwen3-4b", "adresse": "http://127.0.0.1:11434",
                      "modell": "qwen3:8b"}, "datumsangaben": "behalten",
-    "organisationen": "schwaerzen", "seltene_erkrankungen": "sehr_selten", "ersetzen": "platzhalter", "pruefung": "voll", "prozesse": 0,
+    "organisationen": "schwaerzen", "unterschriften": "schwaerzen", "seltene_erkrankungen": "sehr_selten", "ersetzen": "platzhalter", "pruefung": "voll", "prozesse": 0,
     "gegenlesen": True, "turbo": False, "ki_gpu": True,
     # Was überhaupt geschwärzt wird. Eigene Begriffe (begriffe.txt) gelten immer.
     "schwaerzen": {"personen": True, "adressen": True, "kontakt": True, "nummern": True},
@@ -207,6 +208,7 @@ OPTIONEN = {
     "ersetzen": _choice("platzhalter", "ersatznamen"),
     "datumsangaben": _choice("behalten", "schwaerzen"),
     "organisationen": _choice("schwaerzen", "behalten"),
+    "unterschriften": _choice("schwaerzen", "behalten"),
     "seltene_erkrankungen": _choice("sehr_selten", "selten", "aus"),
     "pruefung": _choice("voll", "aus"),
     "gegenlesen": _bool,

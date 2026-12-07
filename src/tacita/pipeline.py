@@ -108,6 +108,30 @@ def load_pages(settings: Settings, sha: str) -> list[PageData]:
     return [PageData.from_json(p) for p in data["pages"]]
 
 
+MARKEN_VERSION = 1  # erhöhen, wenn sich ink_marks ändert
+
+
+def marks_for(s: Settings, sha: str, path: Path, pages: list[PageData]) -> dict[int, list[list[float]]]:
+    """Tinte, die kein Wort ist, je Seite (unterschriften.py). Eigener Cache, damit dafür nicht neu gelesen wird."""
+    cache = _cache_path(s, "marken", f"{sha}-{MARKEN_VERSION}-{ANALYSE_VERSION}")
+    if cache.exists():
+        return {int(k): v for k, v in json.loads(cache.read_text(encoding="utf-8")).items()}
+    from .document import open_document
+    from .unterschriften import ink_marks
+    out = {}
+    with open_document(path) as doc:
+        for p in pages:
+            if not p.blank:
+                found = ink_marks(doc[p.index], [w for ws in p.streams.values() for w in ws])
+                if found:
+                    out[p.index] = found
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    tmp = cache.with_suffix(".tmp")
+    tmp.write_text(json.dumps(out), encoding="utf-8")
+    tmp.replace(cache)
+    return out
+
+
 def _analyse_job(path: Path) -> dict:
     s: Settings = _W["settings"]
     rel = path.relative_to(s.eingang).as_posix()
@@ -332,6 +356,11 @@ def _render_doc(job: dict) -> dict:
         boxes = boxes_for(pages, findings, labels, cuts)
         from .bearbeiten import manual_boxes
         boxes += manual_boxes(pages, job.get("manuell") or [])
+        if s.opt("unterschriften") != "behalten":
+            from .unterschriften import signature_boxes
+            frei_marks = set(job.get("frei_marks") or [])
+            marks = marks_for(s, job["sha"], s.eingang / job["rel"], pages)
+            boxes += [b for k, b in signature_boxes(pages, findings, marks) if k not in frei_marks]
         released = [Finding.from_list(v) for v in job.get("frei_funde") or []]
         allowed = boxes_for(pages, released, {i: "" for i in range(len(released))}) + kept_areas(pages, findings, cuts)
         allowed_words = {t for f in released for t in f.text.split()}
@@ -697,6 +726,7 @@ def _run(ws: Path, progress, emit, cancel) -> RunResult:
         job = {"rel": rel, "sha": sha, "out_rel": out_rel, "findings": [findings[rel][i] for i in keep],
                "labels": [labels[i] for i in keep], "freed": sorted({f.text for f, _ in freed.get(rel, [])}),
                "manuell": manual["hinzu"],
+               "frei_marks": sorted(k for k in frei if k.startswith("sig:")),
                "frei_funde": [findings[rel][i] for i, f in enumerate(flist) if fkey(f) in frei]}
         fp = hashlib.sha256(json.dumps([job, _render_options(s), ANALYSE_VERSION], ensure_ascii=False,
                                        sort_keys=True).encode()).hexdigest()

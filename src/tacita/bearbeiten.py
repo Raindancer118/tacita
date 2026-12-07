@@ -122,6 +122,14 @@ def detail(s: Settings, rel: str) -> dict:
             by_page.setdefault(f.page, []).append({"key": key(f), "rect": to_view(pages[f.page], b.rect),
                                                    "label": label, "category": f.category, "text": f.text,
                                                    "frei": key(f) in frei})
+    if s.opt("unterschriften") != "behalten":
+        from .pipeline import marks_for
+        from .unterschriften import LABEL as SIG, signature_boxes
+        found = [Finding.from_list(raw) for raw, _label in json.loads(funde.read_text(encoding="utf-8"))]
+        for k, b in signature_boxes(pages, found, marks_for(s, sha, s.eingang / rel, pages)):
+            by_page.setdefault(b.page, []).append({"key": k, "rect": to_view(pages[b.page], b.rect), "label": SIG,
+                                                   "category": "UNTERSCHRIFT", "text": "Unterschrift",
+                                                   "frei": k in frei})
     folder = s.intern / "bearbeiten" / sha[:16]
     folder.mkdir(parents=True, exist_ok=True)
     out = []
