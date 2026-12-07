@@ -3,6 +3,11 @@
 Diese Datei zeigt die App nach einem Update an, und sie steht auf der Release-Seite. Je Version ein Abschnitt
 `## X.Y.Z`, darunter Punkte mit `- `. Kurz und für Anwender geschrieben, nicht für Entwickler.
 
+## 0.14.0
+
+- Tacita macht sich schon beim Öffnen bereit: KI-Modell und Lesehelfer laden im Hintergrund, während Sie Dateien einlegen. „Schwärzen starten“ legt dann sofort los, bei einem einzelnen neuen Dokument in wenigen Sekunden statt etwa einer Viertelminute. Auch das Öffnen selbst ist schneller: Tacita rechnet seine Krankheits- und Diagnoselisten nur noch nach einem Update einmal neu. Solange Tacita offen ist, belegt es dafür etwas mehr Arbeitsspeicher.
+- Auch die Ordner im Ausgang und unter Windows das Erstellungsdatum der Dateien verraten nicht mehr, wann geschwärzt wurde. Alles trägt den 01.01.2000.
+
 ## 0.13.0
 
 - Bildschirmfotos einfügen: Mit Strg+V landet ein Bild aus der Zwischenablage als „Bildschirmfoto.png“ im Eingang, etwa nach Windows+Umschalt+S. Der Knopf „Einfügen“ oben auf jeder Seite nimmt auch Dateien, die im Explorer kopiert wurden.
