@@ -1,4 +1,4 @@
-//! Oberfläche: Live, Rückfragen, Begriffe, Prüfliste.
+//! Oberfläche: Live, Rückfragen, Begriffe, Dokumente.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -14,6 +14,8 @@ use serde_json::json;
 use crate::engine::Engine;
 use crate::model::{Event, Mode, Model, PagePreview, duration_label, phase_label, thousands, wipe_schedule};
 use crate::theme::{Palette, palette, sans, strong};
+
+mod editor_ui;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
@@ -113,9 +115,16 @@ pub struct TacitaApp {
     /// Engine nach einer torch-Nachinstallation neu starten (das neue Paket wird erst beim Start geladen)
     restart_engine: bool,
     /// Startpunkt beim Ziehen eines eigenen Balkens im Editor
-    drag_from: Option<egui::Pos2>,
+    editor_view: editor_ui::View,
     /// Aufgeklappte Abschnitte der Einstellungen
     pub open_sections: std::collections::HashSet<String>,
+    docs_all: bool,
+    docs_search: String,
+    /// Reihenfolge für »Fertig, weiter« im Editor: die Liste, aus der das Dokument geöffnet wurde
+    queue: Vec<String>,
+    thumbs_requested: std::collections::HashSet<String>,
+    /// Die Warteschlange wurde bis zum Ende durchgesehen: Dokumente-Seite sagt es einmal
+    queue_done: bool,
     /// Befehl für die frisch gestartete Engine (torch tauschen geht unter Windows nur, solange es nicht geladen ist)
     pending_after_restart: Option<serde_json::Value>,
     pub auto_update: bool,
@@ -146,11 +155,10 @@ impl TacitaApp {
         let workspace = cfg.workspace.clone().unwrap_or_else(default_workspace);
         // Ein schon geladenes und geprüftes Update wird vor allem anderen installiert (nie während eines Laufs)
         if cfg!(windows) && cfg.auto_update {
-            if let Some((_, setup)) = crate::updater::pending(&crate::updater::update_dir()) {
-                if crate::updater::launch(&setup).is_ok() {
+            if let Some((_, setup)) = crate::updater::pending(&crate::updater::update_dir())
+                && crate::updater::launch(&setup).is_ok() {
                     std::process::exit(0);
                 }
-            }
             crate::updater::cleanup(&crate::updater::update_dir());
         }
         let mut app = Self::detached(workspace, cfg.theme != ThemeMode::Hell);
@@ -194,7 +202,12 @@ impl TacitaApp {
             fonts_ready: false,
             hardware_requested: false,
             restart_engine: false,
-            drag_from: None,
+            editor_view: editor_ui::View::default(),
+            docs_all: false,
+            docs_search: String::new(),
+            queue: vec![],
+            thumbs_requested: Default::default(),
+            queue_done: false,
             open_sections: Default::default(),
             pending_after_restart: None,
             auto_update: true,
@@ -245,6 +258,10 @@ impl TacitaApp {
     }
 
     pub fn feed(&mut self, ev: Event, now: f64) {
+        self.editor_event(&ev);
+        if let Event::DocDone { doc, .. } | Event::ManualApplied { doc, .. } = &ev {
+            self.thumbs_requested.remove(doc); // neues Ergebnis, neue Miniatur
+        }
         match &ev {
             Event::Error { bericht: Some(b), .. } => self.report_error("engine", b),
             Event::DocDone { doc, status, bericht: Some(b), .. } if status == "FEHLER" => {
@@ -256,12 +273,11 @@ impl TacitaApp {
         if matches!(&ev, Event::Download { model, status, .. } if model == "ki_gpu" && status == "fertig") {
             self.restart_engine = true;
         }
-        if matches!(ev, Event::Ready { .. }) {
-            if let Some(cmd) = self.pending_after_restart.take() {
+        if matches!(ev, Event::Ready { .. })
+            && let Some(cmd) = self.pending_after_restart.take() {
                 self.send(cmd);
                 self.model.downloads.insert("ki_gpu".into(), "läuft".into());
             }
-        }
         let refresh = matches!(ev, Event::Ready { .. } | Event::Done { .. } | Event::Stopped)
             || matches!(&ev, Event::Download { status, .. } if status == "fertig");
         self.model.apply(ev, now);
@@ -353,6 +369,11 @@ impl TacitaApp {
         egui::CentralPanel::default()
             .frame(Frame::NONE.fill(p.bg).inner_margin(Margin::symmetric(32, 0)))
             .show(ui, |ui| {
+                if self.page == Page::Bearbeiten {
+                    self.editor_header(ui, &p, now);
+                    self.bearbeiten(ui, &p, now);
+                    return;
+                }
                 self.topbar(ui, &p);
                 self.banner(ui, &p);
                 // Die Leiste sitzt ganz rechts am Fensterrand statt direkt neben dem Inhalt.
@@ -370,7 +391,7 @@ impl TacitaApp {
                         Page::Begriffe => self.begriffe(ui, &p),
                         Page::Pruefliste => self.pruefliste(ui, &p),
                         Page::Einstellungen => self.einstellungen(ui, &p),
-                        Page::Bearbeiten => self.bearbeiten(ui, &p),
+                        Page::Bearbeiten => {}
                     }
                     ui.add_space(32.0);
                 });
@@ -390,7 +411,7 @@ impl TacitaApp {
             (Page::Live, "Live", None),
             (Page::Fragen, "Rückfragen", Some(fragen)),
             (Page::Begriffe, "Begriffe", None),
-            (Page::Pruefliste, "Prüfliste", Some(pruef)),
+            (Page::Pruefliste, "Dokumente", Some(pruef)),
         ];
         for (page, label, count) in items {
             self.nav_item(ui, p, page, label, count);
@@ -445,7 +466,7 @@ impl TacitaApp {
             Page::Live => "Live",
             Page::Fragen => "Rückfragen",
             Page::Begriffe => "Begriffe",
-            Page::Pruefliste => "Prüfliste",
+            Page::Pruefliste => "Dokumente",
             Page::Einstellungen => "Einstellungen",
             Page::Bearbeiten => "Bearbeiten",
         };
@@ -999,7 +1020,7 @@ impl TacitaApp {
             if fragen > 0 && primary(ui, p, "Rückfragen beantworten").clicked() {
                 self.page = Page::Fragen;
             }
-            if s.pruefen + s.fehler > 0 && secondary(ui, p, "Prüfliste öffnen").clicked() {
+            if s.pruefen + s.fehler > 0 && secondary(ui, p, "Zu prüfende Dokumente").clicked() {
                 self.page = Page::Pruefliste;
             }
         });
@@ -1278,189 +1299,177 @@ impl TacitaApp {
 
     // ------------------------------------------------------------------ Bearbeiten
 
-    pub fn open_editor(&mut self, doc: &str) {
-        self.model.editor = None;
-        self.drag_from = None;
-        self.send(json!({"cmd": "doc_detail", "doc": doc}));
-        self.page = Page::Bearbeiten;
-    }
-
-    fn bearbeiten(&mut self, ui: &mut Ui, p: &Palette) {
-        let Some(editor) = self.model.editor.clone() else {
-            ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().size(16.0).color(p.live));
-                ui.label(RichText::new("Dokument wird geladen").font(sans(15.0)).color(p.text2));
-            });
-            return;
-        };
-        ui.label(RichText::new(&editor.doc).font(strong(17.0)).color(p.text1));
-        ui.add_space(4.0);
-        ui.label(RichText::new("Klicken Sie auf einen Balken, um die Stelle freizugeben, und noch einmal, um sie wieder \
-            zu schwärzen. Ziehen Sie mit der Maus über eine Stelle, um sie zusätzlich zu schwärzen.")
-            .font(sans(14.0)).color(p.text2));
-        ui.add_space(12.0);
-        let own: usize = editor.hinzu.len();
-        let released = editor.frei.len();
-        ui.horizontal(|ui| {
-            let busy = self.model.running;
-            let save = ui.add_enabled_ui(!busy, |ui| primary(ui, p, "Speichern und neu schwärzen")).inner;
-            if save.on_disabled_hover_text("Erst wenn der laufende Durchgang fertig ist").clicked() {
-                self.send(editor.command());
-                self.send(json!({"cmd": "start"}));
-                self.page = Page::Live;
-            }
-            if secondary(ui, p, "Verwerfen").clicked() {
-                self.model.editor = None;
-                self.page = Page::Pruefliste;
-            }
-            ui.add_space(12.0);
-            ui.label(RichText::new(format!("{released} freigegeben · {own} eigene Balken")).font(sans(13.0)).color(p.text3));
-        });
-        ui.add_space(12.0);
-        if editor.pages.len() > 1 {
-            ui.horizontal(|ui| {
-                for (i, pg) in editor.pages.iter().enumerate() {
-                    let sel = i == editor.page;
-                    let t = RichText::new(format!("Seite {}", pg.page + 1)).font(if sel { strong(13.0) } else { sans(13.0) })
-                        .color(if sel { p.text1 } else { p.text3 });
-                    if ui.add(egui::Button::new(t).frame(false)).clicked() {
-                        if let Some(e) = self.model.editor.as_mut() {
-                            e.page = i;
-                        }
-                    }
-                }
-            });
-            ui.add_space(8.0);
-        }
-        let pg = editor.pages[editor.page.min(editor.pages.len() - 1)].clone();
-        let Some(tex) = self.texture(ui.ctx(), &pg.image) else {
-            ui.label(RichText::new("Seite nicht verfügbar").color(p.text3));
-            return;
-        };
-        let size = tex.size_vec2();
-        let scale = ui.available_width().min(980.0) / size.x;
-        let (rect, resp) = ui.allocate_exact_size(size * scale, Sense::click_and_drag());
-        let painter = ui.painter().with_clip_rect(rect);
-        painter.image(tex.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-        painter.rect_stroke(rect, CornerRadius::ZERO, Stroke::new(1.0, p.line), egui::StrokeKind::Outside);
-        let to_screen = |r: &[f32; 4]| Rect::from_min_max(pos2(rect.left() + r[0] * rect.width(), rect.top() + r[1] * rect.height()),
-                                                          pos2(rect.left() + r[2] * rect.width(), rect.top() + r[3] * rect.height()));
-        let to_norm = |a: egui::Pos2, b: egui::Pos2| {
-            let r = Rect::from_two_pos(a, b).intersect(rect);
-            [(r.left() - rect.left()) / rect.width(), (r.top() - rect.top()) / rect.height(),
-             (r.right() - rect.left()) / rect.width(), (r.bottom() - rect.top()) / rect.height()]
-        };
-        let hover = resp.hover_pos();
-        let page_no = pg.page;
-        // Funde: schwarz (halb durchsichtig, damit man sieht, was darunter steht), freigegebene nur umrandet
-        let mut clicked_key: Option<String> = None;
-        for b in &pg.boxes {
-            let r = to_screen(&b.rect).expand(1.0);
-            let free = editor.frei.contains(&b.key);
-            let hot = hover.is_some_and(|h| r.contains(h));
-            if free {
-                painter.rect_stroke(r, CornerRadius::same(1), Stroke::new(if hot { 2.0 } else { 1.5 }, p.live),
-                                    egui::StrokeKind::Outside);
-            } else {
-                painter.rect_filled(r, CornerRadius::same(1), Color32::from_black_alpha(if hot { 150 } else { 205 }));
-            }
-            if hot && resp.clicked() {
-                clicked_key = Some(b.key.clone());
-            }
-        }
-        // eigene Balken: schwarz mit Rahmen, Klick entfernt sie
-        let mut remove_own: Option<usize> = None;
-        for (i, (pg_no, r)) in editor.hinzu.iter().enumerate() {
-            if *pg_no != page_no {
-                continue;
-            }
-            let sr = to_screen(r);
-            let hot = hover.is_some_and(|h| sr.contains(h));
-            painter.rect_filled(sr, CornerRadius::same(1), Color32::from_black_alpha(if hot { 150 } else { 205 }));
-            painter.rect_stroke(sr, CornerRadius::same(1), Stroke::new(1.5, p.ink), egui::StrokeKind::Outside);
-            if hot && resp.clicked() {
-                remove_own = Some(i);
-            }
-        }
-        // Ziehen: neuer Balken
-        if resp.drag_started() {
-            self.drag_from = resp.interact_pointer_pos();
-        }
-        if let (Some(a), Some(b)) = (self.drag_from, resp.interact_pointer_pos()) {
-            if resp.dragged() {
-                let r = Rect::from_two_pos(a, b);
-                painter.rect_filled(r, CornerRadius::same(1), Color32::from_black_alpha(160));
-                painter.rect_stroke(r, CornerRadius::same(1), Stroke::new(1.5, p.live), egui::StrokeKind::Outside);
-            }
-        }
-        let mut add: Option<[f32; 4]> = None;
-        if resp.drag_stopped() {
-            if let (Some(a), Some(b)) = (self.drag_from.take(), resp.interact_pointer_pos()) {
-                let n = to_norm(a, b);
-                if n[2] - n[0] > 0.004 && n[3] - n[1] > 0.004 {
-                    add = Some(n);
-                }
-            }
-        }
-        if let Some(e) = self.model.editor.as_mut() {
-            if let Some(k) = clicked_key {
-                e.toggle(&k);
-            } else if let Some(i) = remove_own {
-                e.hinzu.remove(i);
-            }
-            if let Some(n) = add {
-                e.hinzu.push((page_no, n));
-            }
-        }
-        if hover.is_some() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
-        }
-    }
-
     // ------------------------------------------------------------------ Prüfliste
 
+    /// Die Dokumente in der Reihenfolge der Seite: zu prüfende zuerst, dann Fehler, dann der Rest; gefiltert.
+    #[doc(hidden)]
+    pub fn docs_all_for_test(&mut self) {
+        self.docs_all = true;
+    }
+
+    fn listed_docs(&self) -> Vec<crate::model::DocEntry> {
+        let review = self.model.review_docs().len();
+        let show_all = self.docs_all || review == 0;
+        let needle = self.docs_search.trim().to_lowercase();
+        let rank = |d: &crate::model::DocEntry| match d.status.as_str() { "PRÜFEN" => 0, "FEHLER" => 1, _ => 2 };
+        let mut docs: Vec<_> = self.model.state.documents.iter().filter(|d| show_all || d.status != "OK")
+            .filter(|d| needle.is_empty() || d.doc.to_lowercase().contains(&needle)).cloned().collect();
+        docs.sort_by_key(|d| rank(d));
+        docs
+    }
+
+    /// Raster wie in einer Fotoverwaltung: Miniatur des geschwärzten Ergebnisses, Klick öffnet den Editor, der
+    /// dann mit »Fertig, weiter« durch genau diese Liste führt. Gezeichnet und geladen wird nur, was zu sehen ist.
     fn pruefliste(&mut self, ui: &mut Ui, p: &Palette) {
-        let docs: Vec<_> = self.model.review_docs().into_iter().cloned().collect();
-        if docs.is_empty() {
-            ui.label(RichText::new("Alle Dokumente sind automatisch fertig geworden").font(strong(17.0)).color(p.text1));
+        if self.model.state.documents.is_empty() {
+            ui.label(RichText::new("Noch keine Ergebnisse").font(strong(17.0)).color(p.text1));
+            ui.label(RichText::new("Nach dem ersten Schwärzen stehen hier alle Dokumente.").color(p.text2));
             return;
         }
-        ui.label(RichText::new("Hier konnte Tacita nicht alles sicher lesen.").color(p.text2));
-        ui.add_space(16.0);
-        hline(ui, p);
-        for d in docs {
-            ui.add_space(10.0);
-            ui.horizontal_top(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(ui.available_width() - 300.0);
-                    ui.horizontal(|ui| {
-                        if d.status == "FEHLER" {
-                            status_badge(ui, p, &d.status);
+        let review = self.model.review_docs().len();
+        let total_all = self.model.state.documents.len();
+        let show_all = self.docs_all || review == 0;
+        ui.horizontal(|ui| {
+            let current = if show_all { "alle" } else { "pruefen" };
+            let a = format!("Zu prüfen  {review}");
+            let b = format!("Alle  {}", thousands(total_all));
+            if let Some(v) = segmented(ui, p, &[("pruefen", a.as_str()), ("alle", b.as_str())], current) {
+                self.docs_all = v == "alle";
+            }
+            ui.add_space(16.0);
+            let resp = ui.add(egui::TextEdit::singleline(&mut self.docs_search).hint_text("Dateiname suchen")
+                .desired_width(280.0).margin(vec2(10.0, 8.0)));
+            ui.ctx().accesskit_node_builder(resp.id, |n| n.set_label("Dateiname suchen"));
+            let docs = self.listed_docs();
+            if !docs.is_empty() {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let label = if show_all { "Alle der Reihe nach ansehen" } else { "Prüfen starten" };
+                    if primary(ui, p, label).on_hover_text("Öffnet das erste Dokument. Mit „Fertig, weiter“ geht es zum nächsten.")
+                        .clicked() {
+                        let queue: Vec<String> = docs.iter().filter(|d| !d.out.is_empty()).map(|d| d.doc.clone()).collect();
+                        if let Some(first) = queue.first().cloned() {
+                            self.queue = queue;
+                            self.open_editor(&first);
                         }
-                        ui.label(RichText::new(&d.doc).font(strong(15.0)).color(p.text1));
-                    });
-                    for r in &d.reasons {
-                        ui.label(RichText::new(r).font(sans(14.0)).color(p.text2));
-                    }
-                    if d.status == "FEHLER" {
-                        self.error_code_line(ui, p, &d.doc);
                     }
                 });
-                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                    if !d.out.is_empty() && secondary(ui, p, "Ergebnis öffnen").clicked() {
-                        let _ = open::that(self.workspace.join("Ausgang").join(format!("{}.pdf", d.out)));
-                    }
-                    if secondary(ui, p, "Original öffnen").clicked() {
-                        let _ = open::that(self.workspace.join("Eingang").join(&d.doc));
-                    }
-                    if !d.out.is_empty() && primary(ui, p, "Bearbeiten").clicked() {
-                        self.open_editor(&d.doc);
-                    }
-                });
+            }
+        });
+        ui.add_space(12.0);
+        let hint = if review == 0 {
+            "Alles ist automatisch fertig geworden. Jedes Dokument lässt sich trotzdem anklicken und nachbearbeiten."
+        } else if show_all {
+            "Ein Klick öffnet das Dokument im Editor. Rechtsklick öffnet Original oder Ergebnis."
+        } else {
+            "Hier war sich Tacita nicht ganz sicher. Ein Blick genügt meist: Dokument öffnen, bei Bedarf korrigieren, \
+             „Fertig, weiter“."
+        };
+        if self.queue_done {
+            ui.horizontal(|ui| {
+                ui.add(egui::Image::new(egui::include_image!("../assets/icons/check.svg")).tint(p.ok)
+                    .fit_to_exact_size(Vec2::splat(18.0)));
+                ui.label(RichText::new("Alle Dokumente der Reihe sind durchgesehen.").font(strong(15.0)).color(p.text1));
             });
-            ui.add_space(10.0);
-            hline(ui, p);
+            ui.add_space(4.0);
         }
+        ui.label(RichText::new(hint).font(sans(14.0)).color(p.text2));
+        ui.add_space(16.0);
+        let docs = self.listed_docs();
+        if docs.is_empty() {
+            ui.label(RichText::new("Kein Dokument passt zur Suche").color(p.text3));
+            return;
+        }
+        let card_w = 150.0;
+        let gap = 20.0;
+        let img_h = card_w * 1.414;
+        let row_h = img_h + 80.0; // Name, Grund, bei Fehlern der Fehlercode
+        let cols = (((ui.available_width() + gap) / (card_w + gap)).floor() as usize).max(1);
+        let visible = ui.clip_rect().expand2(vec2(0.0, row_h * 2.0)); // zwei Reihen Vorlauf in beide Richtungen
+        let mut wanted = vec![];
+        for row in docs.chunks(cols) {
+            let (row_rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::hover());
+            if !visible.intersects(row_rect) {
+                continue; // nur Platz, nichts zeichnen, nichts laden
+            }
+            for (i, d) in row.iter().enumerate() {
+                let rect = Rect::from_min_size(row_rect.min + vec2(i as f32 * (card_w + gap), 0.0), vec2(card_w, row_h - 16.0));
+                if !self.model.doc_thumbs.contains_key(&d.doc) && self.thumbs_requested.insert(d.doc.clone()) {
+                    wanted.push(d.doc.clone());
+                }
+                self.doc_card(ui, p, rect, img_h, d, &docs);
+            }
+        }
+        if !wanted.is_empty() {
+            self.send(json!({"cmd": "thumbs", "docs": wanted}));
+        }
+    }
+
+    fn doc_card(&mut self, ui: &mut Ui, p: &Palette, rect: Rect, img_h: f32, d: &crate::model::DocEntry,
+                docs: &[crate::model::DocEntry]) {
+        let editable = !d.out.is_empty();
+        let resp = ui.interact(rect, ui.scope_id().with(("karte", &d.doc)), Sense::click());
+        let img_rect = Rect::from_min_size(rect.min, vec2(rect.width(), img_h));
+        ui.painter().rect_filled(img_rect, CornerRadius::same(2), p.surface);
+        let image = self.model.doc_thumbs.get(&d.doc).map(|t| t.image.clone());
+        match image.as_deref() {
+            Some(path) if !path.is_empty() => {
+                if let Some(tex) = self.thumb(ui.ctx(), path) {
+                    let sz = tex.size_vec2();
+                    let k = (img_rect.width() / sz.x).min(img_h / sz.y);
+                    let r = Rect::from_center_size(img_rect.center(), sz * k);
+                    let r = r.translate(vec2(0.0, img_rect.top() - r.top()));
+                    ui.painter().image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                }
+            }
+            Some(_) => {
+                ui.painter().text(img_rect.center(), egui::Align2::CENTER_CENTER, "keine Vorschau", sans(12.0), p.text3);
+            }
+            None => {
+                ui.put(Rect::from_center_size(img_rect.center(), Vec2::splat(16.0)),
+                       egui::Spinner::new().size(16.0).color(p.text3));
+            }
+        }
+        let hot = resp.hovered() && editable;
+        ui.painter().rect_stroke(img_rect, CornerRadius::same(2), Stroke::new(if hot { 2.0 } else { 1.0 },
+                                 if hot { p.ink } else { p.line }), egui::StrokeKind::Outside);
+        ui.painter().circle(img_rect.right_top() + vec2(-10.0, 10.0), 4.5, status_color(p, &d.status),
+                            Stroke::new(2.0, p.bg));
+        let name = d.doc.rsplit('/').next().unwrap_or(&d.doc).to_string();
+        let mut text_ui = ui.new_child(egui::UiBuilder::new()
+            .max_rect(Rect::from_min_size(pos2(rect.left(), img_rect.bottom() + 8.0), vec2(rect.width(), 58.0))));
+        text_ui.spacing_mut().item_spacing.y = 2.0;
+        text_ui.add(egui::Label::new(RichText::new(&name).font(sans(13.0)).color(p.text1)).truncate());
+        let sub = match d.status.as_str() {
+            "OK" => "Fertig".to_string(),
+            "FEHLER" => d.reasons.first().cloned().unwrap_or_else(|| "Fehler".into()),
+            _ => d.reasons.first().cloned().unwrap_or_else(|| "Bitte ansehen".into()),
+        };
+        text_ui.add(egui::Label::new(RichText::new(sub).font(sans(12.0)).color(p.text3)).truncate());
+        if d.status == "FEHLER" {
+            self.error_code_line(&mut text_ui, p, &d.doc);
+        }
+        let tip = if editable { format!("{}\nKlicken zum Bearbeiten", d.doc) } else { d.doc.clone() };
+        let resp = resp.on_hover_text(tip);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, editable, &name));
+        if hot {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if resp.clicked() && editable {
+            self.queue = docs.iter().filter(|x| !x.out.is_empty()).map(|x| x.doc.clone()).collect();
+            self.open_editor(&d.doc);
+        }
+        resp.context_menu(|ui| {
+            if editable && ui.button("Bearbeiten").clicked() {
+                self.queue = docs.iter().filter(|x| !x.out.is_empty()).map(|x| x.doc.clone()).collect();
+                self.open_editor(&d.doc);
+            }
+            if ui.button("Original öffnen").clicked() {
+                let _ = open::that(self.workspace.join("Eingang").join(&d.doc));
+            }
+            if editable && ui.button("Ergebnis öffnen").clicked() {
+                let _ = open::that(self.workspace.join("Ausgang").join(format!("{}.pdf", d.out)));
+            }
+        });
     }
 
     // ------------------------------------------------------------------ Einstellungen
@@ -1723,6 +1732,15 @@ impl TacitaApp {
                     "Diagnosen, die so selten sind, dass sie allein auf einen Menschen schließen lassen (Orphanet)", |ui| {
             self.choice(ui, p, "seltene_erkrankungen",
                         &[("sehr_selten", "Unter 1 : 1 Mio."), ("selten", "Unter 1 : 100.000"), ("aus", "Aus")]);
+        });
+        setting_row(ui, p, "Metadaten",
+                    "Autor, Programm, Datum, versteckter Text, Kommentare, Anhänge und Foto-Daten (GPS) verschwinden aus \
+                     jeder Ausgabe. Jede Seite wird neu als Bild aufgebaut.", |ui| {
+            ui.horizontal(|ui| {
+                ui.add(egui::Image::new(egui::include_image!("../assets/icons/check.svg")).tint(p.ok)
+                    .fit_to_exact_size(Vec2::splat(16.0)));
+                ui.label(RichText::new("Immer entfernt").font(sans(14.0)).color(p.text2));
+            });
         });
     }
 

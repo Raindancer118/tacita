@@ -378,7 +378,11 @@ def _render_doc(job: dict) -> dict:
         res.reasons += rendered.leaks_left
         if healed_text:
             res.reasons.append(f"Textausgabe: {healed_text} Reste nachträglich ersetzt")
-        res.reasons += risk_reasons(pages)
+        if job.get("geprueft"):
+            # Von Hand angesehen: unsicheres Lesen ist erledigt, bleibt aber als Hinweis sichtbar
+            res.hints += [f"Von Hand geprüft: {r}" for r in risk_reasons(pages)]
+        else:
+            res.reasons += risk_reasons(pages)
         if s.persons and not any(f.source == "profil" and f.category == "PERSON" for f in findings):
             res.hints.append("Kein Name aus dem Profil gefunden")
         if job.get("freed"):
@@ -643,8 +647,9 @@ def _run(ws: Path, progress, emit, cancel) -> RunResult:
             _VORAB[kind] = loader.submit(_load_model, s, kind)
         loader.shutdown(wait=False)
 
-    # 1. Lesen + OCR (alte Live-Bilder vorher weg, sie sind nur Anzeige)
+    # 1. Lesen + OCR (alte Live- und Editorbilder vorher weg: nur Anzeige, aber ungeschwärzte Originale)
     shutil.rmtree(s.intern / "vorschau", ignore_errors=True)
+    shutil.rmtree(s.intern / "bearbeiten", ignore_errors=True)
     analysed, errors, hits = [], {}, 0
     berichte: dict[str, dict | None] = {}
     emit({"event": "phase", "name": "lesen", "total": len(files)})
@@ -724,20 +729,13 @@ def _run(ws: Path, progress, emit, cancel) -> RunResult:
         from .bearbeiten import save_funde
         sha = by_rel[rel]["sha"]
         save_funde(s, sha, flist, {fkey(f): lab for f, lab in zip(flist, labels)})
-        manual = load_manual(s, sha)
-        frei = set(manual["frei"])
-        keep = [i for i, f in enumerate(flist) if fkey(f) not in frei]
-        job = {"rel": rel, "sha": sha, "out_rel": out_rel, "findings": [findings[rel][i] for i in keep],
-               "labels": [labels[i] for i in keep], "freed": sorted({f.text for f, _ in freed.get(rel, [])}),
-               "manuell": manual["hinzu"],
-               "frei_marks": sorted(k for k in frei if k.startswith("sig:")),
-               "frei_funde": [findings[rel][i] for i, f in enumerate(flist) if fkey(f) in frei]}
-        fp = hashlib.sha256(json.dumps([job, _render_options(s), ANALYSE_VERSION], ensure_ascii=False,
-                                       sort_keys=True).encode()).hexdigest()
+        job = _doc_job(s, rel, sha, out_rel, findings[rel], labels, sorted({f.text for f, _ in freed.get(rel, [])}))
+        fp = _fingerprint(s, job)
         prev = status.get(rel)
         outputs_exist = all((s.ausgang / f"{out_rel}{ext}").exists() for ext in (".pdf", ".txt"))
         if prev and prev.get("fp") == fp and outputs_exist and prev["result"]["status"] != "FEHLER":
             results[rel] = DocResult(**prev["result"])
+            prev["auftrag"] = _auftrag(job)
         else:
             job["fp"] = fp
             jobs.append(job)
@@ -751,6 +749,7 @@ def _run(ws: Path, progress, emit, cancel) -> RunResult:
             for ext in (".pdf", ".txt"):
                 (s.ausgang / f"{old}{ext}").unlink(missing_ok=True)
     fps = {j["rel"]: j["fp"] for j in jobs}
+    jobs_by_rel = {j["rel"]: j for j in jobs}
     emit({"event": "phase", "name": "schwaerzen", "total": len(jobs)})
     try:
         for i, r in enumerate(_pool(s, workers).map(_render_job, jobs, all_terms), 1):
@@ -758,7 +757,7 @@ def _run(ws: Path, progress, emit, cancel) -> RunResult:
             res = DocResult(**r)
             results[res.relpath] = res
             if res.status != "FEHLER":
-                status[res.relpath] = {"fp": fps[res.relpath], "result": r}
+                status[res.relpath] = {"fp": fps[res.relpath], "result": r, "auftrag": _auftrag(jobs_by_rel[res.relpath])}
             if i % 25 == 0:  # Abbruch (Rechner aus) kostet höchstens 25 Dokumente
                 _save_json(status_path, status)
             say(f"[{i}/{len(jobs)}] {res.status}: {res.relpath}" +
@@ -790,6 +789,77 @@ def _run(ws: Path, progress, emit, cancel) -> RunResult:
         f"Bericht: {ws / 'bericht.html'}")
     emit({"event": "done", "summary": summary})
     return RunResult(docs, suggestions, hits, len(jobs))
+
+
+def _doc_job(s: Settings, rel: str, sha: str, out_rel: str, raw: list[list], labels: list[str], freed: list[str]) -> dict:
+    """Auftrag fürs Schwärzen eines Dokuments: Funde ohne die freigegebenen, eigene Balken, Haken »geprüft«."""
+    from .bearbeiten import key as fkey
+    from .bearbeiten import load as load_manual
+    flist = [Finding.from_list(v) for v in raw]
+    manual = load_manual(s, sha)
+    frei = set(manual["frei"])
+    keep = [i for i, f in enumerate(flist) if fkey(f) not in frei]
+    job = {"rel": rel, "sha": sha, "out_rel": out_rel, "findings": [raw[i] for i in keep],
+           "labels": [labels[i] for i in keep], "freed": freed, "manuell": manual["hinzu"],
+           "frei_marks": sorted(k for k in frei if k.startswith("sig:")),
+           "frei_funde": [raw[i] for i, f in enumerate(flist) if fkey(f) in frei]}
+    if manual["geprueft"]:  # nur wenn gesetzt, sonst ändert sich der Fingerabdruck alter Ergebnisse
+        job["geprueft"] = True
+    return job
+
+
+def _fingerprint(s: Settings, job: dict) -> str:
+    return hashlib.sha256(json.dumps([job, _render_options(s), ANALYSE_VERSION], ensure_ascii=False,
+                                     sort_keys=True).encode()).hexdigest()
+
+
+def _auftrag(job: dict) -> dict:
+    """Was apply_manual vom letzten Lauf braucht, um ein Dokument ohne neuen Lauf neu zu schwärzen."""
+    return {"sha": job["sha"], "out_rel": job["out_rel"], "freed": job["freed"]}
+
+
+def apply_manual(ws: Path, rel: str, emit: Callable[[dict], None]) -> DocResult | None:
+    """»Speichern« im Editor: schwärzt nur dieses Dokument neu, mit den Funden des letzten Laufs und den
+    Entscheidungen aus dem Editor, samt Gegenprüfung. Kein Lesen, keine KI, kein Sprachmodell.
+    None heißt: geht so nicht (Original geändert, noch nie geschwärzt), ein voller Lauf ist nötig."""
+    from .bearbeiten import _funde_path
+    netguard.install()
+    s = load_settings(ws)
+    status_path = s.intern / "status.json"
+    status = json.loads(status_path.read_text(encoding="utf-8")) if status_path.exists() else {}
+    prev = status.get(rel) or {}
+    src = s.eingang / rel
+    out_rel = (prev.get("result") or {}).get("out_relpath")
+    if not out_rel or not src.exists():
+        return None
+    sha = hashlib.sha256(src.read_bytes()).hexdigest()
+    # Ergebnisse von vor 0.10 haben keinen Auftrag: Ausgabename steht im Ergebnis, Funde liegen je Prüfsumme
+    auftrag = prev.get("auftrag") or {"sha": sha, "out_rel": out_rel, "freed": []}
+    funde = _funde_path(s, sha)
+    if sha != auftrag["sha"] or not funde.exists():
+        return None
+    stored = json.loads(funde.read_text(encoding="utf-8"))
+    job = _doc_job(s, rel, sha, auftrag["out_rel"], [raw for raw, _ in stored], [lab for _, lab in stored],
+                   auftrag["freed"])
+    try:
+        load_pages(s, sha)
+    except Exception:
+        return None  # Analyse fehlt (aufgeräumt oder alte Version): voller Lauf
+    _init_worker(s, profile_terms(s) + s.user_terms)
+    r = _render_doc(job)
+    r.pop("previews", None)
+    res = DocResult(**r)
+    if res.status != "FEHLER":
+        status[rel] = {"fp": _fingerprint(s, job), "result": r, "auftrag": _auftrag(job)}
+        _save_json(status_path, status)
+    from .report import write_report
+    docs = [DocResult(**v["result"]) for _k, v in sorted(status.items())]
+    skipped = sorted(p.relative_to(s.eingang).as_posix() for p in s.eingang.rglob("*")
+                     if p.is_file() and p.suffix.lower() not in SUPPORTED and not p.name.startswith("."))
+    write_report(s, docs, skipped)
+    emit({"event": "doc_done", "doc": rel, "status": res.status, "reasons": res.reasons, "hints": res.hints,
+          "out": res.out_relpath, "bericht": res.bericht})
+    return res
 
 
 def _save_json(path: Path, data):

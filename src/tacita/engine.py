@@ -2,10 +2,10 @@
 
     python -m tacita.engine <arbeitsordner>
 
-Befehle: start, stop, state, inbox(limit), doc_detail(doc), set_manual(doc, frei, hinzu), add_term(text, category), remove_term(text), add_exception(text),
+Befehle: start, stop, state, inbox(limit), thumbs(docs), doc_detail(doc), set_manual(doc, frei, hinzu, geprueft, apply), add_term(text, category), remove_term(text), add_exception(text),
 remove_exception(text), answer(text, category, decision=schwaerzen|behalten), set_option(key, value), hardware, apply_profile(name), download_model(model), install_llm(model), install_ki_gpu, remove_ki_gpu,
 remove_llm(model), quit
-Ereignisse: ready, phase, progress, detail, focus, inbox, doc_detail, manual_saved, preview, doc_done, done, stopped, state, hardware, download, error
+Ereignisse: ready, phase, progress, detail, focus, inbox, thumbs, doc_detail, manual_saved, manual_applied, preview, doc_done, done, stopped, state, hardware, download, error
 """
 from __future__ import annotations
 
@@ -57,6 +57,9 @@ class Engine:
         self.lock = threading.Lock()
         self.cancel = threading.Event()
         self.worker: threading.Thread | None = None
+        self.applying = 0  # eingereihte Speichervorgänge aus dem Editor
+        self.apply_lock = threading.Lock()  # nacheinander rendern
+        self.apply_done = threading.Condition()
         self.ending = False
         self.suggestion: dict | None = None
         self.inbox_limit = 48
@@ -79,6 +82,8 @@ class Engine:
                 self.worker.join(5)  # ein Lauf, der gerade »done« gemeldet hat, endet in Millisekunden
             if self.running:
                 return self.emit({"event": "error", "message": "Läuft bereits"})
+            with self.apply_done:  # alle eingereihten Speichervorgänge aus dem Editor erst fertig werden lassen
+                self.apply_done.wait_for(lambda: self.applying == 0, timeout=120)
             self.cancel.clear()
             self.ending = False
             self.worker = threading.Thread(target=self._run, daemon=True)
@@ -149,9 +154,17 @@ class Engine:
             from .bearbeiten import save
             if self.running:
                 return self.emit({"event": "error", "message": "Während eines Laufs kann nicht bearbeitet werden"})
-            save(load_settings(self.ws), str(cmd.get("doc", "")),
-                 {"frei": cmd.get("frei", []), "hinzu": cmd.get("hinzu", [])})
-            self.emit({"event": "manual_saved", "doc": cmd.get("doc", "")})
+            rel = str(cmd.get("doc", ""))
+            save(load_settings(self.ws), rel,
+                 {"frei": cmd.get("frei", []), "hinzu": cmd.get("hinzu", []), "geprueft": bool(cmd.get("geprueft"))})
+            self.emit({"event": "manual_saved", "doc": rel})
+            if cmd.get("apply"):
+                with self.apply_done:
+                    self.applying += 1
+                threading.Thread(target=self._apply, args=(rel,), daemon=True).start()
+        elif name == "thumbs":
+            docs = [str(d) for d in (cmd.get("docs") or [])][:200]
+            threading.Thread(target=self._thumbs, args=(docs,), daemon=True).start()
         elif name == "inbox":
             limit = max(1, min(int(cmd.get("limit") or 48), 200))
             self.inbox_limit = limit
@@ -267,6 +280,37 @@ class Engine:
                    "message": "" if ok else (proc.stderr or proc.stdout)[-500:]})
         if ok:
             self._hardware()
+
+    def _apply(self, rel: str):
+        """Speichern im Editor: nur dieses Dokument neu schwärzen. Geht das nicht, startet ein voller Lauf."""
+        from .pipeline import apply_manual
+        full_run = False
+        try:
+            with self.apply_lock:  # nacheinander, »Fertig, weiter« kann schneller klicken als gerendert wird
+                res = apply_manual(self.ws, rel, self.emit)
+            if res is None:
+                full_run = True
+            else:
+                self.emit({"event": "manual_applied", "doc": rel, "status": res.status, "reasons": res.reasons,
+                           "out": res.out_relpath})
+                self.emit(self.state())
+        except Exception as e:
+            traceback.print_exc()
+            from .document import fehlertext
+            self.emit({"event": "error", "message": f"Speichern: {fehlertext(e)}"})
+        finally:
+            with self.apply_done:
+                self.applying -= 1
+                self.apply_done.notify_all()
+        if full_run:  # erst nach dem Abmelden, sonst wartet der Lauf auf dieses Speichern selbst
+            self.handle({"cmd": "start"})
+
+    def _thumbs(self, docs: list[str]):
+        from .live import doc_thumbnails
+        try:
+            self.emit(doc_thumbnails(load_settings(self.ws), docs))
+        except Exception as e:
+            self.emit({"event": "error", "message": f"Miniaturen: {e}"})
 
     def _run(self):
         from .pipeline import Cancelled, run

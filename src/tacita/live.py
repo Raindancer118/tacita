@@ -105,3 +105,35 @@ def inbox_thumbnails(eingang: Path, folder: Path, suffixes: set[str], limit: int
         except Exception:
             docs.append({"doc": rel, "image": "", "pages": 0})  # kaputt oder passwortgeschützt: Platzhalter
     return {"event": "inbox", "docs": docs, "total": len(files), "more": max(0, len(files) - limit)}
+
+
+def doc_thumbnails(s, docs: list[str]) -> dict:
+    """Erste Seite des geschwärzten Ergebnisses als Miniatur, nur für die angefragten Dokumente (die App fragt,
+    was gerade sichtbar ist). Der Schlüssel ist der Fingerabdruck des Ergebnisses: neu geschwärzt, neues Bild.
+    Ergebnisbilder sind geschwärzt und dürfen liegen bleiben, anders als die Editorbilder."""
+    import json
+    status_path = s.intern / "status.json"
+    status = json.loads(status_path.read_text(encoding="utf-8")) if status_path.exists() else {}
+    folder = s.intern / "miniaturen"
+    folder.mkdir(parents=True, exist_ok=True)
+    items = []
+    for rel in docs:
+        entry = status.get(rel) or {}
+        out = (entry.get("result") or {}).get("out_relpath")
+        pdf = s.ausgang / f"{out}.pdf" if out else None
+        if not pdf or not pdf.exists():
+            items.append({"doc": rel, "image": "", "pages": 0})
+            continue
+        key = hashlib.sha256(f"ergebnis|{rel}|{entry.get('fp', '')}".encode()).hexdigest()[:24]
+        img, meta = folder / f"{key}.png", folder / f"{key}.n"
+        try:
+            if not img.exists() or not meta.exists():
+                with open_document(pdf) as doc:
+                    page = doc[0]
+                    zoom = THUMB_WIDTH / max(page.rect.width, 1)
+                    page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False).save(img)
+                    meta.write_text(str(len(doc)))
+            items.append({"doc": rel, "image": str(img.resolve()), "pages": int(meta.read_text() or 1)})
+        except Exception:
+            items.append({"doc": rel, "image": "", "pages": 0})
+    return {"event": "thumbs", "items": items}

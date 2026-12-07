@@ -24,6 +24,10 @@ pub enum Event {
     DocDone { doc: String, status: String, #[serde(default)] reasons: Vec<String>, #[serde(default)] out: String,
               /// Bereinigter Fehlerbericht für fraw (nur bei FEHLER)
               #[serde(default)] bericht: Option<serde_json::Value> },
+    /// Miniaturen der geschwärzten Ergebnisse, nur für angefragte Dokumente (Dokumente-Seite)
+    Thumbs { items: Vec<InboxDoc> },
+    /// »Speichern« im Editor: die Ausgabe dieses Dokuments ist neu geschrieben, ohne vollen Lauf
+    ManualApplied { doc: String, status: String, #[serde(default)] reasons: Vec<String>, #[serde(default)] out: String },
     Done { summary: Summary },
     Stopped,
     State(Box<StateEv>),
@@ -68,6 +72,9 @@ pub struct EditBox {
     pub text: String,
     #[serde(default)]
     pub frei: bool,
+    /// Modell- oder Hinweiswort-Fund mit mäßiger Sicherheit: der Editor zeigt ihn zuerst
+    #[serde(default)]
+    pub unsicher: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -78,41 +85,12 @@ pub struct EditPage {
     pub boxes: Vec<EditBox>,
     #[serde(default)]
     pub manuell: Vec<[f32; 4]>,
+    /// Gelesene Wörter in Lesereihenfolge: Text und Lage relativ zur aufrechten Seite (Textmarker, Suche)
+    #[serde(default)]
+    pub words: Vec<(String, f32, f32, f32, f32)>,
 }
 
-/// Was im Editor gerade gilt, bis gespeichert wird.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct Editor {
-    pub doc: String,
-    pub pages: Vec<EditPage>,
-    pub page: usize,
-    pub frei: std::collections::BTreeSet<String>,
-    /// eigene Balken: (Seite, Rechteck relativ zur Seite)
-    pub hinzu: Vec<(usize, [f32; 4])>,
-}
-
-impl Editor {
-    pub fn from_detail(doc: String, pages: Vec<EditPage>) -> Self {
-        let frei = pages.iter().flat_map(|p| p.boxes.iter().filter(|b| b.frei).map(|b| b.key.clone())).collect();
-        let hinzu = pages.iter().flat_map(|p| p.manuell.iter().map(move |r| (p.page, *r))).collect();
-        Self { doc, pages, page: 0, frei, hinzu }
-    }
-
-    /// Klick auf einen Fund: freigeben oder wieder schwärzen
-    pub fn toggle(&mut self, key: &str) {
-        if !self.frei.remove(key) {
-            self.frei.insert(key.to_string());
-        }
-    }
-
-    /// Befehl für die Engine
-    pub fn command(&self) -> serde_json::Value {
-        serde_json::json!({
-            "cmd": "set_manual", "doc": self.doc, "frei": self.frei.iter().collect::<Vec<_>>(),
-            "hinzu": self.hinzu.iter().map(|(p, r)| serde_json::json!({"page": p, "rect": r})).collect::<Vec<_>>(),
-        })
-    }
-}
+pub use crate::editor::Editor;
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct InboxDoc {
@@ -312,6 +290,8 @@ pub struct Model {
     pub activity: String,
     pub activity_since: f64,
     pub inbox: Vec<InboxDoc>,
+    /// Ergebnis-Miniaturen je Dokument; fehlt ein Eintrag, ist er noch nicht angefragt oder unterwegs
+    pub doc_thumbs: std::collections::HashMap<String, InboxDoc>,
     pub inbox_total: usize,
     pub inbox_more: usize,
     pub editor: Option<Editor>,
@@ -347,12 +327,11 @@ impl Model {
             Event::Phase { name, total } => {
                 if parallel_phase(&name) {
                     // Läuft noch das Lesen, wenn die KI dazukommt, bekommt es eine eigene Zeile
-                    if let Some(cur) = self.phase.clone().filter(|c| !parallel_phase(c) && self.done < self.total) {
-                        if !self.lanes.iter().any(|l| l.name == cur) {
+                    if let Some(cur) = self.phase.clone().filter(|c| !parallel_phase(c) && self.done < self.total)
+                        && !self.lanes.iter().any(|l| l.name == cur) {
                             self.lanes.push(Lane { name: cur, done: self.done, total: self.total,
                                                    started: self.phase_started });
                         }
-                    }
                     self.lanes.retain(|l| l.name != name && l.done < l.total);
                     self.lanes.push(Lane { name: name.clone(), done: 0, total, started: now });
                 } else {
@@ -418,12 +397,18 @@ impl Model {
                 }
                 self.activity = text;
             }
+            Event::Thumbs { items } => {
+                for d in items {
+                    self.doc_thumbs.insert(d.doc.clone(), d);
+                }
+            }
             Event::Inbox { docs, total, more } => {
                 self.inbox = docs;
                 self.inbox_total = total;
                 self.inbox_more = more;
             }
-            Event::DocDone { doc, status, .. } => {
+            Event::DocDone { doc, status, .. } | Event::ManualApplied { doc, status, .. } => {
+                self.doc_thumbs.remove(&doc);
                 self.recent.push_front(Recent { doc, status });
                 self.recent.truncate(12);
             }
@@ -564,6 +549,17 @@ pub fn duration_label(seconds: f64) -> String {
         1..=59 => format!("etwa {m} Min."),
         _ => format!("etwa {} Std. {} Min.", m / 60, m % 60),
     }
+}
+
+/// Die eigentliche Fehlerzeile aus einer Python-Ausgabe: die letzte nicht leere Zeile unter dem Traceback.
+pub fn error_line(text: &str) -> String {
+    let line = text.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("");
+    line.chars().take(300).collect()
+}
+
+/// Platzhalter so, wie er im Text steht. Die Engine liefert ihn mit Klammern, ältere Vorschauen ohne.
+pub fn placeholder_text(label: &str) -> String {
+    format!("[{}]", label.trim_start_matches('[').trim_end_matches(']'))
 }
 
 #[cfg(test)]
@@ -795,15 +791,4 @@ mod tests {
         m.apply(ev(r#"{"event":"activity","text":""}"#), 8.0);
         assert_eq!(m.status_line(), None);
     }
-}
-
-/// Die eigentliche Fehlerzeile aus einer Python-Ausgabe: die letzte nicht leere Zeile unter dem Traceback.
-pub fn error_line(text: &str) -> String {
-    let line = text.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("");
-    line.chars().take(300).collect()
-}
-
-/// Platzhalter so, wie er im Text steht. Die Engine liefert ihn mit Klammern, ältere Vorschauen ohne.
-pub fn placeholder_text(label: &str) -> String {
-    format!("[{}]", label.trim_start_matches('[').trim_end_matches(']'))
 }

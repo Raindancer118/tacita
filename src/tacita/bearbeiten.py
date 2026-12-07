@@ -1,7 +1,8 @@
 """Manuell nachschwärzen und einzelne Schwärzungen freigeben.
 
 Je Dokument liegt in .tacita/manuell/<sha>.json, was der Mensch entschieden hat: freigegebene Funde (über einen
-stabilen Schlüssel) und eigene Balken (Rechtecke relativ zur aufrecht gedrehten Seite, 0..1). Jeder Lauf wendet
+stabilen Schlüssel), eigene Balken (Rechtecke relativ zur aufrecht gedrehten Seite, 0..1) und ob er das Dokument
+angesehen hat (geprueft: Unsicherheit beim Lesen ist damit erledigt, Reste in der Ausgabe nicht). Jeder Lauf wendet
 das an, die Gegenprüfung lässt freigegebene Stellen in Ruhe.
 
 Die App zeigt dazu die Seite mit allen Funden des letzten Laufs (.tacita/funde/<sha>.json)."""
@@ -18,7 +19,7 @@ from .detect import Finding
 from .document import PageData, open_document
 from .ocr import render_dpi
 
-DPI = 110
+DPI = 150
 LABEL = "[MANUELL]"
 
 
@@ -43,7 +44,8 @@ def _sha(s: Settings, rel: str) -> str:
 def load(s: Settings, sha: str) -> dict:
     path = _manual_path(s, sha)
     data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    return {"frei": list(data.get("frei", [])), "hinzu": list(data.get("hinzu", []))}
+    return {"frei": list(data.get("frei", [])), "hinzu": list(data.get("hinzu", [])),
+            "geprueft": bool(data.get("geprueft", False))}
 
 
 def save(s: Settings, rel: str, data: dict) -> None:
@@ -56,7 +58,8 @@ def save(s: Settings, rel: str, data: dict) -> None:
             hinzu.append({"page": int(b["page"]), "rect": [round(v, 4) for v in r]})
     path = _manual_path(s, _sha(s, rel))
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"frei": frei, "hinzu": hinzu}, ensure_ascii=False), encoding="utf-8")
+    out = {"frei": frei, "hinzu": hinzu, "geprueft": bool(data.get("geprueft", False))}
+    path.write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
 
 
 def apply(findings: list[Finding], manual: dict) -> list[Finding]:
@@ -104,6 +107,14 @@ def save_funde(s: Settings, sha: str, findings: list[Finding], labels: dict[str,
                     encoding="utf-8")
 
 
+UNSICHER_QUELLEN = {"ki", "deid", "sprachmodell", "hinweiswort"}
+
+
+def _unsicher(f: Finding) -> bool:
+    """Funde, die der Editor zuerst zeigt: Modelle oder Hinweiswörter mit mäßiger Sicherheit."""
+    return f.source in UNSICHER_QUELLEN and f.confidence < 0.75
+
+
 def detail(s: Settings, rel: str) -> dict:
     """Für die App: Seiten als Bild, alle Funde des letzten Laufs mit Schlüssel und Freigabe, eigene Balken."""
     from .pipeline import load_pages
@@ -121,7 +132,7 @@ def detail(s: Settings, rel: str) -> dict:
         for b in boxes_for(pages, [f], {0: label}):
             by_page.setdefault(f.page, []).append({"key": key(f), "rect": to_view(pages[f.page], b.rect),
                                                    "label": label, "category": f.category, "text": f.text,
-                                                   "frei": key(f) in frei})
+                                                   "frei": key(f) in frei, "unsicher": _unsicher(f)})
     if s.opt("unterschriften") != "behalten":
         from .pipeline import marks_for
         from .unterschriften import LABEL as SIG, signature_boxes
@@ -129,8 +140,8 @@ def detail(s: Settings, rel: str) -> dict:
         for k, b in signature_boxes(pages, found, marks_for(s, sha, s.eingang / rel, pages)):
             by_page.setdefault(b.page, []).append({"key": k, "rect": to_view(pages[b.page], b.rect), "label": SIG,
                                                    "category": "UNTERSCHRIFT", "text": "Unterschrift",
-                                                   "frei": k in frei})
-    folder = s.intern / "bearbeiten" / sha[:16]
+                                                   "frei": k in frei, "unsicher": False})
+    folder = s.intern / "bearbeiten" / f"{sha[:16]}-{DPI}"
     folder.mkdir(parents=True, exist_ok=True)
     out = []
     with open_document(s.eingang / rel) as doc:
@@ -140,6 +151,8 @@ def detail(s: Settings, rel: str) -> dict:
                 z = render_dpi(doc[p.index].rect, DPI) / 72
                 mat = pymupdf.Matrix(z, z).prerotate(p.ocr_rotation)
                 doc[p.index].get_pixmap(matrix=mat, alpha=False).save(img)
+            words = [[w.text, *to_view(p, w.rect)] for w in p.streams.get(p.text_stream(), []) if w.text.strip()]
             out.append({"page": p.index, "image": str(img.resolve()), "boxes": by_page.get(p.index, []),
+                        "words": words,
                         "manuell": [b["rect"] for b in manual["hinzu"] if b["page"] == p.index]})
     return {"event": "doc_detail", "doc": rel, "pages": out}

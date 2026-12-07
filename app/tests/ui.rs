@@ -159,7 +159,7 @@ fn navigation_and_stop() {
     assert!(h.state().outbox.iter().any(|c| c["cmd"] == "stop"));
     assert!(h.query_by_label("Hält an …").is_some(), "sichtbare Rückmeldung bis die Engine bestätigt");
     assert!(h.query_by_label("Anhalten").is_none(), "kein zweiter Klick");
-    h.get_by_label("Prüfliste").click();
+    h.get_by_label("Dokumente").click();
     h.run_steps(2);
     assert_eq!(h.state().page, Page::Pruefliste);
 }
@@ -400,35 +400,195 @@ fn every_kind_of_data_and_the_mode_can_be_chosen() {
 }
 
 
-#[test]
-fn editor_releases_a_box_and_adds_an_own_one() {
+/// Editor mit dem Labor-Fixture: Funde aus preview.json, Wörter an denselben Stellen
+fn editor_harness() -> Harness<'static, TacitaApp> {
     let mut a = app(Page::Pruefliste, true);
     a.feed(ev(r#"{"event":"done","summary":{"ok":1,"pruefen":2,"fehler":0}}"#), 0.0);
     let mut h = harness(a);
-    h.get_all_by_label("Bearbeiten").next().unwrap().click();
+    h.get_all_by_label("Labor_0412.pdf").next().unwrap().click();
     h.run_steps(2);
     assert!(h.state().outbox.iter().any(|c| c["cmd"] == "doc_detail"), "{:?}", h.state().outbox);
     let preview: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(fixtures().join("preview.json")).unwrap()).unwrap();
-    let boxes: Vec<serde_json::Value> = preview["boxes"].as_array().unwrap().iter().enumerate()
+    let raw = preview["boxes"].as_array().unwrap();
+    let names = ["Praxis", "Kurt", "Wenzel", "Hendlbein", "Rastede"];
+    let boxes: Vec<serde_json::Value> = raw.iter().enumerate()
         .map(|(i, b)| serde_json::json!({"key": format!("0:layer:{i}"), "rect": [b[0], b[1], b[2], b[3]],
-                                         "label": b[4], "frei": i == 0})).collect();
+                                         "label": b[4], "category": if i % 2 == 0 { "PERSON" } else { "ADRESSE" },
+                                         "text": names[i % names.len()], "frei": i == 0, "unsicher": i == 2})).collect();
+    let words: Vec<serde_json::Value> = raw.iter().enumerate()
+        .map(|(i, b)| serde_json::json!([names[i % names.len()], b[0], b[1], b[2], b[3]])).collect();
     h.state_mut().feed(serde_json::from_value(serde_json::json!({"event": "doc_detail", "doc": "2025/Befunde/Labor_0412.pdf",
-        "pages": [{"page": 0, "image": "preview.png", "boxes": boxes, "manuell": []}]})).unwrap(), 0.0);
-    h.run_steps(3);
-    save(&mut h, "bearbeiten");
-    let e = h.state().model.editor.clone().unwrap();
-    assert!(e.frei.contains("0:layer:0"));
-    h.state_mut().model.editor.as_mut().unwrap().toggle("0:layer:3");
-    h.state_mut().model.editor.as_mut().unwrap().hinzu.push((0, [0.1, 0.5, 0.4, 0.52]));
+        "pages": [{"page": 0, "image": "preview.png", "boxes": boxes, "words": words, "manuell": []},
+                  {"page": 1, "image": "preview.png", "boxes": [], "words": [], "manuell": []}]})).unwrap(), 0.0);
+    h.run_steps(4);
+    h
+}
+
+fn editor(h: &Harness<'static, TacitaApp>) -> tacita_app::editor::Editor {
+    h.state().model.editor.clone().unwrap()
+}
+
+fn key(h: &mut Harness<'static, TacitaApp>, k: egui::Key, modifiers: egui::Modifiers) {
+    h.key_press_modifiers(modifiers, k);
     h.run_steps(2);
-    assert!(h.query_by_label_contains("2 freigegeben · 1 eigene Balken").is_some());
-    h.get_by_label("Speichern und neu schwärzen").click();
+}
+
+/// Mitte der Zeichenfläche in Bildschirmpunkten: zwischen Miniaturen und rechter Spalte
+fn canvas_point(fx: f32, fy: f32) -> egui::Pos2 {
+    // Inhaltsbereich: 252 Seitenleiste + 32 Rand, rechts 32 Rand; Miniaturen 120 + 16, Spalte 300 + 16
+    let left = 252.0 + 32.0 + 120.0 + 16.0;
+    let right = 1440.0 - 32.0 - 300.0 - 16.0;
+    egui::pos2(left + (right - left) * fx, 64.0 + 12.0 + 44.0 + 12.0 + (920.0 - 200.0) * fy)
+}
+
+fn drag(h: &mut Harness<'static, TacitaApp>, from: egui::Pos2, to: egui::Pos2) {
+    h.event(egui::Event::PointerMoved(from));
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true,
+                                         modifiers: Default::default() });
+    h.run_steps(1);
+    for i in 1..=6 {
+        h.event(egui::Event::PointerMoved(from + (to - from) * (i as f32 / 6.0)));
+        h.run_steps(1);
+    }
+    h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false,
+                                         modifiers: Default::default() });
+    h.run_steps(2);
+}
+
+#[test]
+fn editor_releases_a_box_and_adds_an_own_one() {
+    let mut h = editor_harness();
+    save(&mut h, "bearbeiten");
+    assert!(editor(&h).frei.contains("0:layer:0"));
+    assert!(h.query_by_label("Geändert").is_none(), "frisch geladen ist nichts geändert");
+    h.state_mut().model.editor.as_mut().unwrap().toggle("0:layer:3");
+    h.state_mut().model.editor.as_mut().unwrap().add_box(0, [0.1, 0.5, 0.4, 0.52]);
+    h.run_steps(2);
+    assert!(h.query_by_label("Geändert").is_some());
+    assert!(h.query_by_label("1 eigener Balken").is_some());
+    h.get_by_label("Speichern").click();
     h.run_steps(2);
     let sent = &h.state().outbox;
     let set = sent.iter().find(|c| c["cmd"] == "set_manual").expect("set_manual");
     assert_eq!(set["frei"], serde_json::json!(["0:layer:0", "0:layer:3"]));
-    assert!(sent.iter().position(|c| c["cmd"] == "set_manual") < sent.iter().position(|c| c["cmd"] == "start"));
+    assert_eq!(set["hinzu"].as_array().unwrap().len(), 1);
+    assert_eq!(set["apply"], true, "Speichern schreibt die Datei direkt");
+    assert!(!sent.iter().any(|c| c["cmd"] == "start"), "kein voller Lauf mit allen Modellen");
+    assert_eq!(h.state().page, Page::Bearbeiten, "man bleibt im Editor");
+    assert!(h.query_by_label("Wird gespeichert").is_some());
+    h.state_mut().feed(ev(r#"{"event":"manual_applied","doc":"2025/Befunde/Labor_0412.pdf","status":"OK","reasons":[],
+        "out":"2025/Befunde/Labor_0412"}"#), 1.0);
+    h.run_steps(2);
+    save(&mut h, "bearbeiten-gespeichert");
+    assert!(h.query_by_label("Gespeichert").is_some());
+    assert!(h.query_by_label("Ergebnis öffnen").is_some());
+}
+
+#[test]
+fn editor_save_follows_a_full_run_when_the_engine_needs_one() {
+    let mut h = editor_harness();
+    h.state_mut().model.editor.as_mut().unwrap().add_box(0, [0.2, 0.8, 0.4, 0.85]);
+    h.run_steps(2);
+    key(&mut h, egui::Key::S, egui::Modifiers::COMMAND);
+    assert!(h.state().outbox.iter().any(|c| c["cmd"] == "set_manual" && c["apply"] == true));
+    h.state_mut().feed(ev(r#"{"event":"phase","name":"lesen","total":1}"#), 1.0);
+    h.run_steps(2);
+    assert_eq!(h.state().page, Page::Live);
+}
+
+#[test]
+fn editor_draws_a_box_by_dragging_and_undoes_it() {
+    let mut h = editor_harness();
+    // unten auf der Seite, wo das Fixture keine Funde hat
+    drag(&mut h, canvas_point(0.3, 0.8), canvas_point(0.6, 0.85));
+    assert_eq!(editor(&h).hinzu.len(), 1, "Ziehen legt einen Balken an");
+    save(&mut h, "bearbeiten-gezogen");
+    key(&mut h, egui::Key::Z, egui::Modifiers::COMMAND);
+    assert!(editor(&h).hinzu.is_empty(), "Strg+Z nimmt ihn zurück");
+    key(&mut h, egui::Key::Z, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT);
+    assert_eq!(editor(&h).hinzu.len(), 1, "Strg+Umschalt+Z holt ihn wieder");
+}
+
+#[test]
+fn editor_moves_a_selected_box_with_the_keyboard_and_deletes_it() {
+    let mut h = editor_harness();
+    h.state_mut().model.editor.as_mut().unwrap().add_box(0, [0.2, 0.8, 0.4, 0.85]);
+    h.state_mut().model.editor.as_mut().unwrap().selected = Some(0);
+    h.run_steps(2);
+    key(&mut h, egui::Key::ArrowRight, egui::Modifiers::SHIFT);
+    let r = editor(&h).hinzu[0].1;
+    assert!((r[0] - 0.21).abs() < 1e-4 && (r[2] - 0.41).abs() < 1e-4, "{r:?}");
+    key(&mut h, egui::Key::Delete, egui::Modifiers::NONE);
+    assert!(editor(&h).hinzu.is_empty());
+}
+
+#[test]
+fn editor_tools_and_result_view_switch_by_key() {
+    let mut h = editor_harness();
+    key(&mut h, egui::Key::T, egui::Modifiers::NONE);
+    assert_eq!(editor(&h).tool, tacita_app::editor::Tool::Textmarker);
+    key(&mut h, egui::Key::E, egui::Modifiers::NONE);
+    assert_eq!(editor(&h).tool, tacita_app::editor::Tool::Radierer);
+    key(&mut h, egui::Key::O, egui::Modifiers::NONE);
+    assert!(editor(&h).ergebnis);
+    save(&mut h, "bearbeiten-ergebnis");
+    key(&mut h, egui::Key::PageDown, egui::Modifiers::NONE);
+    assert_eq!(editor(&h).current(), 1);
+}
+
+#[test]
+fn editor_search_redacts_every_hit_and_can_go_batch_wide() {
+    let mut h = editor_harness();
+    h.get_by_label("Suchen und schwärzen").click();
+    h.run_steps(1);
+    h.get_by_label("Suchen und schwärzen").type_text("Wenzl");
+    h.run_steps(3);
+    let hits = editor(&h).hits().len();
+    assert!(hits >= 2, "Tippfehler findet trotzdem: {hits}");
+    save(&mut h, "bearbeiten-suche");
+    h.get_by_label(&format!("{hits} Treffer schwärzen")).click();
+    h.run_steps(2);
+    assert_eq!(editor(&h).hinzu.len(), hits);
+    h.get_by_label("In allen Dokumenten schwärzen").click();
+    h.run_steps(2);
+    assert!(h.state().outbox.iter().any(|c| c["cmd"] == "add_term" && c["text"] == "Wenzl"));
+}
+
+#[test]
+fn editor_jumps_to_unsure_findings_and_releases_a_category() {
+    let mut h = editor_harness();
+    key(&mut h, egui::Key::U, egui::Modifiers::NONE);
+    assert_eq!(editor(&h).focus, Some((0, "0:layer:2".to_string())));
+    assert!(h.query_by_label("Die KI ist sich hier nicht sicher").is_some());
+    h.get_all_by_label("Alle freigeben").next().unwrap().click();
+    h.run_steps(2);
+    // Überblick ist alphabetisch, Adressen stehen oben
+    let e = editor(&h);
+    assert!(e.pages[0].boxes.iter().filter(|b| b.category == "ADRESSE").all(|b| e.frei.contains(&b.key)));
+    assert!(!e.pages[0].boxes.iter().filter(|b| b.category == "PERSON").all(|b| e.frei.contains(&b.key)));
+}
+
+#[test]
+fn editor_discard_needs_a_second_click_and_keeps_unsaved_work_when_reopened() {
+    let mut h = editor_harness();
+    h.state_mut().model.editor.as_mut().unwrap().add_box(0, [0.2, 0.8, 0.4, 0.85]);
+    h.run_steps(2);
+    h.get_by_label("← Dokumente").click();
+    h.run_steps(2);
+    h.get_all_by_label("Labor_0412.pdf").next().unwrap().click();
+    h.run_steps(2);
+    assert_eq!(editor(&h).hinzu.len(), 1, "Hin und zurück verliert nichts");
+    h.get_by_label("Verwerfen").click();
+    h.run_steps(2);
+    assert!(h.state().model.editor.is_some(), "erster Klick fragt nur nach");
+    let asked = h.state().outbox.iter().filter(|c| c["cmd"] == "doc_detail").count();
+    h.get_by_label("Wirklich verwerfen?").click();
+    h.run_steps(2);
+    assert!(h.state().model.editor.is_none(), "lädt den gespeicherten Stand neu");
+    assert_eq!(h.state().page, Page::Bearbeiten);
+    assert_eq!(h.state().outbox.iter().filter(|c| c["cmd"] == "doc_detail").count(), asked + 1);
 }
 
 
@@ -603,4 +763,98 @@ fn language_model_slider_shows_the_model_the_engine_uses() {
     h.run_steps(2);
     assert!(h.state().outbox.iter().any(|c| c["cmd"] == "install_llm" && c["model"] == "gemma4-31b"),
             "{:?}", h.state().outbox);
+}
+
+#[test]
+fn every_document_can_be_found_and_edited_not_only_the_unsure_ones() {
+    let mut h = harness(app(Page::Pruefliste, true));
+    assert!(h.query_all_by_label("Entlassbrief_KH.pdf").next().is_none(), "zuerst nur die zu prüfenden");
+    h.get_by_label_contains("Alle  ").click();
+    h.run_steps(2);
+    assert!(h.query_all_by_label("Entlassbrief_KH.pdf").next().is_some());
+    h.get_by_label("Dateiname suchen").click();
+    h.run_steps(1);
+    h.get_by_label("Dateiname suchen").type_text("entlass");
+    h.run_steps(3);
+    assert!(h.query_all_by_label("Labor_0412.pdf").next().is_none(), "Suche grenzt ein");
+    h.get_all_by_label("Entlassbrief_KH.pdf").next().unwrap().click();
+    h.run_steps(2);
+    assert_eq!(h.state().page, Page::Bearbeiten);
+    assert!(h.state().outbox.iter().any(|c| c["cmd"] == "doc_detail" && c["doc"] == "2023/Briefe/Entlassbrief_KH.pdf"));
+}
+
+#[test]
+fn documents_load_thumbnails_only_for_what_is_visible_and_show_them() {
+    let mut a = app(Page::Pruefliste, true);
+    a.docs_all_for_test();
+    let mut many = String::new();
+    for i in 0..400 {
+        many += &format!(r#"{{"doc":"stapel/brief_{i:03}.pdf","out":"stapel/brief_{i:03}","status":"OK","reasons":[]}},"#);
+    }
+    let state = format!(r#"{{"event":"state","workspace":"/w","running":false,"inbox":400,"persons":[],"terms":[],
+        "exceptions":[],"suggestions":[],"questions":[],"documents":[{}],"options":{{}}}}"#, many.trim_end_matches(','));
+    a.feed(ev(&state), 0.0);
+    let mut h = harness(a);
+    h.run_steps(2);
+    let asked: Vec<String> = h.state().outbox.iter().filter(|c| c["cmd"] == "thumbs")
+        .flat_map(|c| c["docs"].as_array().unwrap().iter().map(|d| d.as_str().unwrap().to_string())).collect();
+    assert!(asked.contains(&"stapel/brief_000.pdf".to_string()));
+    assert!(asked.len() < 100, "nur sichtbare Reihen plus Vorlauf, nicht alle 400: {}", asked.len());
+    let items: Vec<serde_json::Value> = asked.iter().map(|d| serde_json::json!({"doc": d, "image": "preview.png", "pages": 2})).collect();
+    h.state_mut().feed(serde_json::from_value(serde_json::json!({"event": "thumbs", "items": items})).unwrap(), 0.0);
+    h.run_steps(3);
+    save(&mut h, "dokumente-raster");
+    h.run_steps(2);
+    let again = h.state().outbox.iter().filter(|c| c["cmd"] == "thumbs").count();
+    assert_eq!(again, 1, "schon angefragte werden nicht erneut angefragt");
+}
+
+#[test]
+fn review_runs_document_after_document_with_one_key() {
+    let mut a = app(Page::Pruefliste, true);
+    a.feed(ev(r#"{"event":"done","summary":{"ok":1,"pruefen":2,"fehler":0}}"#), 0.0);
+    let mut h = harness(a);
+    h.get_by_label("Prüfen starten").click();
+    h.run_steps(2);
+    let first = h.state().outbox.iter().rev().find(|c| c["cmd"] == "doc_detail").unwrap()["doc"].as_str().unwrap().to_string();
+    let detail = |doc: &str| serde_json::from_value::<tacita_app::model::Event>(serde_json::json!({"event": "doc_detail",
+        "doc": doc, "pages": [{"page": 0, "image": "preview.png", "boxes": [], "words": [], "manuell": []}]})).unwrap();
+    h.state_mut().feed(detail(&first), 0.0);
+    h.run_steps(3);
+    assert!(h.query_by_label("1 von 2").is_some());
+    save(&mut h, "bearbeiten-reihe");
+    key(&mut h, egui::Key::Enter, egui::Modifiers::COMMAND);
+    let sent = &h.state().outbox;
+    let set = sent.iter().rev().find(|c| c["cmd"] == "set_manual").expect("gespeichert");
+    assert_eq!((set["doc"].as_str().unwrap(), set["geprueft"] == true, set["apply"] == true), (first.as_str(), true, true));
+    let second = sent.iter().rev().find(|c| c["cmd"] == "doc_detail").unwrap()["doc"].as_str().unwrap().to_string();
+    assert_ne!(first, second, "öffnet sofort das nächste");
+    h.state_mut().feed(detail(&second), 0.0);
+    h.run_steps(3);
+    assert!(h.query_by_label("2 von 2").is_some());
+    h.get_by_label("Fertig").click();
+    h.run_steps(2);
+    assert_eq!(h.state().page, Page::Pruefliste);
+    assert!(h.query_by_label("Alle Dokumente der Reihe sind durchgesehen.").is_some());
+}
+
+#[test]
+fn opening_another_document_saves_the_changed_one_first() {
+    let mut h = editor_harness();
+    h.state_mut().model.editor.as_mut().unwrap().add_box(0, [0.2, 0.8, 0.4, 0.85]);
+    h.run_steps(2);
+    h.get_by_label("← Dokumente").click();
+    h.run_steps(2);
+    h.get_all_by_label("IMG_2231.jpg").next().unwrap().click();
+    h.run_steps(2);
+    let set = h.state().outbox.iter().find(|c| c["cmd"] == "set_manual").expect("still gespeichert");
+    assert_eq!(set["doc"], "2025/Befunde/Labor_0412.pdf");
+    assert_eq!(set["hinzu"].as_array().unwrap().len(), 1);
+    assert_eq!(set["apply"], true);
+}
+
+#[test]
+fn settings_say_that_metadata_is_always_removed() {
+    let h = harness_sized(app(Page::Einstellungen, true), 2800.0);
+    assert!(h.query_by_label("Immer entfernt").is_some());
 }
