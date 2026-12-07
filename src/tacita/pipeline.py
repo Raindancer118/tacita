@@ -8,15 +8,17 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import itertools
 import json
 import shutil
 import threading
 import multiprocessing
 import os
 import pickle
+import queue
 import re
 from collections import Counter, defaultdict
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures import Future, ProcessPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -550,17 +552,95 @@ def _model_key(s: Settings, kind: str) -> str:
 
 
 _SAMMLER: taetigkeit.Sammler | None = None
-_VORAB: dict = {}  # Art → Future des schon während des Lesens geladenen Modells
+_VORAB: dict[str, tuple[str, Future]] = {}  # Art → (Schlüssel, Laden) der vorab geladenen Modelle
+_VORAB_LOCK = threading.Lock()
+_LADER: queue.Queue | None = None
 _POOL: "_Pool | None" = None
 
 
+def _vorab_schluessel(s: Settings, kind: str) -> str:
+    return f"{_model_key(s, kind)}-{s.opt('ki_gpu')}-{(s.opt('sprachmodell') or {}).get('aktiv')}"
+
+
+def vorladen(s: Settings) -> None:
+    """Lädt KI- und Klinik-Modell im Hintergrund, damit ein Lauf nicht auf sie wartet. Schon geladene oder ladende
+    Modelle mit gleichem Schlüssel bleiben, abgeschaltete werden vergessen (Speicher). Ein Lauf verbraucht sie:
+    danach liegen sie nicht mehr im Speicher, der Aufrufer lädt bei Bedarf neu."""
+    global _LADER
+    kinds = [k for k, on in (("ki", bool(s.opt("ki_erkennung"))),
+                             ("deid", bool(s.opt("ki_erkennung")) and bool(s.opt("ki_zweitmodell")))) if on]
+    with _VORAB_LOCK:
+        for kind in set(_VORAB) - set(kinds):
+            del _VORAB[kind]
+        for kind in kinds:
+            key = _vorab_schluessel(s, kind)
+            held = _VORAB.get(kind)
+            if held and held[0] == key and not (held[1].done() and held[1].exception() is not None):
+                continue
+            if _LADER is None:
+                # ein Faden, nacheinander: zwei Fäden, die gleichzeitig transformers importieren, sehen halbfertige
+                # Module. Daemon, damit ein Laden beim Beenden der App nicht wartet.
+                _LADER = queue.Queue()
+                threading.Thread(target=_lade_schleife, args=(_LADER,), daemon=True, name="vorladen").start()
+            fut: Future = Future()
+            _VORAB[kind] = (key, fut)
+            _LADER.put((fut, s, kind))
+
+
+def _lade_schleife(q: queue.Queue) -> None:
+    while True:
+        fut, s, kind = q.get()
+        if not fut.set_running_or_notify_cancel():
+            continue
+        try:
+            fut.set_result(_load_model(s, kind))
+        except BaseException as e:  # noqa: BLE001 - der Lauf, der das Modell braucht, bekommt den Fehler
+            fut.set_exception(e)
+
+
+def _vorab_nehmen(s: Settings, kind: str) -> Future | None:
+    """Das vorab geladene Modell, wenn es zu den Einstellungen dieses Laufs passt. Es gehört danach dem Lauf."""
+    with _VORAB_LOCK:
+        held = _VORAB.pop(kind, None)
+    if held and held[0] == _vorab_schluessel(s, kind):
+        return held[1]
+    if held:
+        held[1].cancel()
+    return None
+
+
+def vergessen() -> None:
+    """Alle vorab geladenen Modelle freigeben."""
+    with _VORAB_LOCK:
+        for _key, fut in _VORAB.values():
+            fut.cancel()
+        _VORAB.clear()
+
+
 class _Pool:
-    """Ein Prozess-Pool für den ganzen Lauf. Neue Pools je Phase kosteten jedes Mal den Start von bis zu 15 Prozessen
-    samt Orphanet, Diagnosen und Begriffen. Die Begriffe wechseln zwischen den Phasen (Gelerntes kommt dazu): sie
-    liegen als Datei im internen Ordner, jeder Auftrag nennt sie, ein Worker lädt sie nur bei einem Wechsel neu."""
+    """Ein Prozess-Pool für den ganzen Lauf, in der App auch über Läufe hinweg (WARM_HALTEN). Jeder neue Worker
+    startet Python und baut Orphanet und Diagnosen auf, etwa 3 s Rechenzeit je Prozess. Einstellungen und Begriffe
+    wechseln zwischen Läufen und Phasen (Gelerntes kommt dazu): sie liegen als Datei im internen Ordner, jeder
+    Auftrag nennt sie, ein Worker lädt sie nur bei einem Wechsel neu."""
 
     def __init__(self, settings: Settings, workers: int):
         self.settings, self.workers, self.ex, self.files = settings, workers, None, {}
+
+    def fuer(self, settings: Settings) -> None:
+        if settings is not self.settings:
+            self.aufraeumen()
+            self.settings = settings
+
+    @property
+    def kaputt(self) -> bool:
+        return self.ex is not None and bool(getattr(self.ex, "_broken", False))
+
+    def _executor(self) -> ProcessPoolExecutor:
+        if self.ex is None:
+            # spawn wie unter Windows: kein fork eines Prozesses, der schon KI-Threads hat
+            self.ex = ProcessPoolExecutor(max_workers=self.workers, mp_context=multiprocessing.get_context("spawn"),
+                                          initializer=_init_worker, initargs=(self.settings, [], _meldungen()))
+        return self.ex
 
     def map(self, fn, items, terms):
         items = list(items)
@@ -568,13 +648,9 @@ class _Pool:
             _init_worker(self.settings, terms)
             yield from map(fn, items)
             return
-        if self.ex is None:
-            # spawn wie unter Windows: kein fork eines Prozesses, der schon KI-Threads hat
-            meldungen = _SAMMLER.queue if _SAMMLER is not None else None
-            self.ex = ProcessPoolExecutor(max_workers=self.workers, mp_context=multiprocessing.get_context("spawn"),
-                                          initializer=_init_worker, initargs=(self.settings, [], meldungen))
-        path = self._terms_file(terms)
-        futures = [self.ex.submit(_task, fn, path, item) for item in items]
+        ex = self._executor()
+        ctx = self._file("einstellungen", self.settings), self._file("begriffe", terms)
+        futures = [ex.submit(_task, fn, ctx, item) for item in items]
         try:
             for f in futures:
                 yield f.result()
@@ -584,31 +660,115 @@ class _Pool:
             if _SAMMLER is not None:
                 _SAMMLER.vergiss_worker()
 
-    def _terms_file(self, terms: list[Term]) -> str:
-        key = id(terms), len(terms)
+    def aufwaermen(self) -> None:
+        """Alle Worker starten und ihre Tabellen bauen lassen, ohne darauf zu warten. Jeder Auftrag dauert Sekunden,
+        so nimmt jeder Worker genau einen."""
+        if self.workers <= 1:
+            threading.Thread(target=_aufwaermen, args=(self.settings,), daemon=True).start()
+            return
+        ctx = self._file("einstellungen", self.settings), self._file("begriffe", [])
+        for _ in range(self.workers):
+            self._executor().submit(_task, _aufwaermen, ctx, None)
+
+    def _file(self, kind: str, obj) -> str:
+        key = kind, id(obj), len(obj) if isinstance(obj, list) else 0
         if key not in self.files:
-            path = self.settings.intern / f"begriffe-{len(self.files)}.pickle"
+            # nie derselbe Name zweimal: ein Worker lädt nur bei neuem Pfad neu
+            path = self.settings.intern / f"{kind}-{os.getpid()}-{next(_DATEI_NR)}.pickle"
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(pickle.dumps(terms))
+            path.write_bytes(pickle.dumps(obj))
             self.files[key] = str(path)
         return self.files[key]
+
+    def aufraeumen(self) -> None:
+        for path in self.files.values():
+            Path(path).unlink(missing_ok=True)
+        self.files = {}
 
     def close(self):
         if self.ex is not None:
             self.ex.shutdown(wait=True, cancel_futures=True)
-        for path in self.files.values():
-            Path(path).unlink(missing_ok=True)
+        self.aufraeumen()
+
+
+WARM_HALTEN = False  # die App setzt es: Worker überleben den Lauf, der nächste startet ohne Wartezeit
+_DATEI_NR = itertools.count()
+_POOL_LOCK = threading.Lock()
+_MELDUNGEN = None
+
+
+def _meldungen():
+    """Eine Queue für die Tätigkeitsmeldungen aller Worker, solange der Prozess lebt: Worker überleben Läufe."""
+    global _MELDUNGEN
+    if _MELDUNGEN is None:
+        _MELDUNGEN = multiprocessing.get_context("spawn").Queue()
+    return _MELDUNGEN
+
+
+def _workers(s: Settings) -> int:
+    return int(s.opt("prozesse")) or max(1, (os.cpu_count() or 2) - 1)
 
 
 def _pool(s: Settings, workers: int) -> _Pool:
     global _POOL
-    if _POOL is None:
-        _POOL = _Pool(s, workers)
-    return _POOL
+    with _POOL_LOCK:
+        if _POOL is not None and (_POOL.workers != workers or _POOL.kaputt):
+            _POOL.close()
+            _POOL = None
+        if _POOL is None:
+            _POOL = _Pool(s, workers)
+        _POOL.fuer(s)
+        return _POOL
 
 
-def _task(fn, terms_path: str, item):
-    """Auftrag im Worker: erst die Begriffe dieser Phase sicherstellen, dann die eigentliche Arbeit."""
+def pool_vorwaermen(s: Settings) -> None:
+    """Worker-Prozesse schon vor dem ersten Lauf starten (App-Start). Laufen sie schon, bleibt alles, wie es ist."""
+    with _POOL_LOCK:
+        if _POOL is not None and _POOL.ex is not None and _POOL.workers == _workers(s) and not _POOL.kaputt:
+            return
+    _pool(s, _workers(s)).aufwaermen()
+
+
+def pool_schliessen() -> None:
+    global _POOL
+    with _POOL_LOCK:
+        if _POOL is not None:
+            _POOL.close()
+        _POOL = None
+
+
+def _lauf_ende(ok: bool) -> None:
+    """Nach einem Lauf: Pool behalten (App) oder schließen. Nach einem Fehler immer neu, er könnte am Pool liegen."""
+    global _POOL
+    with _POOL_LOCK:
+        if _POOL is None:
+            return
+        if WARM_HALTEN and ok and not _POOL.kaputt:
+            _POOL.aufraeumen()
+        else:
+            _POOL.close()
+            _POOL = None
+
+
+def _aufwaermen(settings: Settings | None = None) -> None:
+    """Was jeder Worker beim ersten Dokument sonst selbst aufbaut."""
+    s = settings or _W["settings"]
+    from .diagnoses import _common, vocabulary
+    from .detect import _fach
+    from .textnorm import common_words
+    rare_matcher(str(s.opt("seltene_erkrankungen")))
+    _common()
+    vocabulary()
+    _fach()
+    common_words(True)
+    common_words(False)
+
+
+def _task(fn, ctx: tuple[str, str], item):
+    """Auftrag im Worker: erst Einstellungen und Begriffe dieses Laufs sicherstellen, dann die eigentliche Arbeit."""
+    settings_path, terms_path = ctx
+    if _W.get("settings_path") != settings_path:
+        _W.update(settings=pickle.loads(Path(settings_path).read_bytes()), settings_path=settings_path)
     if _W.get("terms_path") != terms_path:
         terms = pickle.loads(Path(terms_path).read_bytes())
         _W.update(terms=terms, matcher=TermMatcher(terms), terms_path=terms_path)
@@ -653,23 +813,26 @@ def run(ws: Path, progress: Callable[[str], None] | None = None,
         on_event: Callable[[dict], None] | None = None, cancel=None) -> RunResult:
     """progress bekommt Textzeilen (Kommandozeile), on_event strukturierte Ereignisse (App), cancel ist ein
     threading.Event: gesetzt, endet der Lauf nach den gerade laufenden Dokumenten."""
-    global _SAMMLER, _POOL
+    global _SAMMLER
     send = on_event or (lambda _e: None)
     done: list[dict] = []
 
     def emit(e: dict):  # »done« erst nach dem Aufräumen: danach muss sofort ein neuer Lauf starten können
         done.append(e) if e.get("event") == "done" else send(e)
     sammler = taetigkeit.Sammler(send)
-    sammler.lies(multiprocessing.get_context("spawn").Queue())
+    sammler.lies(_meldungen())
     taetigkeit.verbinde(sammler.put)
     _SAMMLER = sammler
+    ok = False
     try:
         result = _run(ws, progress, emit, cancel)
+        ok = True
+    except Cancelled:
+        ok = True  # Anhalten: die Worker rechnen ihr Dokument zu Ende und bleiben für den nächsten Lauf
+        raise
     finally:
         fix_folder_times(Path(ws) / AUSGANG)
-        if _POOL is not None:
-            _POOL.close()
-        _POOL = None
+        _lauf_ende(ok)
         _SAMMLER = None
         taetigkeit.verbinde(None)
         sammler.schluss()
@@ -688,21 +851,15 @@ def _run(ws: Path, progress, emit, cancel) -> RunResult:
     s = load_settings(ws)
     for d in (s.eingang, s.ausgang, s.intern):
         d.mkdir(parents=True, exist_ok=True)
-    workers = int(s.opt("prozesse")) or max(1, (os.cpu_count() or 2) - 1)
+    workers = _workers(s)
     files = sorted((p for p in s.eingang.rglob("*") if p.is_file() and p.suffix.lower() in SUPPORTED),
                    key=lambda p: p.relative_to(s.eingang).as_posix())
     skipped = sorted(p.relative_to(s.eingang).as_posix() for p in s.eingang.rglob("*")
                      if p.is_file() and p.suffix.lower() not in SUPPORTED and not p.name.startswith("."))
     base_terms = profile_terms(s) + s.user_terms
 
-    # KI- und Klinik-Modell laden, während die Dokumente gelesen werden (GLiNER allein braucht etwa 7 s)
-    _VORAB.clear()
-    if s.opt("ki_erkennung"):
-        # ein Faden, nacheinander: zwei Fäden, die gleichzeitig transformers importieren, sehen halbfertige Module
-        loader = ThreadPoolExecutor(max_workers=1, thread_name_prefix="vorladen")
-        for kind in ("ki", "deid") if s.opt("ki_zweitmodell") else ("ki",):
-            _VORAB[kind] = loader.submit(_load_model, s, kind)
-        loader.shutdown(wait=False)
+    # KI- und Klinik-Modell laden, während die Dokumente gelesen werden, falls die App sie nicht schon geladen hat
+    vorladen(s)
 
     # 1. Lesen + OCR (alte Live- und Editorbilder vorher weg: nur Anzeige, aber ungeschwärzte Originale)
     shutil.rmtree(s.intern / "vorschau", ignore_errors=True)
@@ -1116,7 +1273,7 @@ def _run_kind(s, kind, analysed, extra, llm_cfg, say, emit, check, stack, total:
         if model is None:
             emit({"event": "detail", "text": {"ki": "KI-Modell wird geladen", "deid": "Klinik-Sprachmodell wird geladen",
                                               "sprachmodell": "Sprachmodell wird geladen"}.get(kind, "")})
-            vorab = _VORAB.pop(kind, None)
+            vorab = _vorab_nehmen(s, kind)
             model = _interruptible(lambda: vorab.result() if vorab else _load_model(s, kind, stack), check)
             emit({"event": "detail", "text": ""})
         try:

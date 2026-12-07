@@ -63,6 +63,7 @@ class Engine:
         self.ending = False
         self.suggestion: dict | None = None
         self.inbox_limit = 48
+        self.quitting = False
 
     def emit(self, ev: dict):
         if ev.get("event") in ("done", "stopped"):
@@ -70,6 +71,23 @@ class Engine:
         with self.lock:
             self.out.write(json.dumps(ev, ensure_ascii=False) + "\n")
             self.out.flush()
+
+    def vorwaermen(self):
+        """Wer die App öffnet, will schwärzen: KI-Modelle schon jetzt laden, im Hintergrund."""
+        if not self.running:  # ein laufender Lauf lädt selbst, danach wärmt _run nach
+            threading.Thread(target=self._vorladen, daemon=True, name="vorwaermen").start()
+
+    def _vorladen(self):
+        if self.quitting:
+            return
+        try:
+            from . import pipeline
+            s = load_settings(self.ws)
+            pipeline.vorladen(s)
+            if pipeline.WARM_HALTEN:
+                pipeline.pool_vorwaermen(s)
+        except Exception:
+            traceback.print_exc()  # nur ein Vorgriff: der Lauf lädt notfalls selbst und meldet Fehler
 
     @property
     def running(self) -> bool:
@@ -121,6 +139,7 @@ class Engine:
         elif name == "set_option":
             set_option(self.ws, str(cmd.get("key", "")), cmd.get("value"))
             self.emit(self.state())
+            self.vorwaermen()
         elif name == "hardware":
             threading.Thread(target=self._hardware, daemon=True).start()
         elif name == "apply_profile":
@@ -323,6 +342,8 @@ class Engine:
             from .document import fehlertext
             from .fehlerbericht import bericht
             self.emit({"event": "error", "message": fehlertext(e), "bericht": bericht(e, "lauf")})
+        finally:
+            self._vorladen()  # der Lauf hat die Modelle verbraucht (Grafikspeicher fürs Sprachmodell)
 
     def state(self) -> dict:
         s = load_settings(self.ws)
@@ -438,6 +459,9 @@ def main(argv=None):
     threading.Thread(target=engine.watch_inbox, args=(engine.inbox_signature(),), daemon=True).start()
     from .document import SUPPORTED
     engine.emit({"event": "ready", "version": __version__, "workspace": str(ws), "formats": sorted(SUPPORTED)})
+    from . import pipeline
+    pipeline.WARM_HALTEN = True  # Worker-Prozesse leben, solange die App offen ist
+    engine.vorwaermen()
     for line in _stdin_lines():
         if not line.strip():
             continue
@@ -447,6 +471,7 @@ def main(argv=None):
             engine.emit({"event": "error", "message": "Ungültiges JSON"})
             continue
         if cmd.get("cmd") == "quit":
+            engine.quitting = True
             engine.cancel.set()
             break
         try:
@@ -457,9 +482,11 @@ def main(argv=None):
             engine.emit({"event": "error", "message": fehlertext(e), "bericht": bericht(e, f"befehl.{cmd.get('cmd')}")})
     # Ende der Verbindung (App geschlossen oder abgestürzt) heißt immer: aufhören. Sonst rechnen Lauf und
     # Sprachmodell-Server ohne Zuschauer weiter.
+    engine.quitting = True
     engine.cancel.set()
     if engine.worker is not None:
         engine.worker.join(timeout=20)
+    pipeline.pool_schliessen()
     llm_runtime.stop_all()
 
 
