@@ -887,7 +887,7 @@ def _skipped_note(skipped: list[str]) -> str:
 
 def _render_options(s: Settings) -> list:
     return [s.opt(k) for k in ("ausgabe_dpi", "pruefung", "ocr_sprache", "datumsangaben", "schwaerzen",
-                               "geburtsdatum", "telefon", "organisationen")]
+                               "geburtsdatum", "telefon", "organisationen", "unterschriften")]
 
 
 def _unique(rel: str, used: set[str]) -> str:

@@ -117,3 +117,14 @@ def test_signatures_can_be_switched_off(workspace: Path, option):
     result = run(workspace)
     out = workspace / "Ausgang" / f"{result.documents[0].out_relpath}.pdf"
     assert dark_share(out, SIGNATUR) < 0.5
+
+
+def test_switching_signatures_off_redoes_finished_documents(workspace: Path):
+    from tacita.config import set_option
+
+    scan_with(workspace / "Eingang" / "brief.pdf", [SIGNATUR])
+    run(workspace)
+    set_option(workspace, "unterschriften", "behalten")
+    result = run(workspace)
+    out = workspace / "Ausgang" / f"{result.documents[0].out_relpath}.pdf"
+    assert dark_share(out, SIGNATUR) < 0.5
