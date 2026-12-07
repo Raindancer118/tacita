@@ -3,6 +3,11 @@
 Diese Datei zeigt die App nach einem Update an, und sie steht auf der Release-Seite. Je Version ein Abschnitt
 `## X.Y.Z`, darunter Punkte mit `- `. Kurz und für Anwender geschrieben, nicht für Entwickler.
 
+## 0.9.1
+
+- Ein heruntergeladenes Sprachmodell wird jetzt auch benutzt. Nach dem Herunterladen ist es eingestellt und eingeschaltet, und der Regler zeigt immer das Modell, mit dem Tacita arbeitet.
+- Die geschwärzten PDFs und Texte enthalten keinerlei Metadaten mehr: kein Programmname, kein Farbprofil, und als Dateidatum steht der 01.01.2000 statt des Bearbeitungszeitpunkts.
+
 ## 0.9.0
 
 - Unterschriften werden geschwärzt: Handschrift und Stempel unter dem Gruß oder neben einem Namen bekommen einen Balken. Läuft eine Unterschrift über den gedruckten Namen, wird der mitgeschwärzt. Abschaltbar unter Einstellungen, „Was geschwärzt wird“, und im Editor einzeln freizugeben.
