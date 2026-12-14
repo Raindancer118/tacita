@@ -112,12 +112,13 @@ def cmd_modell_laden(a):
 
 
 def cmd_check(a):
-    from .ocr import OcrMissing, tesseract_binary
+    from .ocr import OcrMissing, _tesseract_umgebung, tesseract_binary
     import subprocess
     ok = True
     try:
         binary = tesseract_binary()
-        langs = subprocess.run([binary, "--list-langs"], capture_output=True, text=True).stdout.split()
+        cwd, env = _tesseract_umgebung(binary)
+        langs = subprocess.run([binary, "--list-langs"], capture_output=True, text=True, cwd=cwd, env=env).stdout.split()
         has_deu = "deu" in langs
         print(f"Tesseract: {binary} ({'Deutsch vorhanden' if has_deu else 'Sprachpaket Deutsch FEHLT'})")
         ok &= has_deu

@@ -51,6 +51,21 @@ def tesseract_binary(configured: str | None = None) -> str:
                      "Linux: Paket 'tesseract' mit deutscher Sprache (tesseract-data-deu) installieren.")
 
 
+def _tesseract_umgebung(exe: str) -> tuple[str | None, dict]:
+    """Arbeitsverzeichnis und Umgebung für einen Tesseract-Aufruf. Der Windows-Build (MinGW) liest Pfade als UTF-8,
+    ein Umlaut im Installationspfad (C:\\Users\\Jürgen\\…) oder in TESSDATA_PREFIX bricht jeden Lauf mit
+    „Cannot convert character sequence“ ab. Liegt tessdata neben dem Programm, bekommt Tesseract den Ordner deshalb
+    relativ zum Programmordner, den es nie selbst als Pfad sieht."""
+    env = dict(os.environ, OMP_THREAD_LIMIT="1")
+    if not env.get("TESSDATA_PREFIX", "").isascii():
+        env.pop("TESSDATA_PREFIX")
+    home = os.path.dirname(os.path.abspath(shutil.which(exe) or exe))
+    if os.path.isdir(os.path.join(home, "tessdata")):
+        env["TESSDATA_PREFIX"] = "tessdata"
+        return home, env
+    return None, env
+
+
 # Bilder ohne dpi-Angabe (Handyfotos) öffnet MuPDF mit 96 dpi als riesige Seite. Mit 300 dpi gerendert
 # wären das bei 48 MP über 400 Mio. Pixel, MuPDF bricht dann mit "Overly large image" ab. Mehr als
 # A3 bei 400 dpi bringt der OCR nichts.
@@ -67,11 +82,12 @@ def render_dpi(rect: pymupdf.Rect, dpi: int) -> int:
 
 
 def _run_tesseract(png: bytes, lang: str, dpi: int, binary: str | None) -> str:
-    env = dict(os.environ, OMP_THREAD_LIMIT="1")
+    exe = tesseract_binary(binary)
+    cwd, env = _tesseract_umgebung(exe)
     flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     proc = subprocess.run(
-        [tesseract_binary(binary), "stdin", "stdout", "-l", lang, "--psm", "3", "--dpi", str(dpi), "tsv"],
-        input=png, capture_output=True, env=env, timeout=300, creationflags=flags,
+        [exe, "stdin", "stdout", "-l", lang, "--psm", "3", "--dpi", str(dpi), "tsv"],
+        input=png, capture_output=True, env=env, cwd=cwd, timeout=300, creationflags=flags,
     )
     if proc.returncode != 0:
         raise RuntimeError(f"Tesseract-Fehler: {proc.stderr.decode(errors='replace')[:300]}")
@@ -212,9 +228,11 @@ def orientation(page: pymupdf.Page, binary: str | None = None, tilt: float = 0.0
 def _osd(pix: pymupdf.Pixmap, dpi: int, binary: str | None) -> int | None:
     flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     try:
-        proc = subprocess.run([tesseract_binary(binary), "stdin", "stdout", "--psm", "0", "--dpi", str(dpi)],
+        exe = tesseract_binary(binary)
+        cwd, env = _tesseract_umgebung(exe)
+        proc = subprocess.run([exe, "stdin", "stdout", "--psm", "0", "--dpi", str(dpi)],
                               input=pix.tobytes("png"), capture_output=True, timeout=120, creationflags=flags,
-                              env=dict(os.environ, OMP_THREAD_LIMIT="1"))
+                              env=env, cwd=cwd)
     except (OSError, subprocess.TimeoutExpired):
         return None
     info = dict(line.split(":", 1) for line in proc.stdout.decode(errors="replace").splitlines() if ":" in line)
