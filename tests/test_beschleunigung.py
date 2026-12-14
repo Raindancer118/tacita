@@ -42,3 +42,9 @@ def test_status_does_not_load_torch():
             "print('torch' in sys.modules, s['paket'] in (True, False))")
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True).stdout.split()
     assert out == ["False", "True"], out
+
+
+def test_install_ignores_externally_managed_marker():
+    """Die mitgelieferte Python (python-build-standalone) trägt EXTERNALLY-MANAGED. Ohne den Schalter bricht pip
+    mit „See PEP 668“ ab (gemeldet am 14.12.2026). Die Laufzeit gehört allein Tacita, also darf pip hinein."""
+    assert "--break-system-packages" in pip_command("/py", "2.15.0+cpu", "cu132")

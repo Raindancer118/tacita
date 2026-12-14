@@ -61,8 +61,9 @@ def status() -> dict:
 
 def pip_command(python: str, current: str, variant: str) -> list[str]:
     base = current.split("+")[0]
+    # Die eigene Laufzeit (python-build-standalone) ist als EXTERNALLY-MANAGED markiert, pip verweigert sonst (PEP 668)
     return [python, "-m", "pip", "install", "--disable-pip-version-check", "--progress-bar", "off",
-            f"torch=={base}+{variant}", "--index-url", f"https://download.pytorch.org/whl/{variant}"]
+            "--break-system-packages", f"torch=={base}+{variant}", "--index-url", f"https://download.pytorch.org/whl/{variant}"]
 
 
 def main(argv=None):
