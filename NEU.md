@@ -3,6 +3,11 @@
 Diese Datei zeigt die App nach einem Update an, und sie steht auf der Release-Seite. Je Version ein Abschnitt
 `## X.Y.Z`, darunter Punkte mit `- `. Kurz und für Anwender geschrieben, nicht für Entwickler.
 
+## 0.15.1
+
+- Liegt Tacita in einem Ordner mit Umlaut, etwa unter einem Windows-Benutzer wie „Jürgen“, brach das Schwärzen mit „Tesseract-Fehler: Illegal byte sequence“ ab. Jetzt läuft es auch dort.
+- „KI auf der Grafikkarte“ ließ sich nicht herunterladen („See PEP 668“). Behoben.
+
 ## 0.15.0
 
 - Das Sprachmodell liest jetzt jede Seite vollständig mit und nennt alles, was einen Menschen erkennbar macht: Namen, Einrichtungen, Orte, Adressen, Versicherten- und Fallnummern, Telefon, E-Mail, IBAN. Was es nennt, wird zusätzlich zu Regeln und KI geschwärzt. Gibt es eine unbrauchbare Antwort, fragt Tacita bis zu zweimal nach, während die nächsten Seiten schon weiterlaufen. Klappt es dann noch nicht, landet das Dokument in „Zu prüfen“.
